@@ -2,9 +2,7 @@ name: Pinned upstream probes
 on:
   push:
     branches: [feat/foundation-integration]
-    paths:
-      - '.github/workflows/upstream-probes.yml'
-      - 'tools/candidates.lock.json'
+    paths: ['.github/workflows/upstream-probes.yml', 'tools/candidates.lock.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,13 +21,15 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+      - name: Select supported SDK instead of runner default
+        run: dotnet new globaljson --sdk-version 9.0.100 --roll-forward latestFeature
       - name: Record actual checkout and SDK
         run: |
           git rev-parse HEAD
           dotnet --info
       - name: Build the real Godot host
         run: dotnet build 'gemuera-c#.csproj' -c Debug
-      - name: Run upstream core contract tests
+      - name: Run upstream core contract tests without suppressing failures
         if: success() || failure()
         run: dotnet run --project tools/core-contracts/CoreContractSmoke.csproj -c Release
   eracore:
@@ -44,6 +44,8 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           dotnet-version: '10.0.x'
+      - name: Select documented SDK instead of runner default
+        run: dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
       - name: Record actual checkout and SDK
         run: |
           git rev-parse HEAD
@@ -93,5 +95,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm audit:decoupling
           exit $LASTEXITCODE
-# This reports upstream evidence, not EraTW-Next integration compatibility.
-# No private corpus, uploaded EXE, secrets, or third-party binaries are published.
+# Upstream evidence is not EraTW-Next integration compatibility.
+# No private corpus, uploaded EXE, secrets or fonts are published.

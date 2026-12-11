@@ -15,7 +15,8 @@ public partial class Player
             var oldRequest = _request!.RequestId;
             SubmitChoice(0);
             await Until(() => _request is not null && _request.RequestId != oldRequest);
-            CheckUi(_text.Text.Contains("累计经过 10 分钟"), "Choice did not update visible output exactly once.");
+            // AddText updates the document tag stack, not the Text source property.
+            CheckUi(_text.GetParsedText().Contains("累计经过 10 分钟"), "Choice did not update visible output exactly once.");
             CheckUi(oldSession.Submit(new(oldSession.Id, oldRequest, "walk")) == SubmitStatus.Duplicate,
                     "Previous button remained valid.");
             Submit("name");
@@ -23,7 +24,7 @@ public partial class Player
             _input.Text = "测试访客";
             SubmitValue();
             await Until(() => _request?.Prompt.Kind == InputKind.Choice);
-            CheckUi(_text.Text.Contains("记录称呼：测试访客"), "Typed input did not reach the driver.");
+            CheckUi(_text.GetParsedText().Contains("记录称呼：测试访客"), "Typed input did not reach the driver.");
             Submit("wait");
             await Until(() => _request is null && _prompt.Text.Contains("定时等待"));
             CheckUi(_submit.Disabled && !_input.Editable, "Pure wait allowed input.");
@@ -39,7 +40,7 @@ public partial class Player
             CheckUi(_choiceButtons[0].Text == "Choice 32", "Pagination changed stable identity.");
             SubmitChoice(3);
             await Until(() => _terminalShown);
-            CheckUi(_text.Text.Contains("selected:35"), "Page-local index leaked into engine value.");
+            CheckUi(_text.GetParsedText().Contains("selected:35"), "Page-local index leaked into engine value.");
             CheckUi(_session!.Submit(new(oldSession.Id, oldRequest, "walk")) == SubmitStatus.WrongSession,
                     "Old session input crossed the restart boundary.");
 
