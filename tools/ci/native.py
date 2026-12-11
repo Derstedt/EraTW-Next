@@ -1,10 +1,49 @@
 #!/usr/bin/env python3
-"""Run the compiled native integration, not a mocked interpreter."""
+"""Execute the native interpreter before and after editing through the public authoring CLI.
+
+Only the repository's original neutral fixture is copied and edited here. This
+is an end-to-end integration test, not a general untrusted-code sandbox.
+"""
 from __future__ import annotations
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+import tempfile
+
+OWN_ROOT = Path(__file__).resolve().parents[2]
+
+
+def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
+    command = [sys.executable, '-m', 'tools.authoring', '--workspace', str(workspace)]
+    if write:
+        command.append('--allow-write')
+    response = subprocess.run(command, input=json.dumps(request, ensure_ascii=False),
+                              cwd=OWN_ROOT, capture_output=True, text=True, encoding='utf-8', timeout=30)
+    response.check_returncode()
+    parsed = json.loads(response.stdout)
+    if not parsed['ok']:
+        raise RuntimeError(parsed['error'])
+    return parsed['result']
+
+
+def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
+    result = subprocess.run([
+        executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
+        '--', '--next-self-test', '--game-root=' + str(game), '--expected-welcome=' + expected
+    ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
+    print(result.stdout)
+    print(result.stderr)
+    result.check_returncode()
+    prefix = 'ERATW_NATIVE_SMOKE:PASS '
+    success = next((line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)), None)
+    if success is None:
+        raise RuntimeError('Native engine did not report successful integration.')
+    return json.loads(success)
 
 
 def run(project: Path) -> None:
@@ -12,15 +51,44 @@ def run(project: Path) -> None:
     project = project.resolve()
     subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
                    cwd=project, check=True, timeout=240)
-    result = subprocess.run([
-        executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
-        '--', '--next-self-test', '--game-root=' + str(project / 'Next/fixture')
-    ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
-    print(result.stdout)
-    print(result.stderr)
-    result.check_returncode()
-    if 'ERATW_NATIVE_SMOKE:PASS' not in result.stdout:
-        raise RuntimeError('Native engine did not report successful integration.')
+    # Each run gets a separate game directory. Saves/config cannot escape into a
+    # user's installation or pollute the following preview's starting state.
+    with tempfile.TemporaryDirectory(prefix='eratw-native-preview-') as temporary:
+        baseline = Path(temporary) / 'baseline'
+        edited = Path(temporary) / 'edited'
+        fixture = project / 'Next/fixture'
+        shutil.copytree(fixture, baseline)
+        shutil.copytree(fixture, edited)
+        results = [execute(executable, project, baseline, 'NEXT_READY')]
+        relative = 'ERB/MAIN.ERB'
+        source = edited / relative
+        original = source.read_bytes()
+        document = author(edited, {'operation': 'read', 'path': relative})
+        old = 'NEXT_READY'
+        replacement = 'NEXT_READY_AUTHOR_早安🙂'
+        start = original.index(old.encode('utf-8'))
+        request = {'operation': 'propose', 'path': relative,
+                   'expected_revision': document['revision'],
+                   'edits': [{'start': start, 'end': start + len(old),
+                              'expected': old, 'replacement': replacement}]}
+        proposal = author(edited, request)
+        if not proposal['changed'] or replacement not in proposal['diff']:
+            raise AssertionError('Authoring proposal did not contain the reviewed edit.')
+        request['operation'] = 'apply'
+        applied = author(edited, request, write=True)
+        if applied['revision'] != proposal['revision']:
+            raise AssertionError('Applied source differs from the reviewed proposal.')
+        results.append(execute(executable, project, edited, replacement))
+        author(edited, {'operation': 'restore', 'path': relative,
+                       'expected_revision': applied['revision'],
+                       'backup_revision': document['revision']}, write=True)
+        if source.read_bytes() != original:
+            raise AssertionError('Native preview source did not restore byte-for-byte.')
+        print('ERATW_AUTHOR_NATIVE:PASS ' + json.dumps({
+            'stages': ['read', 'propose', 'apply', 'real-VM-preview', 'restore'],
+            'sourceSha256': hashlib.sha256(original).hexdigest(), 'runs': results,
+            'scope': 'original neutral fixture; not full private-game compatibility'
+        }, ensure_ascii=False))
 
 
 if __name__ == '__main__':

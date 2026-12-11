@@ -17,8 +17,7 @@ public partial class NextWorkbench
             if (frame?.Error is not null) throw new InvalidOperationException(frame.Error);
             if (frame is not null && condition(frame)) return frame;
             if (timeout.Elapsed.TotalSeconds > 30)
-                throw new TimeoutException("Native boundary timed out. Last=" +
-                    JsonSerializer.Serialize(frame));
+                throw new TimeoutException("Native boundary timed out. Last=" + JsonSerializer.Serialize(frame));
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
     }
@@ -39,12 +38,14 @@ public partial class NextWorkbench
     {
         try
         {
-            var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains("NEXT_READY"));
+            const string prefix = "--expected-welcome=";
+            string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
+                ?? "NEXT_READY";
+            var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             var initial = frame;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, "10"),
                 "Stale request accepted after the interpreter advanced.");
-            // Validate rejection by the real parser without closing a live request.
             var revision = frame.Revision;
             AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, "not-integer"), "Not queued.");
             frame = await WaitFor(f => f.Revision > revision);
@@ -57,7 +58,7 @@ public partial class NextWorkbench
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
-            // Timer is owned by Emuera. We submit no synthetic timeout command.
+            // The native engine owns the timer. No synthetic timeout input is sent.
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
@@ -68,7 +69,7 @@ public partial class NextWorkbench
             GD.Print("ERATW_NATIVE_SMOKE:PASS " + JsonSerializer.Serialize(new
             {
                 elapsedMs = _elapsed.Elapsed.TotalMilliseconds, renderedFrames = _renderedFrames,
-                maximumProjectionMs = _maximumProjectionMs,
+                maximumProjectionMs = _maximumProjectionMs, expectedWelcome = welcome,
                 scope = "real pinned gEmuera parser/VM, dynamic call, INPUT/INPUTS/TINPUT/TWAIT, native SAVEDATA/LOADDATA, Godot view switching"
             }));
             await CloseAsync(0);
