@@ -1,0 +1,141 @@
+{
+  "sourceHashes": {
+    "document.py": "cbfb1f0c2422c2abc5a0e57c7ef9b6c8bd46973c82f5a41ba58924b99920b6ad",
+    "preview_diff.py": "052c4620615df229191d1d9821bd495376047893f03fc612888f844540595f35",
+    "benchmark_preview.py": "abae946591b9ceb1a189458d021757220c47c2d6f5fdf3b5eb13c0210732b53b"
+  },
+  "checkoutSha": "479259255494b0846e34c7447c9aaedd573c0990",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26100-SP0",
+  "records": [
+    {
+      "style": "repeated",
+      "codec": "utf-8",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 79.1042,
+        "samplesMs": [
+          78.0667,
+          82.2245,
+          79.0813,
+          79.5925,
+          79.1042
+        ],
+        "tracedPeakBytes": 57561303,
+        "previewCharacters": 7851713,
+        "sourceSha256": "0c9ab2a361d73366948300b3a611381ac7b3b96edd940a930b7fe3144043e23d"
+      },
+      "current": {
+        "medianMs": 26.0056,
+        "samplesMs": [
+          26.0056,
+          25.4533,
+          25.4923,
+          26.2159,
+          26.0966
+        ],
+        "tracedPeakBytes": 8395219,
+        "previewCharacters": 5311,
+        "sourceSha256": "0c9ab2a361d73366948300b3a611381ac7b3b96edd940a930b7fe3144043e23d"
+      }
+    },
+    {
+      "style": "repeated",
+      "codec": "utf-16-le",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 44.4055,
+        "samplesMs": [
+          44.6583,
+          43.286,
+          43.0044,
+          44.4055,
+          49.9468
+        ],
+        "tracedPeakBytes": 30848946,
+        "previewCharacters": 3925971,
+        "sourceSha256": "f14ceb5995a54e985cf6f961346faaab1557dd6038a7b0298f4f80b99b590796"
+      },
+      "current": {
+        "medianMs": 16.3359,
+        "samplesMs": [
+          16.7961,
+          16.3359,
+          16.2141,
+          16.2397,
+          17.4497
+        ],
+        "tracedPeakBytes": 8395252,
+        "previewCharacters": 5297,
+        "sourceSha256": "f14ceb5995a54e985cf6f961346faaab1557dd6038a7b0298f4f80b99b590796"
+      }
+    },
+    {
+      "style": "unique",
+      "codec": "utf-8",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 609.0051,
+        "samplesMs": [
+          582.0206,
+          609.0051,
+          655.8301,
+          637.155,
+          588.609
+        ],
+        "tracedPeakBytes": 69697562,
+        "previewCharacters": 4357,
+        "sourceSha256": "d0617b31bd77e8e5d521a60e96ea881df7100ae3e95e63234a4d61df06d0480f"
+      },
+      "current": {
+        "medianMs": 32.0932,
+        "samplesMs": [
+          32.0932,
+          32.5143,
+          32.0351,
+          32.3261,
+          31.0703
+        ],
+        "tracedPeakBytes": 8395219,
+        "previewCharacters": 4357,
+        "sourceSha256": "d0617b31bd77e8e5d521a60e96ea881df7100ae3e95e63234a4d61df06d0480f"
+      }
+    },
+    {
+      "style": "unique",
+      "codec": "utf-16-le",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 257.2883,
+        "samplesMs": [
+          247.7154,
+          276.6316,
+          257.2883,
+          251.9635,
+          257.7409
+        ],
+        "tracedPeakBytes": 36922389,
+        "previewCharacters": 4337,
+        "sourceSha256": "408f9f90533af3eac99ca99e4dbc6f7f9d97e3293e6e8d720f11bc8611e3eb5e"
+      },
+      "current": {
+        "medianMs": 19.8272,
+        "samplesMs": [
+          19.514,
+          23.7426,
+          19.8272,
+          19.6007,
+          20.0255
+        ],
+        "tracedPeakBytes": 8395252,
+        "previewCharacters": 4337,
+        "sourceSha256": "408f9f90533af3eac99ca99e4dbc6f7f9d97e3293e6e8d720f11bc8611e3eb5e"
+      }
+    }
+  ],
+  "scope": "entire preview generation after document load; 5 warmed sequential trials; memory sampled separately; no disk/UI/game performance claim"
+}

@@ -1,0 +1,141 @@
+{
+  "sourceHashes": {
+    "document.py": "cbfb1f0c2422c2abc5a0e57c7ef9b6c8bd46973c82f5a41ba58924b99920b6ad",
+    "preview_diff.py": "052c4620615df229191d1d9821bd495376047893f03fc612888f844540595f35",
+    "benchmark_preview.py": "abae946591b9ceb1a189458d021757220c47c2d6f5fdf3b5eb13c0210732b53b"
+  },
+  "checkoutSha": "479259255494b0846e34c7447c9aaedd573c0990",
+  "python": "3.11.18",
+  "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.43",
+  "records": [
+    {
+      "style": "repeated",
+      "codec": "utf-8",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 85.102771,
+        "samplesMs": [
+          87.1036,
+          85.102771,
+          88.577066,
+          84.522608,
+          83.97052
+        ],
+        "tracedPeakBytes": 57561303,
+        "previewCharacters": 7851713,
+        "sourceSha256": "0c9ab2a361d73366948300b3a611381ac7b3b96edd940a930b7fe3144043e23d"
+      },
+      "current": {
+        "medianMs": 22.527937,
+        "samplesMs": [
+          22.660263,
+          23.123481,
+          22.527937,
+          22.301641,
+          22.448444
+        ],
+        "tracedPeakBytes": 8395219,
+        "previewCharacters": 5311,
+        "sourceSha256": "0c9ab2a361d73366948300b3a611381ac7b3b96edd940a930b7fe3144043e23d"
+      }
+    },
+    {
+      "style": "repeated",
+      "codec": "utf-16-le",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 42.778326,
+        "samplesMs": [
+          42.994695,
+          42.778326,
+          42.608145,
+          43.262543,
+          42.687053
+        ],
+        "tracedPeakBytes": 30848946,
+        "previewCharacters": 3925971,
+        "sourceSha256": "f14ceb5995a54e985cf6f961346faaab1557dd6038a7b0298f4f80b99b590796"
+      },
+      "current": {
+        "medianMs": 14.404089,
+        "samplesMs": [
+          15.055233,
+          14.673854,
+          14.404089,
+          14.26733,
+          14.137447
+        ],
+        "tracedPeakBytes": 8395252,
+        "previewCharacters": 5297,
+        "sourceSha256": "f14ceb5995a54e985cf6f961346faaab1557dd6038a7b0298f4f80b99b590796"
+      }
+    },
+    {
+      "style": "unique",
+      "codec": "utf-8",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 508.131585,
+        "samplesMs": [
+          513.750139,
+          506.79937,
+          511.038905,
+          508.131585,
+          505.821673
+        ],
+        "tracedPeakBytes": 69697562,
+        "previewCharacters": 4357,
+        "sourceSha256": "d0617b31bd77e8e5d521a60e96ea881df7100ae3e95e63234a4d61df06d0480f"
+      },
+      "current": {
+        "medianMs": 25.126015,
+        "samplesMs": [
+          25.901428,
+          25.452606,
+          25.126015,
+          24.993236,
+          24.89048
+        ],
+        "tracedPeakBytes": 8395219,
+        "previewCharacters": 4357,
+        "sourceSha256": "d0617b31bd77e8e5d521a60e96ea881df7100ae3e95e63234a4d61df06d0480f"
+      }
+    },
+    {
+      "style": "unique",
+      "codec": "utf-16-le",
+      "inputBytes": 4194304,
+      "edits": 20,
+      "legacy": {
+        "medianMs": 255.254172,
+        "samplesMs": [
+          256.448991,
+          255.254172,
+          254.926522,
+          254.886577,
+          255.257543
+        ],
+        "tracedPeakBytes": 36922389,
+        "previewCharacters": 4337,
+        "sourceSha256": "408f9f90533af3eac99ca99e4dbc6f7f9d97e3293e6e8d720f11bc8611e3eb5e"
+      },
+      "current": {
+        "medianMs": 16.857644,
+        "samplesMs": [
+          16.857644,
+          16.888218,
+          16.7291,
+          17.134562,
+          16.641514
+        ],
+        "tracedPeakBytes": 8395252,
+        "previewCharacters": 4337,
+        "sourceSha256": "408f9f90533af3eac99ca99e4dbc6f7f9d97e3293e6e8d720f11bc8611e3eb5e"
+      }
+    }
+  ],
+  "scope": "entire preview generation after document load; 5 warmed sequential trials; memory sampled separately; no disk/UI/game performance claim"
+}
