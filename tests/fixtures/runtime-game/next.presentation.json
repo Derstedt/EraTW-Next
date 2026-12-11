@@ -1,0 +1,6 @@
+{
+  "SYSTEM_TITLE": {"speaker": "引导员", "fadeSeconds": 0.2},
+  "NEXT_NUMBER": {"speaker": "记录员", "fadeSeconds": 0.2},
+  "NEXT_TEXT": {"speaker": "旅人", "fadeSeconds": 0.2},
+  "NEXT_HTML": {"speaker": "原生 HTML 兼容演示", "fadeSeconds": 0.2}
+}

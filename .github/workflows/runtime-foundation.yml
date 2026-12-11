@@ -28,7 +28,7 @@ jobs:
         run: dotnet test tests/Runtime.Tests/Runtime.Tests.csproj -c Release --logger "console;verbosity=normal"
       - name: Transport performance evidence
         run: dotnet run --project tools/Runtime.Bench/Runtime.Bench.csproj -c Release
-  upstream-probe:
+  real-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,5 +41,5 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
-      - name: Inspect and build actual legacy host
-        run: python tools/probe_runtime.py --build
+      - name: Build and execute actual Godot legacy host
+        run: python tools/run_runtime_checks.py

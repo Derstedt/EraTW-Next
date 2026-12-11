@@ -75,7 +75,7 @@ public sealed class RuntimeSessionTests
         var s = new RuntimeSession(); var p = Prompt(s); s.ObservePrompt(p);
         var results = await Task.WhenAll(Enumerable.Range(0, 64).Select(i => Task.Run(() =>
             s.Submit(s.CreateCommand(p.Ticket, i.ToString())))));
-        Assert.Single(results.Where(x => x == SubmitResult.Queued));
+        Assert.Single(results, x => x == SubmitResult.Queued);
         Assert.NotNull(s.TakeInput());
     }
 
