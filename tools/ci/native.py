@@ -31,6 +31,32 @@ def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
     return parsed['result']
 
 
+def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
+    """Require successful execution AND clean shutdown, including late errors."""
+    result.check_returncode()
+    lines = (result.stdout + "\n" + result.stderr).splitlines()
+    for line in lines:
+        diagnostic = line.lstrip().lower()
+        if (diagnostic.startswith(("error:", "script error:", "unhandled exception")) or
+                (line.startswith("ERATW_") and ":FAIL" in line)):
+            raise RuntimeError("Native runtime reported an error: " + line)
+
+    records = {}
+    for stage in ("JOURNAL", "SMOKE", "SHUTDOWN"):
+        prefix = f"ERATW_NATIVE_{stage}:PASS "
+        matches = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected exactly one {stage} success marker, got {len(matches)}.")
+        record = json.loads(matches[0])
+        if not isinstance(record, dict):
+            raise RuntimeError(f"{stage} success payload must be an object.")
+        records[stage] = record
+    if any(records["SHUTDOWN"].get(key) is not True
+           for key in ("nativeStopped", "processingStopped", "readerReleased")):
+        raise RuntimeError("Native shutdown did not release all owned resources.")
+    return records["SMOKE"]
+
+
 def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
     result = subprocess.run([
         executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
@@ -38,12 +64,7 @@ def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
     ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
-    result.check_returncode()
-    prefix = 'ERATW_NATIVE_SMOKE:PASS '
-    success = next((line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)), None)
-    if success is None:
-        raise RuntimeError('Native engine did not report successful integration.')
-    return json.loads(success)
+    return validate_run(result)
 
 
 def run(project: Path) -> None:
@@ -84,8 +105,32 @@ def run(project: Path) -> None:
                        'backup_revision': document['revision']}, write=True)
         if source.read_bytes() != original:
             raise AssertionError('Native preview source did not restore byte-for-byte.')
+        records = author(edited, {'operation': 'recoveries', 'path': relative})
+        if records['errors']:
+            raise AssertionError('Recovery record enumeration failed: ' + str(records['errors']))
+        record = next(item for item in records['records'] if item['recovery_id'] == applied['recovery_id'])
+        if record['status'] != 'committed':
+            raise AssertionError('Normal author write was not recorded as committed.')
+        materials = {item['name']: item for item in record['materials']}
+        selected = materials['proposal.bin']
+        recovery_request = {'path': relative, 'recovery_id': record['recovery_id'],
+                            'material': selected['name'], 'material_revision': selected['revision']}
+        recovered_text = author(edited, {'operation': 'read_recovery', **recovery_request})
+        if replacement not in recovered_text['text']:
+            raise AssertionError('Reviewed recovery proposal lost the edited text.')
+        recovered = author(edited, {'operation': 'recover', 'expected_revision': document['revision'],
+                                    **recovery_request}, write=True)
+        results.append(execute(executable, project, edited, replacement))
+        displaced = materials[record['displaced']]
+        author(edited, {'operation': 'recover', 'path': relative,
+                       'expected_revision': recovered['revision'], 'recovery_id': record['recovery_id'],
+                       'material': displaced['name'], 'material_revision': displaced['revision']}, write=True)
+        if source.read_bytes() != original:
+            raise AssertionError('Actual displaced source did not recover byte-for-byte.')
         print('ERATW_AUTHOR_NATIVE:PASS ' + json.dumps({
-            'stages': ['read', 'propose', 'apply', 'real-VM-preview', 'restore'],
+            'stages': ['read', 'propose', 'apply', 'real-VM-preview', 'restore',
+                       'recoveries', 'read_recovery', 'recover-proposal',
+                       'real-VM-recovered-preview', 'recover-displaced'],
             'sourceSha256': hashlib.sha256(original).hexdigest(), 'runs': results,
             'scope': 'original neutral fixture; not full private-game compatibility'
         }, ensure_ascii=False))

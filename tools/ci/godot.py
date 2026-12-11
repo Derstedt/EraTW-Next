@@ -17,30 +17,28 @@ import urllib.request
 import zipfile
 
 VERSION = '4.7-stable'
-RELEASE_API = f'https://api.github.com/repos/godotengine/godot-builds/releases/tags/{VERSION}'
+# Official release assets 451178653 / 451178184, verified 2026-12-12.
+# Update these pins deliberately when upgrading; do not fetch a moving digest
+# on every CI job (unauthenticated metadata calls hit shared-runner rate limits).
+DIGESTS = {
+    'win64': '73087f2ef4940be2c0bff358280053912182aca82b85891d6e42d9ebc5c26880',
+    'linux_x86_64': '69e855001e34b108eb8124ff1eae8445026b2a30a83b6e6314f705ae963d0fe1',
+}
 
 
 def install() -> Path:
     suffix = 'win64' if platform.system() == 'Windows' else 'linux_x86_64'
     name = f'Godot_v{VERSION}_mono_{suffix}.zip'
-    request = urllib.request.Request(RELEASE_API, headers={'User-Agent': 'EraTW-Next-CI'})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        release = json.load(response)
-    asset = next(a for a in release['assets'] if a['name'] == name)
-    digest = asset.get('digest', '')
-    if not digest.startswith('sha256:'):
-        raise RuntimeError('Official release has no SHA256 digest; refusing unverified installation.')
+    expected = DIGESTS[suffix]
     folder = Path(tempfile.mkdtemp(prefix='eratw-godot-'))
     archive = folder / name
-    url = asset['browser_download_url']
-    expected_prefix = f'https://github.com/godotengine/godot-builds/releases/download/{VERSION}/'
-    if not url.startswith(expected_prefix):
-        raise RuntimeError('Unexpected official asset URL.')
+    url = f'https://github.com/godotengine/godot-builds/releases/download/{VERSION}/{name}'
     with urllib.request.urlopen(url, timeout=120) as response, archive.open('wb') as out:
         while block := response.read(1024 * 1024):
             out.write(block)
-    actual = hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest()
-    if actual != digest.split(':', 1)[1]:
+    with archive.open('rb') as stream:
+        actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if actual != expected:
         raise RuntimeError('Godot release checksum mismatch.')
     with zipfile.ZipFile(archive) as source:
         for member in source.infolist():
@@ -63,6 +61,18 @@ def install() -> Path:
     return executable
 
 
+def validate_smoke(result: subprocess.CompletedProcess[str]) -> None:
+    result.check_returncode()
+    lines = (result.stdout + "\n" + result.stderr).splitlines()
+    for line in lines:
+        message = line.lstrip().lower()
+        if (message.startswith(("error:", "script error:", "unhandled exception")) or
+                (line.startswith("ERATW_") and ":FAIL" in line)):
+            raise RuntimeError("Godot test reported an error: " + line)
+    if sum(line.startswith("ERATW_PLAYER_SMOKE:PASS ") for line in result.stdout.splitlines()) != 1:
+        raise RuntimeError("Expected exactly one player success marker.")
+
+
 def smoke(project: Path) -> None:
     executable = os.environ.get('GODOT_BIN')
     if not executable:
@@ -74,9 +84,7 @@ def smoke(project: Path) -> None:
                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
     print(result.stdout)
     print(result.stderr)
-    result.check_returncode()
-    if 'ERATW_PLAYER_SMOKE:PASS' not in result.stdout:
-        raise RuntimeError('Engine exited without the integration-test success marker.')
+    validate_smoke(result)
 
 
 def main() -> None:

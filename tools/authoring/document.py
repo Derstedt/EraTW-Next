@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import codecs
-import difflib
 import hashlib
 from functools import cached_property
 import re
 from dataclasses import dataclass
 from typing import Iterator
 
+from .preview_diff import unified_preview
+
 
 class AuthoringError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, details: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ class SourceDocument:
     def revision(self) -> str:
         return hashlib.sha256(self.data).hexdigest()
 
-    def propose(self, expected_revision: str, edits: list[Edit]) -> Proposal:
+    def edit(self, expected_revision: str, edits: list[Edit]) -> bytes:
         if expected_revision != self.revision:
             raise AuthoringError("conflict", "Source revision changed; regenerate the patch.")
         for edit in edits:
@@ -77,7 +79,7 @@ class SourceDocument:
                     not isinstance(edit.expected, str) or not isinstance(edit.replacement, str)):
                 raise AuthoringError("range", "Edits require integer byte offsets and string fragments.")
         if not edits:
-            return Proposal(self.revision, self.revision, self.data, "")
+            return self.data
         ordered = sorted(edits, key=lambda item: (item.start, item.end))
         cursor = self.bom_length
         previous_start: int | None = None
@@ -104,14 +106,14 @@ class SourceDocument:
         except UnicodeError as error:
             raise AuthoringError("encoding", "Edit endpoint splits a character.") from error
         parts.append(self.data[cursor:])
-        result = b"".join(parts)
+        return b"".join(parts)
+
+    def propose(self, expected_revision: str, edits: list[Edit]) -> Proposal:
+        result = self.edit(expected_revision, edits)
         if result == self.data:
             return Proposal(self.revision, self.revision, self.data, "")
-        after = SourceDocument.load(result, self.encoding)
-        difference = "".join(difflib.unified_diff(
-            self.text.splitlines(keepends=True), after.text.splitlines(keepends=True),
-            fromfile="before", tofile="after"))
-        return Proposal(self.revision, after.revision, result, difference)
+        difference = unified_preview(self.data, result, self.encoding, self.bom_length, edits)
+        return Proposal(self.revision, hashlib.sha256(result).hexdigest(), result, difference)
 
     def lines(self) -> Iterator[tuple[int, int, str]]:
         """Yield exact byte ranges, retaining CRLF/LF/CR and any BOM."""

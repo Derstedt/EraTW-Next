@@ -113,18 +113,13 @@ public sealed class RuntimeSession
     // semaphore when a single logical text block needs several channel frames.
     private async ValueTask PublishAsync(Output output, CancellationToken token)
     {
-        var size = output switch
-        {
-            TextOutput text => (long)text.Text.Length + (text.Speaker?.Length ?? 0),
-            SceneOutput scene => (long)scene.SceneId.Length + (scene.Speaker?.Length ?? 0) +
-                                 (scene.Expression?.Length ?? 0),
-            InputOutput input => input.Prompt.Choices.Aggregate((long)input.Prompt.Label.Length,
-                (total, c) => total + c.Id.Length + c.Label.Length + c.EngineValue.Length),
-            WaitOutput => 0L,
-            _ => throw new ArgumentException("Unknown required output type.", nameof(output))
-        };
-        if (size > _options.MaxEventCharacters)
-            throw new InvalidOperationException("Event exceeds the configured character budget; not dropped.");
+        // Capacity bounds queued envelopes. Large immutable menus and metadata
+        // are referenced once, not copied into every text fragment. Rejecting
+        // them by the text-fragment budget silently reduces valid game content.
+        if (output is not (TextOutput or SceneOutput or InputOutput or WaitOutput))
+            throw new ArgumentException("Unknown required output type.", nameof(output));
+        if (output is TextOutput text && text.Text.Length > _options.MaxEventCharacters)
+            throw new InvalidOperationException("Text was not split at the publication boundary.");
         var next = checked(_sequence + 1);
         await _frames.Writer.WriteAsync(new Frame(Id, next, output), token).ConfigureAwait(false);
         _sequence = next;
@@ -133,8 +128,7 @@ public sealed class RuntimeSession
     internal async ValueTask WriteTextAsync(string text, string? speaker, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(text);
-        int limit = _options.MaxEventCharacters - (speaker?.Length ?? 0);
-        if (limit < 2) throw new ArgumentException("Speaker exceeds event character budget.", nameof(speaker));
+        int limit = _options.MaxEventCharacters; // Speaker is shared metadata, not copied payload.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         await _outputGate.WaitAsync(linked.Token).ConfigureAwait(false);
         try

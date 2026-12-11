@@ -1,0 +1,85 @@
+{
+  "codeCommit": "2112bf21d8a177ce57b9d1474c47453aaed0b141",
+  "codeTree": "953e3ff9734b9871e19e444202f8cd90721d2c38",
+  "testedMergeCheckout": "479259255494b0846e34c7447c9aaedd573c0990",
+  "combinedParents": [
+    "3bfde766ee421e56ed32dbcd709d975fa6ca62f8",
+    "74c6e4badda758137f40497a3dbe85a761150a15"
+  ],
+  "upstreamGEmueraCommit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "ci": {
+    "bootstrap": 48863673870,
+    "foundation": 48863673865,
+    "nativeAndPresentation": 48863673838,
+    "kojo": 48863673899,
+    "trackedSourceEvidence": 48863673775
+  },
+  "artifactDigests": {
+    "EraTW-Next-round4-2112bf2-source.zip": "5f8d38c6b285faf374fdfc44f36af63cc67bd855a80559c1198b387a7b5a5dec",
+    "EraTW-Next-round4-preview-ubuntu.zip": "fb78ec731b6baef299880b4aa67098175ba482d2ab2628804670966515d8107d",
+    "EraTW-Next-round4-preview-windows.zip": "e8826c3e56c29f20aec6b04b5d7f1bb8dd723e73fd5f3ec1ae4a65a8a13a2ebc"
+  },
+  "localVerification": {
+    "sourceFilesCompared": 132,
+    "comparison": "all downloaded tracked file bytes equal local tested tree",
+    "tests": 126,
+    "passed": 124,
+    "skipped": 2,
+    "skipReasons": [
+      "Windows-specific shared old-handle test on local Linux",
+      "actual >4 GiB export is run separately in remote CI"
+    ]
+  },
+  "nativeWindowsJob": 150261089044,
+  "nativeRuns": [
+    {
+      "phase": "original",
+      "elapsedMs": 3176.0331,
+      "renderedFrames": 20,
+      "maximumProjectionMs": 17.5817,
+      "maximumWorkerReadMs": 12.4886,
+      "maximumApplyMs": 1.1101,
+      "maximumRenderMs": 17.5296,
+      "projectionSampleCount": 70,
+      "projectionP50Ms": 0.5133,
+      "projectionP95Ms": 0.7887,
+      "projectionP99Ms": 17.5817
+    },
+    {
+      "phase": "author-edited",
+      "elapsedMs": 1224.6892,
+      "renderedFrames": 20,
+      "maximumProjectionMs": 0.9876,
+      "maximumWorkerReadMs": 7.1967,
+      "maximumApplyMs": 0.7151,
+      "maximumRenderMs": 0.8481,
+      "projectionSampleCount": 70,
+      "projectionP50Ms": 0.5,
+      "projectionP95Ms": 0.8932,
+      "projectionP99Ms": 0.9876
+    },
+    {
+      "phase": "recovered-proposal",
+      "elapsedMs": 1258.2345,
+      "renderedFrames": 20,
+      "maximumProjectionMs": 0.9775,
+      "maximumWorkerReadMs": 8.4296,
+      "maximumApplyMs": 0.6695,
+      "maximumRenderMs": 0.8182,
+      "projectionSampleCount": 70,
+      "projectionP50Ms": 0.5123,
+      "projectionP95Ms": 0.9058,
+      "projectionP99Ms": 0.9775
+    }
+  ],
+  "nativeAssertionsPerRun": {
+    "intermediate": 2,
+    "burst": 1024,
+    "nativeRestarts": 2,
+    "nativeStopped": true,
+    "processingStopped": true,
+    "readerReleased": true
+  },
+  "restoredSourceSha256": "6f5c4cf98fc16ffa193a876949efad435bb4066f79c66e1d8d33bfbb58d79738",
+  "scope": "Original neutral fixtures. Runtime output validated including late errors. Separate upstream editor/import diagnostics remain. Not full game/Skia compatibility, power-loss recovery, or GPU frame-time measurement."
+}

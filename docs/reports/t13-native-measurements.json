@@ -1,0 +1,71 @@
+{
+  "schema": "eratw-next.internal.measurement-report/1",
+  "codeCommit": "b608c52f1237770fb69b08e70e073ffb1f7266e5",
+  "upstreamCommit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "nativeRunId": 48838761921,
+  "nativeJobId": 150172632992,
+  "platform": "GitHub-hosted Windows; headless Godot 4.7 Mono",
+  "scope": "Two original neutral native ERB fixture runs; not whole-game performance or GPU frame time",
+  "correction": {
+    "supersededReportCommit": "f3600fcfab2cba5a4e6a5465b2ddb1ada25b7481",
+    "reason": "Previous 0.4589/0.5013 ms series did not match its cited job; withdrawn, not reused. Old harness also missed post-PASS shutdown exceptions.",
+    "previousNativeRunId": 48823056797,
+    "previousNativeJobId": 150116833399
+  },
+  "samples": [
+    {
+      "phase": "original-fixture",
+      "expectedWelcome": "NEXT_READY",
+      "elapsedMs": 3724.8653,
+      "renderedFrames": 19,
+      "maximumProjectionMs": 1.7384,
+      "maximumWorkerReadMs": 9.2047,
+      "maximumApplyMs": 0.8706,
+      "maximumRenderMs": 1.6955,
+      "projectionSampleCount": 58,
+      "projectionP50Ms": 0.7585,
+      "projectionP95Ms": 1.2264,
+      "projectionP99Ms": 1.7384,
+      "intermediateRecordsChecked": 2,
+      "burstRecordsChecked": 1024,
+      "nativeRestarts": 2,
+      "archiveEvents": 1050,
+      "archiveIndexEntries": 5,
+      "shutdown": {"nativeStopped": true, "processingStopped": true, "readerReleased": true}
+    },
+    {
+      "phase": "author-edited-fixture",
+      "expectedWelcome": "NEXT_READY_AUTHOR_早安🙂",
+      "elapsedMs": 2434.5214,
+      "renderedFrames": 19,
+      "maximumProjectionMs": 1.6188,
+      "maximumWorkerReadMs": 8.2462,
+      "maximumApplyMs": 0.8305,
+      "maximumRenderMs": 1.5879,
+      "projectionSampleCount": 58,
+      "projectionP50Ms": 0.6894,
+      "projectionP95Ms": 1.384,
+      "projectionP99Ms": 1.6188,
+      "intermediateRecordsChecked": 2,
+      "burstRecordsChecked": 1024,
+      "nativeRestarts": 2,
+      "archiveEvents": 1050,
+      "archiveIndexEntries": 5,
+      "shutdown": {"nativeStopped": true, "processingStopped": true, "readerReleased": true}
+    }
+  ],
+  "authoringStages": ["read", "propose", "apply", "real-VM-preview", "restore"],
+  "restoredSourceSha256": "6f5c4cf98fc16ffa193a876949efad435bb4066f79c66e1d8d33bfbb58d79738",
+  "metricNotes": [
+    "Samples were copied from SMOKE JSON records of the exact listed job.",
+    "Different hosted runs are not a controlled whole-game speedup comparison.",
+    "The 2 ms budget is cooperative, not a hard real-time guarantee.",
+    "Full import diagnostics and runtime warnings remain visible; game execution errors are rejected."
+  ],
+  "ci": {
+    "bootstrap": {"runId": 48838761962, "result": "success"},
+    "foundation": {"runId": 48838762097, "result": "success"},
+    "nativeAndPresentation": {"runId": 48838761921, "result": "success"},
+    "kojo": {"runId": 48838761883, "result": "success"}
+  }
+}
