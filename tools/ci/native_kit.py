@@ -45,12 +45,10 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     upstream = a.upstream.resolve()
-    # Reviewable source only: no vendored game, assets, binary font or .git data.
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=upstream).decode().split("\0")
-    source = a.output / "native-source.zip"
     allowed = {".cs", ".csproj", ".props", ".targets", ".gd", ".tscn", ".godot",
                ".gdshader", ".cfg", ".toml", ".json", ".xml", ".md"}
-    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(a.output / "native-source.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for name in tracked:
             if not name:
                 continue
@@ -70,20 +68,33 @@ def main():
             "scope": "source review and local private-game validation; excludes fonts and game assets"}))
     dotnet = Path(os.environ["DOTNET_ROOT"])
     sdk = subprocess.check_output(["dotnet", "--version"], cwd=upstream, text=True).strip()
-    sdkmajor = sdk.split(".")[0] + "."
     roots = {"dotnet": [dotnet / "dotnet"], "dotnet/host": [dotnet / "host"],
              "dotnet/sdk/" + sdk: [dotnet / "sdk" / sdk]}
     for kind in ("shared", "packs"):
         for family in (dotnet / kind).iterdir():
             for version in family.iterdir():
-                if version.name.startswith(("8.", sdkmajor)):
+                if version.name.startswith(("8.", sdk.split(".")[0] + ".")):
                     roots[f"dotnet/{kind}/{family.name}/{version.name}"] = [version]
-    roots["nuget"] = [Path.home() / ".nuget/packages"]
-    roots["godot"] = [Path(os.environ["GODOT_BIN"]).parent]
-    roots["compiled"] = [upstream / ".godot/mono/temp/bin/Debug"]
-    manifest = pack(a.output / "native-toolchain.zip", roots)
-    print(json.dumps({"members": len(manifest), "bytes": sum(x["bytes"] for x in manifest.values()),
-                      "sdk": sdk, "source": str(source), "fontsIncluded": False}))
+    runtime = {key: value for key, value in roots.items()
+               if not key.startswith(("dotnet/sdk/", "dotnet/packs/"))}
+    runtime["compiled"] = [upstream / ".godot/mono/temp/bin/Debug"]
+    pack(a.output / "native-runtime.zip", runtime)
+    pack(a.output / "native-godot.zip", {"godot": [Path(os.environ["GODOT_BIN"]).parent]})
+    build = {key: value for key, value in roots.items()
+             if key.startswith(("dotnet/sdk/", "dotnet/packs/"))}
+    build["nuget"] = [Path.home() / ".nuget/packages"]
+    pack(a.output / "native-build.zip", build)
+    parts = []
+    with (a.output / "native-build.zip").open("rb") as stream:
+        index = 0
+        while chunk := stream.read(64 * 1024 * 1024):
+            name = f"native-build-{index:02}.part"
+            (a.output / name).write_bytes(chunk)
+            parts.append({"name": name, "bytes": len(chunk),
+                          "sha256": hashlib.sha256(chunk).hexdigest()})
+            index += 1
+    (a.output / "build-parts.json").write_text(json.dumps(parts), encoding="utf-8")
+    print(json.dumps({"sdk": sdk, "buildParts": parts, "fontsIncluded": False}))
 
 
 if __name__ == "__main__":

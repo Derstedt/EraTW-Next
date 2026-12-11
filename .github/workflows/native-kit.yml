@@ -5,10 +5,8 @@ on:
       - ".github/workflows/native-kit.yml"
       - "tools/ci/native_kit.py"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -45,7 +43,95 @@ jobs:
         run: python tools/ci/native_kit.py .local/gemuera .local/kit
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-local-kit
-          path: .local/kit/*.zip
+          name: native-local-source
+          path: .local/kit/native-source.zip
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-runtime
+          path: .local/kit/native-runtime.zip
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-godot
+          path: .local/kit/native-godot.zip
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-parts
+          path: .local/kit/build-parts.json
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-00
+          path: .local/kit/native-build-00.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-01
+          path: .local/kit/native-build-01.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-02
+          path: .local/kit/native-build-02.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-03
+          path: .local/kit/native-build-03.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-04
+          path: .local/kit/native-build-04.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-05
+          path: .local/kit/native-build-05.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-06
+          path: .local/kit/native-build-06.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-07
+          path: .local/kit/native-build-07.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-08
+          path: .local/kit/native-build-08.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-09
+          path: .local/kit/native-build-09.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-10
+          path: .local/kit/native-build-10.part
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-local-build-11
+          path: .local/kit/native-build-11.part
           retention-days: 1
           compression-level: 0
