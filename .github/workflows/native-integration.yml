@@ -1,13 +1,31 @@
 name: Real gEmuera integration
 on:
   push:
-    branches: [feat/foundation-integration]
-    paths: ['integrations/gemuera/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
+    branches: [feat/foundation-integration, feat/T13-native-presentation]
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
+  presentation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.x'
+      - name: Select tested SDK
+        run: dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+      - name: Journal conformance and serial measurements
+        run: dotnet run --project tests/presentation/EraTW.Next.Presentation.Checks.csproj -c Release -- --benchmark
   native:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -31,8 +49,10 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
-      - name: Compose exact source and original adapter
-        run: python tools/compose_gemuera.py .local/gemuera
+      - name: Compose exact source and verify repeatability
+        run: |
+          python tools/compose_gemuera.py .local/gemuera
+          python tools/compose_gemuera.py .local/gemuera
       - name: Pin native SDK
         working-directory: .local/gemuera
         run: dotnet new globaljson --sdk-version 9.0.100 --roll-forward latestFeature
@@ -41,5 +61,5 @@ jobs:
         run: dotnet build 'gemuera-c#.csproj' -c Debug
       - name: Install verified Godot 4.7 Mono
         run: python tools/ci/godot.py install
-      - name: Execute real ERB, native save/load, timeout and Godot host
+      - name: Execute real ERB, history, restart, save/load and authoring preview
         run: python tools/ci/native.py .local/gemuera

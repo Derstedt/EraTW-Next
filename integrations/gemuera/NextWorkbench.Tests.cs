@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Text.Json;
@@ -31,7 +32,76 @@ public partial class NextWorkbench
     private async Task<NativeFrame> Act(NativeFrame frame, string value, string expected)
     {
         AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, value), "Native command not queued.");
-        return await WaitFor(f => f.RequestId != frame.RequestId && Transcript(f).Contains(expected));
+        return await WaitFor(f => f.SessionId == frame.SessionId &&
+            f.RequestId != frame.RequestId && Transcript(f).Contains(expected));
+    }
+
+    private static List<NativeEvent> ReadEvents(PresentationJournal journal, long first = 0)
+    {
+        var events = new List<NativeEvent>();
+        while (first < journal.Count)
+        {
+            var page = journal.ReadPage(first, 37);
+            AssertNative(page.Count > 0, "Journal stopped before its advertised count.");
+            events.AddRange(page);
+            first += page.Count;
+        }
+        return events;
+    }
+
+    private async Task<NativeFrame> TestJournalAndRestartAsync(NativeFrame frame, string welcome)
+    {
+        await EmueraThread.AssertNextStopDoesNotHoldLifecycleGateAsync();
+        var archive = NextBridge.Journal ?? throw new InvalidOperationException("No native journal.");
+        long from = archive.Count;
+        frame = await Act(frame, "60", "NEXT_TRANSIENT_DONE");
+        AssertNative(!Transcript(frame).Contains("NEXT_TRANSIENT_A") &&
+            !Transcript(frame).Contains("NEXT_TRANSIENT_B"), "CLEARLINE did not execute natively.");
+        var transient = ReadEvents(archive, from);
+        int a = transient.FindIndex(e => e.Kind == "append" && e.Text.Contains("NEXT_TRANSIENT_A"));
+        int b = transient.FindIndex(e => e.Kind == "append" && e.Text.Contains("NEXT_TRANSIENT_B"));
+        int remove = transient.FindIndex(e => e.Kind == "remove" && e.Count == 2);
+        AssertNative(a >= 0 && b > a && remove > b, "Intermediate native output was lost/reordered.");
+        AssertNative(transient[a].Source?.File.Contains("MAIN.ERB", StringComparison.OrdinalIgnoreCase) == true,
+            "Native source location is missing.");
+        _historySessions.Select(_historyPaths.IndexOf(archive.Path));
+        _historyOffset = transient[a].Sequence - 1;
+        RenderHistory();
+        AssertNative(_historyText.Text.Contains("NEXT_TRANSIENT_A"), "History UI discarded intermediate output.");
+
+        from = archive.Count;
+        frame = await Act(frame, "70", "NEXT_BURST_DONE");
+        var burst = ReadEvents(archive, from).Where(e => e.Kind == "append" &&
+            e.Text.StartsWith("NEXT_BURST_", StringComparison.Ordinal) && e.Text != "NEXT_BURST_DONE").ToArray();
+        AssertNative(burst.Length == 1024, $"Slow reader lost burst records: {burst.Length}");
+        for (int i = 0; i < burst.Length; i++)
+            AssertNative(burst[i].Text == $"NEXT_BURST_{i}", "Burst output order changed.");
+
+        frame = await Act(frame, "10", "NEXT_STATE:10:");
+        var old = frame;
+        AssertNative(await StopAsync(), "Actual native stop failed.");
+        AssertNative(!EmueraThread.instance.IsSessionActive, "Stopped worker still alive.");
+        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, "10"), "Stopped input accepted.");
+        AssertNative(await RestartAsync(), "Actual native restart failed.");
+        frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
+            Transcript(f).Contains(welcome));
+        AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "World state leaked across restart.");
+        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, "10"), "Prior-generation input accepted.");
+        AssertNative(ReadEvents(archive).Any(e => e.Text.Contains("NEXT_TRANSIENT_A")),
+            "Previous session history became unreadable after restart.");
+
+        old = frame;
+        AssertNative(await RestartAsync(), "Restart while waiting for input failed.");
+        frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
+            Transcript(f).Contains(welcome));
+        AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "Repeated restart changed initial state.");
+        GD.Print("ERATW_NATIVE_JOURNAL:PASS " + JsonSerializer.Serialize(new
+        {
+            intermediate = 2, burst = burst.Length, nativeRestarts = 2,
+            archiveEvents = archive.Count, archiveIndexEntries = archive.IndexEntries,
+            scope = "real display mutations, history UI, real native stop/restart and stale inputs; not complete AVG graphics"
+        }));
+        return frame;
     }
 
     private async Task SelfTestAsync()
@@ -42,6 +112,10 @@ public partial class NextWorkbench
             string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
+            // Give the actual view a chance to attach the same journal before testing its history controls.
+            while (!ReferenceEquals(_stream, NextBridge.Journal))
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            frame = await TestJournalAndRestartAsync(frame, welcome);
             var initial = frame;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, "10"),
@@ -58,7 +132,6 @@ public partial class NextWorkbench
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
-            // The native engine owns the timer. No synthetic timeout input is sent.
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
@@ -70,7 +143,7 @@ public partial class NextWorkbench
             {
                 elapsedMs = _elapsed.Elapsed.TotalMilliseconds, renderedFrames = _renderedFrames,
                 maximumProjectionMs = _maximumProjectionMs, expectedWelcome = welcome,
-                scope = "real pinned gEmuera parser/VM, dynamic call, INPUT/INPUTS/TINPUT/TWAIT, native SAVEDATA/LOADDATA, Godot view switching"
+                scope = "real pinned gEmuera, native save/load/timers, ordered journal, history and native restart"
             }));
             await CloseAsync(0);
         }

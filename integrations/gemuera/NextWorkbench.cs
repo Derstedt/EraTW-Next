@@ -1,34 +1,32 @@
 #nullable enable
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
-using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 
-/// <summary>
-/// A real gEmuera host, not a second interpreter. A separate SubViewport isolates
-/// legacy input hit-testing from the modern Control tree. The native scene stays
-/// alive to provide graphics, timers and explicit compatibility fallback.
-/// </summary>
 public partial class NextWorkbench : Control
 {
     private SubViewportContainer _native = null!;
     private SubViewport _viewport = null!;
+    private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
+    private StyleBoxFlat _background = null!;
     private RichTextLabel _transcript = null!;
-    private Label _state = null!, _source = null!;
+    private Label _state = null!, _source = null!, _page = null!;
     private VBoxContainer _choices = null!;
     private LineEdit _input = null!;
-    private Button _send = null!;
+    private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
-    private bool _closing;
-    private long _submittedRevision = -1;
+    private PresentationJournal? _stream;
+    private readonly LinkedList<string> _screen = new();
+    private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
-    private bool _test;
+    private bool _test, _legacy;
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
-    private int _renderedFrames;
-    private int _choiceOffset;
+    private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
     private double _maximumProjectionMs;
 
@@ -36,13 +34,13 @@ public partial class NextWorkbench : Control
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
         var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root="));
-        _gameRoot = rootArg is null
-            ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..];
-        _gameRoot = Path.GetFullPath(_gameRoot);
+        _gameRoot = Path.GetFullPath(rootArg is null
+            ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..]);
         if (!FirstWindow.ConfigureLegacyRunnerSession(_gameRoot, "snake", out string error))
         {
             GD.PushError(error); GetTree().Quit(2); return;
         }
+        NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var layout = new VBoxContainer();
@@ -50,14 +48,19 @@ public partial class NextWorkbench : Control
         AddChild(layout);
         var toolbar = new HBoxContainer();
         layout.AddChild(toolbar);
-        var mode = new Button { Text = "切换现代 / 原生视图" };
-        mode.Pressed += () => SetLegacy(_modern.Visible);
+        var mode = new Button { Text = "现代 / 原生视图" };
+        mode.Pressed += () => SetLegacy(!_legacy);
         toolbar.AddChild(mode);
+        var history = new Button { Text = "完整历史" };
+        history.Pressed += ShowHistory;
+        toolbar.AddChild(history);
         _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         toolbar.AddChild(_state);
-        var stop = new Button { Text = "停止并退出" };
-        stop.Pressed += () => _ = CloseAsync(0);
-        toolbar.AddChild(stop);
+        _stop = new Button { Text = "停止", Disabled = true };
+        _restart = new Button { Text = "重新开始", Disabled = true };
+        _stop.Pressed += () => _ = StopAsync();
+        _restart.Pressed += () => _ = RestartAsync();
+        toolbar.AddChild(_stop); toolbar.AddChild(_restart);
 
         var area = new Control { SizeFlagsVertical = SizeFlags.ExpandFill };
         layout.AddChild(area);
@@ -71,26 +74,29 @@ public partial class NextWorkbench : Control
         };
         _native.AddChild(_viewport);
         _modern = new PanelContainer();
+        _background = new StyleBoxFlat { BgColor = new Color(0.08f, 0.08f, 0.08f) };
+        _modern.AddThemeStyleboxOverride("panel", _background);
         _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         area.AddChild(_modern);
-        var modernLayout = new VBoxContainer();
-        _modern.AddChild(modernLayout);
-        _source = new Label { Text = "现代投影不改写游戏状态；布局/特殊输入由原生视图承接。" };
-        modernLayout.AddChild(_source);
+        var column = new VBoxContainer();
+        _modern.AddChild(column);
+        _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
+        column.AddChild(_source);
         _transcript = new RichTextLabel
         {
             BbcodeEnabled = false, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
         };
-        modernLayout.AddChild(_transcript);
-        var choiceScroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
-        modernLayout.AddChild(choiceScroll);
+        column.AddChild(_transcript);
+        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
+        column.AddChild(scroll);
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        choiceScroll.AddChild(_choices);
+        scroll.AddChild(_choices);
         var pages = new HBoxContainer();
-        modernLayout.AddChild(pages);
+        column.AddChild(pages);
         var previous = new Button { Text = "上一页选项" };
         var next = new Button { Text = "下一页选项" };
-        pages.AddChild(previous); pages.AddChild(next);
+        _page = new Label();
+        pages.AddChild(previous); pages.AddChild(_page); pages.AddChild(next);
         previous.Pressed += () => { _choiceOffset = Math.Max(0, _choiceOffset - ChoicePageSize); RenderChoices(); };
         next.Pressed += () =>
         {
@@ -99,47 +105,126 @@ public partial class NextWorkbench : Control
             RenderChoices();
         };
         var entry = new HBoxContainer();
-        modernLayout.AddChild(entry);
+        column.AddChild(entry);
         _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _send = new Button { Text = "提交 / 继续", Disabled = true };
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
+        BuildHistory();
         SetLegacy(false);
         GetTree().AutoAcceptQuit = false;
-        var nativeScene = ResourceLoader.Load<PackedScene>("res://main.tscn");
-        _viewport.AddChild(nativeScene.Instantiate());
+        _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
+        _viewport.AddChild(_nativeMain);
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
     }
 
     private void SetLegacy(bool enabled)
     {
+        _legacy = enabled;
         _modern.Visible = !enabled;
-        _native.MouseFilter = enabled ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        // Keep native rendering services alive. Only the interaction surface changes.
         _native.Visible = enabled;
+        _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        _viewport.GuiDisableInput = !enabled || _transitioning;
     }
 
     public override void _Process(double delta)
     {
-        var frame = NextBridge.Latest;
-        if (frame is null || ReferenceEquals(frame, _shown)) return;
+        var journal = NextBridge.Journal;
+        if (journal is null) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (_shown?.RequestId != frame.RequestId) _choiceOffset = 0;
-        _shown = frame;
-        _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
-        _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
-        _transcript.Text = string.Join("\n", frame.Lines);
-        RenderChoices();
-        bool waiting = frame.RequestId >= 0 && frame.InputType != "Void" && !frame.Ended;
-        _input.Editable = waiting && frame.InputType is "StrValue" or "IntValue" or "AnyValue";
-        _send.Disabled = !waiting || frame.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
-        if (frame.RequiresLegacy) SetLegacy(true);
-        if (frame.Error is not null) GD.PushError(frame.Error);
-        _renderedFrames++;
+        try
+        {
+            if (!ReferenceEquals(journal, _stream))
+            {
+                _stream = journal; _cursor = 0; _shown = null;
+                _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
+                AddHistorySession(journal);
+            }
+            bool dirty = false;
+            foreach (var entry in journal.ReadPage(_cursor, 32))
+            {
+                if (entry.SessionId != journal.SessionId || entry.Sequence != _cursor + 1)
+                    throw new InvalidDataException("Presentation event order changed.");
+                ApplyEvent(entry);
+                _cursor++;
+                dirty = true;
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2) break;
+            }
+            if (dirty) RenderScreen();
+            // A disk failure can prevent writing a terminal event; report it out of band.
+            if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
+            {
+                _state.Text = terminal.Error;
+                _send.Disabled = true; _input.Editable = false;
+            }
+        }
+        catch (Exception error)
+        {
+            _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
+            GD.PushError(error.ToString());
+            _ = StopAsync();
+        }
         _maximumProjectionMs = Math.Max(_maximumProjectionMs,
             System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+    }
+
+    private void ApplyEvent(NativeEvent entry)
+    {
+        switch (entry.Kind)
+        {
+            case "begin": _screen.Clear(); break;
+            case "append": _screen.AddLast(entry.Text); break;
+            case "clear": _screen.Clear(); break;
+            case "remove":
+            case "trim":
+                for (int i = 0; i < entry.Count; i++)
+                {
+                    if (_screen.Count == 0) throw new InvalidDataException("Display mutation underflow.");
+                    if (entry.Kind == "remove") _screen.RemoveLast(); else _screen.RemoveFirst();
+                }
+                break;
+            case "background":
+                uint argb = uint.Parse(entry.Text, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                _background.BgColor = new Color(((argb >> 16) & 255) / 255f,
+                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, (argb >> 24) / 255f);
+                break;
+            case "state":
+                var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
+                if (_shown?.RequestId != frame.RequestId) _choiceOffset = 0;
+                _shown = frame;
+                _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
+                _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
+                RenderChoices();
+                RenderInput();
+                if (frame.RequiresLegacy) SetLegacy(true);
+                if (frame.Error is not null) GD.PushError(frame.Error);
+                _renderedFrames++;
+                break;
+            default: throw new InvalidDataException("Unknown private presentation operation: " + entry.Kind);
+        }
+    }
+
+    private void RenderScreen()
+    {
+        // Bound visible layout work, not source/history retention.
+        var lines = new List<string>(200);
+        for (var node = _screen.Last; node is not null && lines.Count < 200; node = node.Previous)
+            lines.Add(node.Value);
+        lines.Reverse();
+        _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
+            string.Join("\n", lines);
+    }
+
+    private void RenderInput()
+    {
+        bool waiting = !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+            frame.InputType != "Void" && _submittedRevision != frame.Revision;
+        _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
+        _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        _restart.Disabled = _transitioning || _shown is null;
+        _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
     }
 
     private void RenderChoices()
@@ -148,57 +233,31 @@ public partial class NextWorkbench : Control
         if (_shown is not { } frame) return;
         foreach (var choice in frame.Choices.Skip(_choiceOffset).Take(ChoicePageSize))
         {
-            var button = new Button
-            {
-                Text = choice.Label, Disabled = _submittedRevision == frame.Revision
-            };
-            // A stale queued UI callback retains its original request, not the next one.
+            var button = new Button { Text = choice.Label,
+                Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
+                    _submittedRevision == frame.Revision };
             button.Pressed += () => Submit(frame, choice.Value);
             _choices.AddChild(button);
         }
+        _page.Text = frame.Choices.Length == 0 ? "" :
+            $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, frame.Choices.Length)} / {frame.Choices.Length}";
     }
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (frame.Revision == _submittedRevision) return false;
+        if (_transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, value);
         if (queued)
         {
             _submittedRevision = frame.Revision;
-            _send.Disabled = true;
-            foreach (Node child in _choices.GetChildren())
-                if (child is Button button) button.Disabled = true;
+            RenderChoices(); RenderInput();
         }
         return queued;
     }
 
     private void SendText()
     {
-        if (_shown is not { } frame) return;
-        Submit(frame, frame.InputType is "EnterKey" or "AnyKey" ? "" : _input.Text);
-    }
-
-    public override void _Notification(int what)
-    {
-        if (what == NotificationWMCloseRequest) _ = CloseAsync(0);
-    }
-
-    private async Task CloseAsync(int code)
-    {
-        if (_closing) return;
-        _closing = true;
-        try
-        {
-            // Do not block Godot's main thread: native shutdown can wait for it.
-            await Task.Run(() => EmueraThread.instance.End());
-            GetTree().Quit(code);
-        }
-        catch (Exception error)
-        {
-            _closing = false;
-            _state.Text = "原运行时尚未停止，保留所有权：" + error.Message;
-            GD.PushError(error.ToString());
-            if (_test) GetTree().Quit(3);
-        }
+        if (_shown is { } frame)
+            Submit(frame, frame.InputType is "EnterKey" or "AnyKey" ? "" : _input.Text);
     }
 }
