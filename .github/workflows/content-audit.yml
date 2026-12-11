@@ -1,0 +1,37 @@
+name: Content asset decoding
+on:
+  pull_request:
+    paths:
+      - "tools/content/**"
+      - "tools/authoring/**"
+      - "tests/test_content*.py"
+      - ".github/workflows/content-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decode:
+    name: content-assets (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Install optional pinned raster auditor
+        run: python -m pip install -r tools/content/requirements-audit.txt
+      - name: Verify decoder is present
+        run: python -c "from PIL import Image; import PIL; print(PIL.__version__)"
+      - name: Read real images and animation frames from original neutral fixtures
+        run: python -m unittest discover -s tests -p "test_content*.py" -v
