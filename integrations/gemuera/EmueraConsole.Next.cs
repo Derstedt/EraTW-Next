@@ -34,7 +34,7 @@ internal sealed partial class EmueraConsole
                 // Unmapped layout/images stay available in the actual native view,
                 // not rewritten into guessed semantic commands.
                 if (button.StrArray.Any(p => p is not ConsoleStyledString)) legacy = true;
-                if (!button.IsButton || (button.Generation != 0 && button.Generation != LastButtonGeneration))
+                if (!button.IsButton || button.Generation != LastButtonGeneration)
                     continue;
                 string value = button.IsInteger
                     ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
