@@ -36,7 +36,9 @@ class PublicationTests(unittest.TestCase):
     def assert_no_staging(self):
         self.assertFalse(list(self.root.rglob(".eratw-next-*.tmp")))
         self.assertFalse(list(self.root.glob(".eratw-export-*.tmp")))
-        self.assertFalse(list(self.root.rglob("*.lock")))
+        for lock in self.root.rglob("*.lock"):
+            self.assertTrue(lock.is_file())
+            self.assertEqual(0, lock.stat().st_size)
 
     def test_publish_moves_complete_file(self):
         target = self.root / "published.erb"

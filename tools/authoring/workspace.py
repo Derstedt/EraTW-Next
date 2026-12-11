@@ -18,6 +18,7 @@ from typing import Iterator
 
 from .document import AuthoringError, Edit, Proposal, SourceDocument
 from .publication import publish_new
+from .file_lock import document_lock
 from . import recovery
 
 
@@ -68,16 +69,8 @@ class Workspace:
             raise AuthoringError("read_only", "Writing requires explicit author-workspace authorization.")
         metadata = self._metadata()
         lock = metadata / f"{self._path_id(relative)}.lock"
-        try:
-            lock.mkdir()
-        except FileExistsError as error:
-            raise AuthoringError("busy", "Document is locked; stale lock removal requires human confirmation.") from error
-        try:
-            (lock / "owner.json").write_text(json.dumps({"pid": os.getpid(), "document": relative}), encoding="utf-8")
+        with document_lock(lock):
             yield metadata
-        finally:
-            (lock / "owner.json").unlink(missing_ok=True)
-            lock.rmdir()
 
     def _backup(self, metadata: Path, relative: str, data: bytes, revision: str) -> Path:
         backup_root = metadata / "backups"

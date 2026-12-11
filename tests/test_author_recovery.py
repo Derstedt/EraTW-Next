@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -252,10 +251,10 @@ w.apply(sys.argv[2],d.revision,[Edit(p,p+5,"hello","child")])
         record, = self.records()
         self.assertEqual("uncertain", record["status"])
         self.assertIn(digest(self.raw), [m["revision"] for m in record["materials"]])
-        # Only the test owner removes its confirmed-dead child lock. The service
-        # never guesses that a different writer's lock is stale.
+        # No PID guesses or manual lock removal: the terminated process's OS
+        # lock is gone, even though its stable zero-length lock file remains.
         locks = list((self.root / ".eratw-next").glob("*.lock"))
-        self.assertEqual(1, len(locks)); shutil.rmtree(locks[0])
+        self.assertEqual(1, len(locks)); self.assertTrue(locks[0].is_file())
         name = next(m["name"] for m in record["materials"] if m["revision"] == digest(self.raw))
         self.recover(record, name=name)
         self.assertEqual(self.raw, self.path.read_bytes())

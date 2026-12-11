@@ -9,7 +9,7 @@
 施工前完整 Plan 在 #17。第一轮否决第三次 hash 校验、盲目自动重试和自动回滚：
 它们不能构成文件系统 compare-and-swap，并可能覆盖另一位作者更晚的写入。
 第二轮否决删除完整差异预览、限长截断、大文件不支持，以及通用事务数据库。
-采用小型系统调用适配、单文件恢复记录、已有的协作锁和精确范围差异即可满足本轮要求。
+采用小型系统调用适配、单文件恢复记录、协作锁和精确范围差异；不建立通用事务系统。
 模型重新读代码和构造反例是实施者自审，不是另一名工程师的独立批准。
 
 ## 写回与恢复：实际保证
@@ -89,8 +89,12 @@ python -m tools.authoring.benchmark_preview
 
 普通测试中的 >4 GiB 导出明确跳过；CI 使用 `ERATW_LARGE_EXPORT=1` 单独实跑，不能把 skip 当通过。
 Windows 旧句柄共享模式与 Linux 旧 inode 句柄分别在对应系统执行，不互相冒充。
-进程中止用真实子进程在系统替换后 `os._exit`；只由测试拥有者在确认子进程死亡后移除该测试锁。
-服务本身不会猜测和删除其他作者的锁。
+进程中止用真实子进程在系统替换后 `os._exit`；随后直接调用恢复，不手工删除锁。
+施工后复核发现 mkdir 锁会阻塞正常崩溃恢复，因此按 #17 的补充 Plan 改为 OS 持有锁：
+Windows `msvcrt.locking`、POSIX `flock`。文件描述符随进程退出关闭；不猜 PID、不设超时删锁。
+锁文件保留为零字节文件，不能在释放时 unlink，否则会把竞争者分到两个 inode 锁域。
+同路径历史目录锁仍拒绝并提示一次性迁移，不能未经确认删除可能仍由旧版程序使用的锁。
+新版本和旧版本不要混用同一作者目录；迁移前停止旧实例、确认历史目录锁已不再使用。
 
 组合原生门禁 `tools/ci/native.py` 在同一源码版本上执行：
 读取→完整预览→写回→真实 VM 预览→原快照恢复→查询/读取恢复材料→恢复提议→
@@ -123,3 +127,17 @@ Linux/Windows 系统调用支持和失败语义需要实测，不能把调用不
 - [Microsoft ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)：备份、长路径及部分失败状态。
 - [Linux rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html)：交换、不覆盖、已打开句柄与文件系统边界。
 - [Python difflib](https://docs.python.org/3/library/difflib.html)：相似度算法的复杂度及重复内容行为；这里不是否定其通用用途。
+
+- [Python msvcrt.locking](https://docs.python.org/3/library/msvcrt.html)：非阻塞字节锁，可锁 EOF 之后的区间。
+- [Linux flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html)：打开描述符的锁域与释放。
+
+## CI 下载修复
+
+52d01b 的 Linux Godot 安装因匿名 release API 限流返回 403，构建和场景测试未执行。
+没有将它改成允许失败或删掉平台；改为固定官方资产 URL 和已核对的 SHA256 后直接下载。
+固定 Godot 4.7 Mono 不变。官方资产 ID 为 Windows 451178653、Linux x86_64 451178184；
+校验失败仍拒绝解压/执行。安装器测试通过内存原创 ZIP 验证无 metadata API 请求和校验先于执行，
+但该 Mock 不冒充真实 Godot 下载；实际下载/构建/场景由后续两平台 CI 重新执行。
+同时补上 native workflow 对 `tools/ci/godot.py` 的触发路径，没有引入额外 Token、重试框架或跳过校验。
+
+另将合成 Godot smoke 的“只要出现 PASS 即成功”改为完整运行输出核验：迟到 ERROR/FAIL、重复或缺失成功标记均失败。普通警告保留，不与真实原生宿主的三阶段验收混淆。

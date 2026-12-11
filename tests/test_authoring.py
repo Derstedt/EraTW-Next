@@ -195,7 +195,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(1, len(self.workspace.recoveries("dialogue.erb")["records"]))
         self.assertEqual(self.original, self.path.read_bytes())
         self.assertFalse(list(self.root.glob(".eratw-next-*.tmp")))
-        self.assertFalse(list((self.root / ".eratw-next").glob("*.lock")))
+        locks = list((self.root / ".eratw-next").glob("*.lock"))
+        self.assertEqual(1, len(locks)); self.assertTrue(locks[0].is_file())
+        with self.workspace._lock("dialogue.erb"):
+            pass  # The failed operation released its OS lock, not its filename.
 
     def test_concurrent_writers_cannot_both_apply_same_revision(self):
         barrier = threading.Barrier(2)
@@ -239,7 +242,7 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(AuthoringError):
             self.workspace.apply("dialogue.erb", digest(self.original), [self.edit])
 
-    def test_stale_lock_not_automatically_removed(self):
+    def test_active_lock_cannot_be_stolen(self):
         with self.workspace._lock("dialogue.erb"):
             with self.assertRaises(AuthoringError):
                 self.workspace.apply("dialogue.erb", digest(self.original), [])
