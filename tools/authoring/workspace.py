@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 from .document import AuthoringError, Edit, Proposal, SourceDocument
+from .publication import publish_new
 
 
 class Workspace:
@@ -95,7 +96,7 @@ class Workspace:
         else:
             temporary = self._write_temporary(folder, document.data)
             try:
-                os.link(temporary, backup)
+                publish_new(temporary, backup)
             finally:
                 temporary.unlink(missing_ok=True)
         return backup
@@ -123,8 +124,8 @@ class Workspace:
         path = self.path(relative)
         with self._lock(relative) as metadata:
             original = self.read(relative, encoding)
-            proposal = original.propose(revision, edits)
-            return self._commit(relative, path, metadata, original, proposal.data)
+            data = original.edit(revision, edits)
+            return self._commit(relative, path, metadata, original, data)
 
     def _commit(self, relative: str, path: Path, metadata: Path,
                 original: SourceDocument, data: bytes) -> dict:
@@ -228,7 +229,7 @@ class Workspace:
                     info.compress_type = zipfile.ZIP_DEFLATED
                     info.external_attr = 0o100644 << 16
                     digest = hashlib.sha256()
-                    with self.path(relative).open("rb") as source, archive.open(info, "w") as target:
+                    with self.path(relative).open("rb") as source, archive.open(info, "w", force_zip64=True) as target:
                         while block := source.read(1024 * 1024):
                             digest.update(block)
                             target.write(block)
@@ -242,7 +243,10 @@ class Workspace:
             # complete temporary archive, not the read-only source document.
             with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
-            os.link(temporary, destination)
+            try:
+                publish_new(temporary, destination)
+            except FileExistsError as error:
+                raise AuthoringError("exists", "Export destination appeared during publication.") from error
         finally:
             temporary.unlink(missing_ok=True)
         with destination.open("rb") as stream:
