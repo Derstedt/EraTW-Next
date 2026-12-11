@@ -133,7 +133,8 @@ class DocumentTests(unittest.TestCase):
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        # Canonicalize Windows short/long temp path spellings just as Workspace does.
+        self.root = Path(self.tmp.name).resolve()
         self.path = self.root / "dialogue.erb"
         self.original = b"\xef\xbb\xbf@HELLO\r\nPRINTL hello\r\n"
         self.path.write_bytes(self.original)
@@ -172,14 +173,17 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_second_hash_check_detects_external_write(self):
         original_write = self.workspace._write_temporary
+        injected = []
         def concurrent_write(parent, data):
             path = original_write(parent, data)
-            if parent == self.root:
+            if parent.resolve() == self.root:
                 self.path.write_bytes(b"external")
+                injected.append(True)
             return path
         with patch.object(self.workspace, "_write_temporary", side_effect=concurrent_write):
             with self.assertRaises(AuthoringError):
                 self.workspace.apply("dialogue.erb", digest(self.original), [self.edit])
+        self.assertEqual([True], injected, "Concurrent-write injection never executed.")
         self.assertEqual(b"external", self.path.read_bytes())
 
     def test_replace_failure_leaves_original_and_cleans_temporary(self):
@@ -211,7 +215,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_path_escape_rejected(self):
         for relative in ("../x.erb", "/x.erb", "C:/x.erb", "a/../x.erb",
-                         "a\\x.erb", "./dialogue.erb", ".eratw-next/x", "a//b.erb"):
+                         "a\\x.erb", "./dialogue.erb", ".eratw-next/x", ".ERATW-NEXT/x", "a//b.erb"):
             with self.subTest(relative=relative), self.assertRaises(AuthoringError):
                 self.workspace.read(relative)
 

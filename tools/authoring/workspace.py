@@ -31,7 +31,7 @@ class Workspace:
                 any(part in ("", ".", "..") for part in relative.split("/"))):
             raise AuthoringError("path", "Use a canonical relative path with forward slashes.")
         parts = PurePosixPath(relative).parts
-        if PurePosixPath(relative).is_absolute() or parts[0] == ".eratw-next":
+        if PurePosixPath(relative).is_absolute() or parts[0].casefold() == ".eratw-next":
             raise AuthoringError("path", "Absolute or internal paths are not documents.")
         path = self.root
         for part in parts:
@@ -93,10 +93,9 @@ class Workspace:
             if hashlib.sha256(backup.read_bytes()).hexdigest() != document.revision:
                 raise AuthoringError("backup_corrupt", "Existing backup does not match its revision.")
         else:
-            # Serialize through the document lock; publish only a fully written file.
             temporary = self._write_temporary(folder, document.data)
             try:
-                os.link(temporary, backup)  # no overwrite, publication is atomic
+                os.link(temporary, backup)
             finally:
                 temporary.unlink(missing_ok=True)
         return backup
@@ -139,8 +138,7 @@ class Workspace:
         temporary = self._write_temporary(path.parent, data)
         try:
             os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
-            # Re-resolve immediately before writing. This does not defend against
-            # a hostile process replacing directories concurrently; local user is trusted.
+            # Trusted local workspace, not a sandbox against a hostile local process.
             checked = self.path(relative)
             if hashlib.sha256(checked.read_bytes()).hexdigest() != original.revision:
                 raise AuthoringError("conflict", "Document changed while preparing the write.")
@@ -183,13 +181,13 @@ class Workspace:
             data = backup.read_bytes()
             if hashlib.sha256(data).hexdigest() != backup_revision:
                 raise AuthoringError("backup_corrupt", "Backup digest mismatch.")
-            SourceDocument.load(data, encoding)  # verify supported encoding before publication
+            SourceDocument.load(data, encoding)
             return self._commit(relative, path, metadata, original, data)
 
     def index(self, encoding: str | None = None) -> dict:
         files, errors = [], []
         for folder, dirs, names in os.walk(self.root, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d not in {".eratw-next", ".git"} and
+            dirs[:] = sorted(d for d in dirs if d.casefold() not in {".eratw-next", ".git"} and
                              not (Path(folder) / d).is_symlink())
             for name in sorted(names):
                 if Path(name).suffix.lower() not in {".erb", ".erh"}:
@@ -207,8 +205,6 @@ class Workspace:
                license_id: str, baseline: str) -> dict:
         if not entries or not all((author.strip(), license_id.strip(), baseline.strip())):
             raise AuthoringError("manifest", "Explicit files, author, license and baseline are required.")
-        # Validate identities first; stream reviewed bytes into a temporary ZIP.
-        # No whole-pack bytes dictionary: memory stays independent of package size.
         casefolded: set[str] = set()
         for relative, revision in sorted(entries.items()):
             if relative.casefold() == "manifest.json" or relative.casefold() in casefolded:
@@ -242,7 +238,9 @@ class Workspace:
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o100644 << 16
                 archive.writestr(info, json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode())
-            with temporary.open("rb") as stream:
+            # Windows _commit requires a writable descriptor. This is our own
+            # complete temporary archive, not the read-only source document.
+            with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
             os.link(temporary, destination)
         finally:
