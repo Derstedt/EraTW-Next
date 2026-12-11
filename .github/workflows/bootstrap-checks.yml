@@ -31,3 +31,7 @@ jobs:
         run: python tools/check_repo.py
       - name: Test bootstrap tools only
         run: python -m unittest discover -s tests -v
+      - name: Round-trip an actual ZIP64 member above 4 GiB
+        env:
+          ERATW_LARGE_EXPORT: "1"
+        run: python -m unittest discover -s tests -p test_large_export.py -v

@@ -69,7 +69,7 @@ class SourceDocument:
     def revision(self) -> str:
         return hashlib.sha256(self.data).hexdigest()
 
-    def propose(self, expected_revision: str, edits: list[Edit]) -> Proposal:
+    def edit(self, expected_revision: str, edits: list[Edit]) -> bytes:
         if expected_revision != self.revision:
             raise AuthoringError("conflict", "Source revision changed; regenerate the patch.")
         for edit in edits:
@@ -77,7 +77,7 @@ class SourceDocument:
                     not isinstance(edit.expected, str) or not isinstance(edit.replacement, str)):
                 raise AuthoringError("range", "Edits require integer byte offsets and string fragments.")
         if not edits:
-            return Proposal(self.revision, self.revision, self.data, "")
+            return self.data
         ordered = sorted(edits, key=lambda item: (item.start, item.end))
         cursor = self.bom_length
         previous_start: int | None = None
@@ -104,7 +104,10 @@ class SourceDocument:
         except UnicodeError as error:
             raise AuthoringError("encoding", "Edit endpoint splits a character.") from error
         parts.append(self.data[cursor:])
-        result = b"".join(parts)
+        return b"".join(parts)
+
+    def propose(self, expected_revision: str, edits: list[Edit]) -> Proposal:
+        result = self.edit(expected_revision, edits)
         if result == self.data:
             return Proposal(self.revision, self.revision, self.data, "")
         after = SourceDocument.load(result, self.encoding)
