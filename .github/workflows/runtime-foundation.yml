@@ -10,6 +10,24 @@ concurrency:
   group: runtime-foundation-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  runtime-unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 8.0.x
+      - name: Runtime unit and concurrency tests
+        run: dotnet test tests/Runtime.Tests/Runtime.Tests.csproj -c Release --logger "console;verbosity=normal"
+      - name: Transport performance evidence
+        run: dotnet run --project tools/Runtime.Bench/Runtime.Bench.csproj -c Release
   upstream-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20
