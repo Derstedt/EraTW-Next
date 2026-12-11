@@ -56,7 +56,24 @@ public partial class NextWorkbench
         try
         {
             await _nativeMain.NextStopAsync();
+            // Quit is deferred until the iteration ends. Stop the owner before
+            // releasing its cursor; _ExitTree may safely run afterward.
+            SetProcess(false);
             _reader?.Dispose();
+            _reader = null;
+            if (_test && code == 0)
+            {
+                // Exercise the real scene tree after disposal, not just Stop().
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(!EmueraThread.instance.IsSessionActive, "Worker survived shutdown.");
+                AssertNative(!IsProcessing() && _reader is null, "Presentation owner survived shutdown.");
+                AssertNative(_presentationFailure is null, "Presentation failed during shutdown.");
+                GD.Print("ERATW_NATIVE_SHUTDOWN:PASS " +
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        nativeStopped = true, processingStopped = true, readerReleased = true
+                    }));
+            }
             GetTree().Quit(code);
         }
         catch (Exception error)

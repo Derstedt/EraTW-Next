@@ -31,6 +31,32 @@ def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
     return parsed['result']
 
 
+def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
+    """Require successful execution AND clean shutdown, including late errors."""
+    result.check_returncode()
+    lines = (result.stdout + "\n" + result.stderr).splitlines()
+    for line in lines:
+        diagnostic = line.lstrip().lower()
+        if (diagnostic.startswith(("error:", "script error:", "unhandled exception")) or
+                (line.startswith("ERATW_") and ":FAIL" in line)):
+            raise RuntimeError("Native runtime reported an error: " + line)
+
+    records = {}
+    for stage in ("JOURNAL", "SMOKE", "SHUTDOWN"):
+        prefix = f"ERATW_NATIVE_{stage}:PASS "
+        matches = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected exactly one {stage} success marker, got {len(matches)}.")
+        record = json.loads(matches[0])
+        if not isinstance(record, dict):
+            raise RuntimeError(f"{stage} success payload must be an object.")
+        records[stage] = record
+    if any(records["SHUTDOWN"].get(key) is not True
+           for key in ("nativeStopped", "processingStopped", "readerReleased")):
+        raise RuntimeError("Native shutdown did not release all owned resources.")
+    return records["SMOKE"]
+
+
 def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
     result = subprocess.run([
         executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
@@ -38,12 +64,7 @@ def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
     ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
-    result.check_returncode()
-    prefix = 'ERATW_NATIVE_SMOKE:PASS '
-    success = next((line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)), None)
-    if success is None:
-        raise RuntimeError('Native engine did not report successful integration.')
-    return json.loads(success)
+    return validate_run(result)
 
 
 def run(project: Path) -> None:
