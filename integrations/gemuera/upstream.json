@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/wwwXiaoHan17/gEmuera.git",
+  "commit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "godot": "4.7-stable",
+  "project": "gemuera-c#.csproj",
+  "productionPath": "Scripts/Emuera",
+  "note": "External source checkout; original upstream notices remain applicable. This lock does not assert full TW compatibility."
+}
