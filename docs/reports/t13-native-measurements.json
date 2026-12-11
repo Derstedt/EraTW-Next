@@ -1,67 +1,71 @@
 {
   "schema": "eratw-next.internal.measurement-report/1",
-  "codeCommit": "a15f66db7187cbd4a2e131a857ad98e8b1873b0d",
+  "codeCommit": "b608c52f1237770fb69b08e70e073ffb1f7266e5",
   "upstreamCommit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
-  "nativeRunId": 48823056797,
-  "nativeJobId": 150116833399,
+  "nativeRunId": 48838761921,
+  "nativeJobId": 150172632992,
   "platform": "GitHub-hosted Windows; headless Godot 4.7 Mono",
-  "scope": "Native synthetic ERB fixture and actual Godot scene-tree projection; not whole-game compatibility or GPU frame time",
+  "scope": "Two original neutral native ERB fixture runs; not whole-game performance or GPU frame time",
+  "correction": {
+    "supersededReportCommit": "f3600fcfab2cba5a4e6a5465b2ddb1ada25b7481",
+    "reason": "Previous 0.4589/0.5013 ms series did not match its cited job; withdrawn, not reused. Old harness also missed post-PASS shutdown exceptions.",
+    "previousNativeRunId": 48823056797,
+    "previousNativeJobId": 150116833399
+  },
   "samples": [
     {
       "phase": "original-fixture",
       "expectedWelcome": "NEXT_READY",
-      "elapsedMs": 3576.3618,
-      "renderedFrames": 17,
-      "maximumProjectionMs": 0.4589,
-      "maximumWorkerReadMs": 306.4141,
-      "maximumApplyMs": 0.2521,
-      "maximumRenderMs": 0.3349,
-      "projectionSampleCount": 67,
-      "projectionP50Ms": 0.1836,
-      "projectionP95Ms": 0.2642,
-      "projectionP99Ms": 0.4589,
+      "elapsedMs": 3724.8653,
+      "renderedFrames": 19,
+      "maximumProjectionMs": 1.7384,
+      "maximumWorkerReadMs": 9.2047,
+      "maximumApplyMs": 0.8706,
+      "maximumRenderMs": 1.6955,
+      "projectionSampleCount": 58,
+      "projectionP50Ms": 0.7585,
+      "projectionP95Ms": 1.2264,
+      "projectionP99Ms": 1.7384,
       "intermediateRecordsChecked": 2,
       "burstRecordsChecked": 1024,
       "nativeRestarts": 2,
       "archiveEvents": 1050,
-      "archiveIndexEntries": 5
+      "archiveIndexEntries": 5,
+      "shutdown": {"nativeStopped": true, "processingStopped": true, "readerReleased": true}
     },
     {
       "phase": "author-edited-fixture",
       "expectedWelcome": "NEXT_READY_AUTHOR_早安🙂",
-      "elapsedMs": 1967.8549,
-      "renderedFrames": 17,
-      "maximumProjectionMs": 0.5013,
-      "maximumWorkerReadMs": 42.1025,
-      "maximumApplyMs": 0.308,
-      "maximumRenderMs": 0.2299,
-      "projectionSampleCount": 66,
-      "projectionP50Ms": 0.1713,
-      "projectionP95Ms": 0.2762,
-      "projectionP99Ms": 0.5013,
+      "elapsedMs": 2434.5214,
+      "renderedFrames": 19,
+      "maximumProjectionMs": 1.6188,
+      "maximumWorkerReadMs": 8.2462,
+      "maximumApplyMs": 0.8305,
+      "maximumRenderMs": 1.5879,
+      "projectionSampleCount": 58,
+      "projectionP50Ms": 0.6894,
+      "projectionP95Ms": 1.384,
+      "projectionP99Ms": 1.6188,
       "intermediateRecordsChecked": 2,
       "burstRecordsChecked": 1024,
-      "nativeRestarts": 2
+      "nativeRestarts": 2,
+      "archiveEvents": 1050,
+      "archiveIndexEntries": 5,
+      "shutdown": {"nativeStopped": true, "processingStopped": true, "readerReleased": true}
     }
   ],
   "authoringStages": ["read", "propose", "apply", "real-VM-preview", "restore"],
   "restoredSourceSha256": "6f5c4cf98fc16ffa193a876949efad435bb4066f79c66e1d8d33bfbb58d79738",
-  "historicalSynchronousConsumer": {
-    "codeCommit": "98b55eef5775f04aa8ab0651da234a433f0a8777",
-    "runId": 48820656541,
-    "maximumProjectionMs": [354.4351, 50.6638],
-    "comparisonCaveat": "Different hosted runs; not a controlled whole-game speedup ratio. Cold read latency persists on the worker."
-  },
   "metricNotes": [
-    "Projection percentiles use active event-consumption frames; maximumProjectionMs also observes other Process calls.",
-    "The per-frame 2 ms budget is cooperative and cannot preempt one already-started operation.",
-    "One prefetched page is not a constant-memory guarantee for arbitrary large records; the sparse index grows with event count.",
-    "Final documentation-only commit, if any, must be reported separately from this measured code commit."
+    "Samples were copied from SMOKE JSON records of the exact listed job.",
+    "Different hosted runs are not a controlled whole-game speedup comparison.",
+    "The 2 ms budget is cooperative, not a hard real-time guarantee.",
+    "Full import diagnostics and runtime warnings remain visible; game execution errors are rejected."
   ],
   "ci": {
-    "bootstrap": {"runId": 48823056821, "result": "success", "platforms": ["windows-latest", "ubuntu-latest"]},
-    "foundation": {"runId": 48823056860, "result": "success", "runtimeCases": 23, "platforms": ["windows-latest", "ubuntu-latest"]},
-    "nativeAndPresentation": {"runId": 48823056797, "result": "success", "presentationCases": 11, "nativePlatforms": ["windows-latest"]},
-    "kojo": {"runId": 48823056796, "result": "success"}
+    "bootstrap": {"runId": 48838761962, "result": "success"},
+    "foundation": {"runId": 48838762097, "result": "success"},
+    "nativeAndPresentation": {"runId": 48838761921, "result": "success"},
+    "kojo": {"runId": 48838761883, "result": "success"}
   }
 }
