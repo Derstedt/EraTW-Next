@@ -1,0 +1,67 @@
+{
+  "schema": "eratw-next.internal.measurement-report/1",
+  "codeCommit": "a15f66db7187cbd4a2e131a857ad98e8b1873b0d",
+  "upstreamCommit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "nativeRunId": 48823056797,
+  "nativeJobId": 150116833399,
+  "platform": "GitHub-hosted Windows; headless Godot 4.7 Mono",
+  "scope": "Native synthetic ERB fixture and actual Godot scene-tree projection; not whole-game compatibility or GPU frame time",
+  "samples": [
+    {
+      "phase": "original-fixture",
+      "expectedWelcome": "NEXT_READY",
+      "elapsedMs": 3576.3618,
+      "renderedFrames": 17,
+      "maximumProjectionMs": 0.4589,
+      "maximumWorkerReadMs": 306.4141,
+      "maximumApplyMs": 0.2521,
+      "maximumRenderMs": 0.3349,
+      "projectionSampleCount": 67,
+      "projectionP50Ms": 0.1836,
+      "projectionP95Ms": 0.2642,
+      "projectionP99Ms": 0.4589,
+      "intermediateRecordsChecked": 2,
+      "burstRecordsChecked": 1024,
+      "nativeRestarts": 2,
+      "archiveEvents": 1050,
+      "archiveIndexEntries": 5
+    },
+    {
+      "phase": "author-edited-fixture",
+      "expectedWelcome": "NEXT_READY_AUTHOR_早安🙂",
+      "elapsedMs": 1967.8549,
+      "renderedFrames": 17,
+      "maximumProjectionMs": 0.5013,
+      "maximumWorkerReadMs": 42.1025,
+      "maximumApplyMs": 0.308,
+      "maximumRenderMs": 0.2299,
+      "projectionSampleCount": 66,
+      "projectionP50Ms": 0.1713,
+      "projectionP95Ms": 0.2762,
+      "projectionP99Ms": 0.5013,
+      "intermediateRecordsChecked": 2,
+      "burstRecordsChecked": 1024,
+      "nativeRestarts": 2
+    }
+  ],
+  "authoringStages": ["read", "propose", "apply", "real-VM-preview", "restore"],
+  "restoredSourceSha256": "6f5c4cf98fc16ffa193a876949efad435bb4066f79c66e1d8d33bfbb58d79738",
+  "historicalSynchronousConsumer": {
+    "codeCommit": "98b55eef5775f04aa8ab0651da234a433f0a8777",
+    "runId": 48820656541,
+    "maximumProjectionMs": [354.4351, 50.6638],
+    "comparisonCaveat": "Different hosted runs; not a controlled whole-game speedup ratio. Cold read latency persists on the worker."
+  },
+  "metricNotes": [
+    "Projection percentiles use active event-consumption frames; maximumProjectionMs also observes other Process calls.",
+    "The per-frame 2 ms budget is cooperative and cannot preempt one already-started operation.",
+    "One prefetched page is not a constant-memory guarantee for arbitrary large records; the sparse index grows with event count.",
+    "Final documentation-only commit, if any, must be reported separately from this measured code commit."
+  ],
+  "ci": {
+    "bootstrap": {"runId": 48823056821, "result": "success", "platforms": ["windows-latest", "ubuntu-latest"]},
+    "foundation": {"runId": 48823056860, "result": "success", "runtimeCases": 23, "platforms": ["windows-latest", "ubuntu-latest"]},
+    "nativeAndPresentation": {"runId": 48823056797, "result": "success", "presentationCases": 11, "nativePlatforms": ["windows-latest"]},
+    "kojo": {"runId": 48823056796, "result": "success"}
+  }
+}
