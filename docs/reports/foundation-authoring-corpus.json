@@ -1,0 +1,14 @@
+{
+  "scope": "read-only source bytes and lexical navigation; NOT ERB runtime/save compatibility",
+  "archive_sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+  "archive_bytes": 123472854,
+  "selected_files": 2777,
+  "passed": true,
+  "totals": {"files": 2777, "bytes": 105397244, "lexical_functions": 75267, "no_op_roundtrips": 5554},
+  "encodings": {"utf-8+BOM": 2768, "utf-8": 9},
+  "errors": [],
+  "elapsed_seconds": 6.622152914999788,
+  "per_file_p50_ms": 0.815350000266335,
+  "per_file_p95_ms": 8.971235999979399,
+  "per_file_max_ms": 103.54073799999242
+}
