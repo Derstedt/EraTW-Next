@@ -1,0 +1,24 @@
+name: 问题报告
+description: 提供可复现的错误与版本信息
+title: "[Bug] "
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: 版本与环境
+      description: 仓库提交、系统、工具、样本版本/摘要；不要附私人存档或 Key。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、预期与实际
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志、最小合成样例与影响
+      description: 区分静态检查、Mock 与真实引擎；先脱敏。
+    validations:
+      required: true

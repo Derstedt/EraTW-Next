@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 新人入口与贡献说明
+    url: https://github.com/Derstedt/EraTW-Next/blob/main/docs/ONBOARDING.md
+    about: 先看如何认领任务和提交可验证贡献。

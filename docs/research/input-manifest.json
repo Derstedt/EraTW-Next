@@ -1,0 +1,24 @@
+{
+  "audit_date": "2026-12-11",
+  "method": "Read-only archive and source inspection; no binary execution",
+  "samples": [
+    {
+      "name": "eratw-sub-modding-main.zip",
+      "bytes": 123472854,
+      "sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+      "zip_crc": "passed",
+      "version_from_DIM_ERH": "4.910 - 日语交流用画蛇添足版 奶糖整合 CH2024.01",
+      "all_erb": 3237,
+      "all_erh": 56,
+      "active_erb": 2725,
+      "active_erh": 52
+    },
+    {
+      "name": "Touhou_TH09_Sandbox-V1.2.4.7z",
+      "bytes": 273481728,
+      "sha256": "66b6e6847aa296b1a432c9003138dd1c5e2ded1a9a55c0a3fc4dceb8ac9452e0",
+      "status": "truncated_or_incomplete_volume",
+      "required_bytes_for_next_header": 480493626
+    }
+  ]
+}
