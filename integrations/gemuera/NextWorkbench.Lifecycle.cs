@@ -56,6 +56,7 @@ public partial class NextWorkbench
         try
         {
             await _nativeMain.NextStopAsync();
+            _reader?.Dispose();
             GetTree().Quit(code);
         }
         catch (Exception error)

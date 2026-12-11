@@ -100,6 +100,67 @@ try
             file.SetLength(file.Length - 3);
         Throws<InvalidDataException>(() => { using var broken = PresentationJournal.OpenReadOnly(log.Path); });
     });
+    Test("asynchronous_cursor_keeps_all_slow_consumer_events", () =>
+    {
+        using var log = New();
+        for (int i = 0; i < 5000; i++) log.Append("append", "cursor-" + i);
+        using var cursor = new PresentationCursor(log);
+        int caller = Environment.CurrentManagedThreadId;
+        var clock = Stopwatch.StartNew();
+        int count = 0;
+        while (count < 5000)
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Cursor stalled.");
+            if (cursor.TryTake(out var entry))
+                Check(entry.Text == "cursor-" + count++, "Cursor lost/reordered data.");
+            else Thread.Sleep(1);
+        }
+        Check(cursor.Position == 5000 && cursor.LastReadThreadId != caller, "IO ran on the UI caller.");
+        log.Append("append", "later");
+        NativeEvent tail;
+        while (!cursor.TryTake(out tail))
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Cursor missed later publication.");
+            Thread.Sleep(1);
+        }
+        Check(cursor.Position == 5001 && tail.Text == "later", "New tail was skipped.");
+    });
+    Test("cursor_failure_is_observable_not_an_empty_page", () =>
+    {
+        var log = New();
+        log.Append("append", "bad-tail");
+        log.Dispose();
+        using (var file = new FileStream(log.Path, FileMode.Open, FileAccess.Write))
+            file.SetLength(file.Length - 1);
+        using var cursor = new PresentationCursor(log);
+        var clock = Stopwatch.StartNew();
+        Throws<InvalidDataException>(() =>
+        {
+            while (clock.Elapsed.TotalSeconds < 5) { cursor.TryTake(out _); Thread.Sleep(1); }
+            throw new TimeoutException("Corrupt page was silently retried.");
+        });
+    });
+    Test("disposing_old_cursor_retains_history_and_new_session", () =>
+    {
+        using var oldLog = New();
+        oldLog.Append("append", "old");
+        var oldCursor = new PresentationCursor(oldLog);
+        oldCursor.TryTake(out _);
+        oldCursor.Dispose();
+        Throws<ObjectDisposedException>(() => oldCursor.TryTake(out _));
+        Check(oldLog.ReadPage(0)[0].Text == "old", "Cursor deleted its source.");
+        using var newLog = New();
+        newLog.Append("append", "new");
+        using var current = new PresentationCursor(newLog);
+        var clock = Stopwatch.StartNew();
+        NativeEvent entry;
+        while (!current.TryTake(out entry))
+        {
+            if (clock.Elapsed.TotalSeconds > 5) throw new TimeoutException("New session stalled.");
+            Thread.Sleep(1);
+        }
+        Check(entry.Text == "new" && entry.SessionId != oldLog.SessionId, "Old cursor contaminated new session.");
+    });
     Console.WriteLine(JsonSerializer.Serialize(new { suite = "presentation-journal", tests = passed, failures = 0 }));
     if (args.Contains("--benchmark"))
     {

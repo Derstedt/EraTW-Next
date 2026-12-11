@@ -36,6 +36,17 @@ public partial class NextWorkbench
             f.RequestId != frame.RequestId && Transcript(f).Contains(expected));
     }
 
+    private async Task WaitForPresentationAsync(NativeFrame target)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (_shown?.SessionId != target.SessionId || _shown.Revision < target.Revision)
+        {
+            if (_presentationFailure is not null) throw new InvalidOperationException("UI event consumer failed.", _presentationFailure);
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("UI did not consume native events.");
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+    }
+
     private static List<NativeEvent> ReadEvents(PresentationJournal journal, long first = 0)
     {
         var events = new List<NativeEvent>();
@@ -66,7 +77,7 @@ public partial class NextWorkbench
             "Native source location is missing.");
         _historySessions.Select(_historyPaths.IndexOf(archive.Path));
         _historyOffset = transient[a].Sequence - 1;
-        RenderHistory();
+        await RenderHistoryAsync();
         AssertNative(_historyText.Text.Contains("NEXT_TRANSIENT_A"), "History UI discarded intermediate output.");
 
         from = archive.Count;
@@ -78,6 +89,9 @@ public partial class NextWorkbench
             AssertNative(burst[i].Text == $"NEXT_BURST_{i}", "Burst output order changed.");
 
         frame = await Act(frame, "10", "NEXT_STATE:10:");
+        await WaitForPresentationAsync(frame);
+        AssertNative(_screen.SequenceEqual(frame.Lines),
+            "The actual projected screen does not match the native screen after burst/clear.");
         var old = frame;
         AssertNative(await StopAsync(), "Actual native stop failed.");
         AssertNative(!EmueraThread.instance.IsSessionActive, "Stopped worker still alive.");
@@ -112,7 +126,6 @@ public partial class NextWorkbench
             string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
-            // Give the actual view a chance to attach the same journal before testing its history controls.
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);
@@ -138,11 +151,21 @@ public partial class NextWorkbench
             SetLegacy(false);
             AssertNative(_modern.Visible && !_native.Visible, "Return to modern projection failed.");
             AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, "90"), "Final command not queued.");
-            await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
+            var finished = await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
+            await WaitForPresentationAsync(finished);
+            var timings = _projectionSamples.OrderBy(x => x).ToArray();
+            AssertNative(timings.Length > 0, "No actual UI consumption was measured.");
             GD.Print("ERATW_NATIVE_SMOKE:PASS " + JsonSerializer.Serialize(new
             {
                 elapsedMs = _elapsed.Elapsed.TotalMilliseconds, renderedFrames = _renderedFrames,
-                maximumProjectionMs = _maximumProjectionMs, expectedWelcome = welcome,
+                maximumProjectionMs = _maximumProjectionMs,
+                maximumWorkerReadMs = Math.Max(_maximumReadMs, _reader?.MaximumReadMs ?? 0),
+                maximumApplyMs = _maximumApplyMs, maximumRenderMs = _maximumRenderMs,
+                projectionSampleCount = timings.Length,
+                projectionP50Ms = timings[timings.Length / 2],
+                projectionP95Ms = timings[(int)Math.Ceiling(timings.Length * .95) - 1],
+                projectionP99Ms = timings[(int)Math.Ceiling(timings.Length * .99) - 1],
+                expectedWelcome = welcome,
                 scope = "real pinned gEmuera, native save/load/timers, ordered journal, history and native restart"
             }));
             await CloseAsync(0);

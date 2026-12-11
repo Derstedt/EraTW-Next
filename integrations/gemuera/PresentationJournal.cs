@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 namespace EraTW.Next.GEmuera;
 
@@ -26,7 +27,7 @@ internal sealed class PresentationJournal : IDisposable
 
     public string Path { get; }
     public Guid SessionId { get; }
-    public long Count { get { lock (_gate) return _count; } }
+    public long Count => Volatile.Read(ref _count);
     internal int IndexEntries { get { lock (_gate) return _index.Count; } }
 
     public PresentationJournal(string path, Guid session)
@@ -83,7 +84,7 @@ internal sealed class PresentationJournal : IDisposable
                 writer.Write(header);
                 writer.Write(payload);
                 if (_count % Stride == 0) _index.Add(offset);
-                _count++;
+                Volatile.Write(ref _count, _count + 1);
                 return entry;
             }
             catch (Exception error) { _fault = error; throw; }

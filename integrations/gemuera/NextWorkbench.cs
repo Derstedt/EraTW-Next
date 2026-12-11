@@ -21,6 +21,9 @@ public partial class NextWorkbench : Control
     private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
     private PresentationJournal? _stream;
+    private PresentationCursor? _reader;
+    private Exception? _presentationFailure;
+    private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
     private readonly LinkedList<string> _screen = new();
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
@@ -28,7 +31,8 @@ public partial class NextWorkbench : Control
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
-    private double _maximumProjectionMs;
+    private double _maximumProjectionMs, _maximumReadMs, _maximumApplyMs, _maximumRenderMs;
+    private readonly List<double> _projectionSamples = new();
 
     public override void _Ready()
     {
@@ -84,13 +88,25 @@ public partial class NextWorkbench : Control
         column.AddChild(_source);
         _transcript = new RichTextLabel
         {
-            BbcodeEnabled = false, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
+            BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
         };
         column.AddChild(_transcript);
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
         column.AddChild(scroll);
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         scroll.AddChild(_choices);
+        for (int i = 0; i < _choiceButtons.Length; i++)
+        {
+            int slot = i;
+            var button = new Button { Visible = false };
+            button.Pressed += () =>
+            {
+                if (_shown is { } frame && _choiceOffset + slot < frame.Choices.Length)
+                    Submit(frame, frame.Choices[_choiceOffset + slot].Value);
+            };
+            _choices.AddChild(button);
+            _choiceButtons[i] = button;
+        }
         var pages = new HBoxContainer();
         column.AddChild(pages);
         var previous = new Button { Text = "上一页选项" };
@@ -120,6 +136,8 @@ public partial class NextWorkbench : Control
         if (_test) _ = SelfTestAsync();
     }
 
+    public override void _ExitTree() => _reader?.Dispose();
+
     private void SetLegacy(bool enabled)
     {
         _legacy = enabled;
@@ -134,26 +152,43 @@ public partial class NextWorkbench : Control
         var journal = NextBridge.Journal;
         if (journal is null) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool worked = false;
         try
         {
             if (!ReferenceEquals(journal, _stream))
             {
-                _stream = journal; _cursor = 0; _shown = null;
+                if (_reader is not null)
+                {
+                    _maximumReadMs = Math.Max(_maximumReadMs, _reader.MaximumReadMs);
+                    _reader.Dispose();
+                }
+                _stream = journal;
+                _reader = new PresentationCursor(journal);
+                _presentationFailure = null;
+                _cursor = 0; _shown = null;
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
             }
+            if (_presentationFailure is not null) return;
             bool dirty = false;
-            foreach (var entry in journal.ReadPage(_cursor, 32))
+            for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
             {
-                if (entry.SessionId != journal.SessionId || entry.Sequence != _cursor + 1)
-                    throw new InvalidDataException("Presentation event order changed.");
+                long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 ApplyEvent(entry);
-                _cursor++;
-                dirty = true;
+                _maximumApplyMs = Math.Max(_maximumApplyMs,
+                    System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
+                _cursor = _reader.Position;
+                dirty = worked = true;
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2) break;
             }
-            if (dirty) RenderScreen();
-            // A disk failure can prevent writing a terminal event; report it out of band.
+            if (dirty)
+            {
+                long renderStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                RenderScreen();
+                _maximumRenderMs = Math.Max(_maximumRenderMs,
+                    System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
+            }
+            // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
@@ -162,12 +197,19 @@ public partial class NextWorkbench : Control
         }
         catch (Exception error)
         {
+            // A corrupt stream is stopped once, not retried and logged every frame.
+            // A new session gets a new cursor; the broken history is not deleted.
+            _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
             GD.PushError(error.ToString());
             _ = StopAsync();
         }
-        _maximumProjectionMs = Math.Max(_maximumProjectionMs,
-            System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        finally
+        {
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
+            if (_test && worked) _projectionSamples.Add(elapsed);
+        }
     }
 
     private void ApplyEvent(NativeEvent entry)
@@ -219,7 +261,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
@@ -229,23 +271,25 @@ public partial class NextWorkbench : Control
 
     private void RenderChoices()
     {
-        foreach (Node child in _choices.GetChildren()) { _choices.RemoveChild(child); child.QueueFree(); }
-        if (_shown is not { } frame) return;
-        foreach (var choice in frame.Choices.Skip(_choiceOffset).Take(ChoicePageSize))
+        var frame = _shown;
+        for (int i = 0; i < _choiceButtons.Length; i++)
         {
-            var button = new Button { Text = choice.Label,
-                Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
-                    _submittedRevision == frame.Revision };
-            button.Pressed += () => Submit(frame, choice.Value);
-            _choices.AddChild(button);
+            var button = _choiceButtons[i];
+            int index = _choiceOffset + i;
+            bool present = frame is not null && index < frame.Choices.Length;
+            button.Visible = present;
+            if (!present) continue;
+            button.Text = frame!.Choices[index].Label;
+            button.Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
+                _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
-        _page.Text = frame.Choices.Length == 0 ? "" :
+        _page.Text = frame is null || frame.Choices.Length == 0 ? "" :
             $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, frame.Choices.Length)} / {frame.Choices.Length}";
     }
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (_transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (_presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, value);
         if (queued)
         {
