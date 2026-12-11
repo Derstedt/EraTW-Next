@@ -22,6 +22,14 @@ public partial class EmueraThread
         }
     }
 
+    // Signal only. Main-thread rendering must keep servicing outstanding worker
+    // graphics requests until IsSessionActive becomes false. End() then cleans up.
+    internal void RequestNextStop()
+    {
+        running = false;
+        SignalInputEvent();
+    }
+
     private bool NextInputMatches(PendingInput input)
     {
         if (input.NextCommand is null) return true;
@@ -34,7 +42,6 @@ public partial class EmueraThread
 
     private void TryTakeNextInput()
     {
-        // Called under the existing inputGate. No callbacks or Godot calls under this lock.
         if (pendingInput is not null) return;
         var command = LegacyBridge.Current?.TakeInput();
         if (command is not null)

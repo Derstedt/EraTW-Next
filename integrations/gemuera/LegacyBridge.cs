@@ -23,7 +23,11 @@ internal static class LegacyBridge
         _nextStreamingTimestamp = 0;
     }
 
-    public static void Stop() => Current?.RequestStop();
+    public static void Stop()
+    {
+        Current?.RequestStop();
+        global::EmueraThread.instance.RequestNextStop();
+    }
     public static void Finish(string error = null) => Current?.Finish(error);
 
     public static bool SubmitLegacy(string value, bool fromButton, bool skip, int mouseButton)
@@ -51,12 +55,10 @@ internal static class LegacyBridge
         var console = GlobalStatic.Console;
         if (session is null || console is null || session.IsStopping) return;
         if (!console.NextSnapshotChanged() && inputOutcome is null) return;
-        // Every callsite is a worker safe point, outside renderer locks.
         session.PublishAsync(console.NextRows(), console.NextPrompt(session.Id),
             console.NextSource(), inputOutcome).AsTask().GetAwaiter().GetResult();
     }
 
-    // Called between legacy instructions, not from displayLineList.Add (which holds a lock).
     public static bool Checkpoint(EmueraConsole console)
     {
         var session = Current;

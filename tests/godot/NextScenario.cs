@@ -11,7 +11,7 @@ using Godot;
 
 namespace EraTW.Next.Tests;
 
-// Explicit test scene; exercises exactly the same player/bridge as interactive use.
+// Explicit test scene: same production player, bridge, interpreter and renderer.
 public partial class NextScenario : NextPlayer
 {
     private int _step;
@@ -21,14 +21,30 @@ public partial class NextScenario : NextPlayer
     private InputCommand _oldCommand;
     private readonly Stopwatch _time = Stopwatch.StartNew();
     private readonly List<object> _events = new();
-    private bool _finished;
+    private bool _completed;
+    private bool _failed;
+    private double _nextDiagnostic = 5;
 
     public override void _Process(double delta)
     {
         try
         {
             base._Process(delta);
-            if (!_finished && _time.Elapsed.TotalSeconds > 90)
+            if (_time.Elapsed.TotalSeconds >= _nextDiagnostic)
+            {
+                _nextDiagnostic += 10;
+                var console = MinorShift.Emuera.GlobalStatic.Console;
+                GD.Print("NEXT_DIAGNOSTIC " + JsonSerializer.Serialize(new {
+                    elapsed = _time.Elapsed.TotalSeconds, step = _step, cycles = _cycles,
+                    worker = EmueraThread.instance.IsSessionActive,
+                    session = Session?.Id, stopping = IsStopping,
+                    terminal = Session?.Termination, frame = LastFrame?.Sequence,
+                    consolePresent = console is not null,
+                    waiting = console?.IsWaitingInput, request = console?.NextRequestId,
+                    rows = console?.NextRows().TakeLast(12).Select(x => x.Text).ToArray()
+                }));
+            }
+            if (!_failed && _time.Elapsed.TotalSeconds > 60)
                 throw new TimeoutException("Real legacy scenario timed out at step " + _step);
         }
         catch (Exception error) { Fail(error); }
@@ -36,14 +52,12 @@ public partial class NextScenario : NextPlayer
 
     protected override void OnRuntimeFrame(RuntimeFrame frame)
     {
-        if (_finished || IsStopping) return;
+        if (_completed || _failed || IsStopping) return;
         if (_identity != frame.SessionId)
         {
             if (_identity != Guid.Empty)
-            {
                 Check(_oldCommand is not null && LegacyBridge.Submit(_oldCommand) == SubmitResult.Stale,
                     "Old-session command must not reach restarted VM");
-            }
             _identity = frame.SessionId; _lastSequence = 0;
         }
         Check(frame.Sequence > _lastSequence, "Frame order"); _lastSequence = frame.Sequence;
@@ -51,6 +65,7 @@ public partial class NextScenario : NextPlayer
         string text = string.Join("\n", frame.Rows.Select(x => x.Text));
         _events.Add(new { cycle = _cycles, step = _step, sequence = frame.Sequence,
             kind = frame.Prompt.Kind, lines = frame.Rows.Length, function = frame.Source?.Function });
+        GD.Print($"NEXT_STEP cycle={_cycles} step={_step} request={frame.Prompt.Ticket.RequestId}");
         switch (_step)
         {
             case 0:
@@ -72,7 +87,7 @@ public partial class NextScenario : NextPlayer
                 _oldCommand = Session.CreateCommand(frame.Prompt.Ticket, "1");
                 _cycles++;
                 if (_cycles < 3) { _step = 0; StopGame(restart: true); }
-                else { _finished = true; StopGame(); }
+                else { _completed = true; StopGame(); }
                 break;
         }
     }
@@ -81,13 +96,13 @@ public partial class NextScenario : NextPlayer
     {
         var command = Session.CreateCommand(frame.Prompt.Ticket, value);
         Check(LegacyBridge.Submit(command) == SubmitResult.Queued, "Input was not queued");
-        if (duplicate)
-            Check(LegacyBridge.Submit(command) != SubmitResult.Queued, "Duplicate input accepted");
+        if (duplicate) Check(LegacyBridge.Submit(command) != SubmitResult.Queued, "Duplicate input accepted");
     }
 
     protected override void OnSessionStopped()
     {
-        if (!_finished) return;
+        if (_failed) { GetTree().Quit(1); return; }
+        if (!_completed) return;
         var report = new { result = "passed", scope = "real-legacy-synthetic-runtime", cycles = _cycles,
             elapsedMs = _time.Elapsed.TotalMilliseconds, managedBytes = GC.GetTotalMemory(false),
             events = _events, uncovered = new[] { "real EraTW corpus execution", "full game save interchange", "pixel rendering", "Android" } };
@@ -99,11 +114,10 @@ public partial class NextScenario : NextPlayer
 
     private void Fail(Exception error)
     {
-        if (_finished && _cycles == 3) return;
-        _finished = true;
+        if (_failed) return;
+        _failed = true;
         GD.PrintErr("NEXT_SCENARIO_FAILED " + error);
-        LegacyBridge.Stop();
-        GetTree().Quit(1);
+        StopGame();
     }
     private static void Check(bool value, string message)
     { if (!value) throw new InvalidOperationException(message); }
