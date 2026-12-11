@@ -187,9 +187,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(b"external", self.path.read_bytes())
 
     def test_replace_failure_leaves_original_and_cleans_temporary(self):
-        with patch("tools.authoring.workspace.os.replace", side_effect=PermissionError("simulated")):
-            with self.assertRaises(PermissionError):
+        # Inject at the actual publication boundary, not the removed os.replace.
+        with patch("tools.authoring.recovery.replace_preserving", side_effect=PermissionError("simulated")):
+            with self.assertRaises(AuthoringError) as caught:
                 self.workspace.apply("dialogue.erb", digest(self.original), [self.edit])
+        self.assertEqual("write_uncertain", caught.exception.code)
+        self.assertEqual(1, len(self.workspace.recoveries("dialogue.erb")["records"]))
         self.assertEqual(self.original, self.path.read_bytes())
         self.assertFalse(list(self.root.glob(".eratw-next-*.tmp")))
         self.assertFalse(list((self.root / ".eratw-next").glob("*.lock")))

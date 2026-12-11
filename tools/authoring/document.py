@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import codecs
-import difflib
 import hashlib
 from functools import cached_property
 import re
 from dataclasses import dataclass
 from typing import Iterator
 
+from .preview_diff import unified_preview
+
 
 class AuthoringError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, details: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -110,11 +112,8 @@ class SourceDocument:
         result = self.edit(expected_revision, edits)
         if result == self.data:
             return Proposal(self.revision, self.revision, self.data, "")
-        after = SourceDocument.load(result, self.encoding)
-        difference = "".join(difflib.unified_diff(
-            self.text.splitlines(keepends=True), after.text.splitlines(keepends=True),
-            fromfile="before", tofile="after"))
-        return Proposal(self.revision, after.revision, result, difference)
+        difference = unified_preview(self.data, result, self.encoding, self.bom_length, edits)
+        return Proposal(self.revision, hashlib.sha256(result).hexdigest(), result, difference)
 
     def lines(self) -> Iterator[tuple[int, int, str]]:
         """Yield exact byte ranges, retaining CRLF/LF/CR and any BOM."""

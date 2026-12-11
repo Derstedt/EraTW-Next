@@ -16,7 +16,7 @@ def dispatch(workspace: Workspace, request: dict) -> dict:
     if not isinstance(operation, str) or not isinstance(path, str) or (
             encoding is not None and not isinstance(encoding, str)):
         raise AuthoringError("request", "operation/path/encoding must be strings.")
-    if operation in {"propose", "apply", "restore"} and not isinstance(request["expected_revision"], str):
+    if operation in {"propose", "apply", "restore", "recover"} and not isinstance(request["expected_revision"], str):
         raise AuthoringError("request", "expected_revision must be a string.")
     if operation == "read":
         doc = workspace.read(path, encoding)
@@ -38,6 +38,16 @@ def dispatch(workspace: Workspace, request: dict) -> dict:
         if not isinstance(request["backup_revision"], str):
             raise AuthoringError("request", "backup_revision must be a string.")
         return workspace.restore(path, request["expected_revision"], request["backup_revision"], encoding)
+    if operation == "recoveries":
+        return workspace.recoveries(path)
+    if operation in {"read_recovery", "recover"}:
+        if not all(isinstance(request[k], str) for k in ("recovery_id", "material", "material_revision")):
+            raise AuthoringError("request", "Recovery identity, material and revision must be strings.")
+        if operation == "read_recovery":
+            return workspace.read_recovery(path, request["recovery_id"], request["material"],
+                                           request["material_revision"], encoding)
+        return workspace.recover(path, request["expected_revision"], request["recovery_id"],
+                                 request["material"], request["material_revision"], encoding)
     if operation == "export":
         if (not all(isinstance(request[k], str) for k in ("output", "author", "license", "baseline")) or
                 not isinstance(request["files"], dict) or
@@ -67,8 +77,10 @@ def main() -> int:
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
         return 0
     except AuthoringError as error:
-        print(json.dumps({"ok": False, "error": {"code": error.code, "message": str(error)}},
-                         ensure_ascii=False))
+        detail = {"code": error.code, "message": str(error)}
+        if error.details is not None:
+            detail["details"] = error.details
+        print(json.dumps({"ok": False, "error": detail}, ensure_ascii=False))
         return 2
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(json.dumps({"ok": False, "error": {"code": "request_or_io", "message": str(error)}},

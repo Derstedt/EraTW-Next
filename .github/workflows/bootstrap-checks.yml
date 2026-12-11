@@ -29,9 +29,19 @@ jobs:
           python-version: "3.11"
       - name: Check repository documentation and metadata
         run: python tools/check_repo.py
-      - name: Test bootstrap tools only
+      - name: Test repository and authoring tools
         run: python -m unittest discover -s tests -v
       - name: Round-trip an actual ZIP64 member above 4 GiB
         env:
           ERATW_LARGE_EXPORT: "1"
         run: python -m unittest discover -s tests -p test_large_export.py -v
+      - name: Measure complete 4 MiB previews without truncation
+        run: |
+          python -c "from pathlib import Path; Path('artifacts').mkdir(exist_ok=True)"
+          python -m tools.authoring.benchmark_preview > artifacts/author-preview.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: author-preview-${{ matrix.os }}-${{ github.run_id }}
+          path: artifacts/author-preview.json
+          if-no-files-found: error
+          retention-days: 7

@@ -147,7 +147,7 @@ class PublicationTests(unittest.TestCase):
     def test_apply_does_not_build_discarded_diff(self):
         proposal = self.workspace.propose("scene.erb", self.revision, [self.edit])
         self.assertIn("早安🙂", proposal.diff)
-        with patch("tools.authoring.document.difflib.unified_diff",
+        with patch("tools.authoring.document.unified_preview",
                    side_effect=AssertionError("apply must not rebuild the preview")):
             applied = self.workspace.apply("scene.erb", self.revision, [self.edit])
         self.assertEqual(proposal.data, self.source.read_bytes())

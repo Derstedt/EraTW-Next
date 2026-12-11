@@ -105,8 +105,32 @@ def run(project: Path) -> None:
                        'backup_revision': document['revision']}, write=True)
         if source.read_bytes() != original:
             raise AssertionError('Native preview source did not restore byte-for-byte.')
+        records = author(edited, {'operation': 'recoveries', 'path': relative})
+        if records['errors']:
+            raise AssertionError('Recovery record enumeration failed: ' + str(records['errors']))
+        record = next(item for item in records['records'] if item['recovery_id'] == applied['recovery_id'])
+        if record['status'] != 'committed':
+            raise AssertionError('Normal author write was not recorded as committed.')
+        materials = {item['name']: item for item in record['materials']}
+        selected = materials['proposal.bin']
+        recovery_request = {'path': relative, 'recovery_id': record['recovery_id'],
+                            'material': selected['name'], 'material_revision': selected['revision']}
+        recovered_text = author(edited, {'operation': 'read_recovery', **recovery_request})
+        if replacement not in recovered_text['text']:
+            raise AssertionError('Reviewed recovery proposal lost the edited text.')
+        recovered = author(edited, {'operation': 'recover', 'expected_revision': document['revision'],
+                                    **recovery_request}, write=True)
+        results.append(execute(executable, project, edited, replacement))
+        displaced = materials[record['displaced']]
+        author(edited, {'operation': 'recover', 'path': relative,
+                       'expected_revision': recovered['revision'], 'recovery_id': record['recovery_id'],
+                       'material': displaced['name'], 'material_revision': displaced['revision']}, write=True)
+        if source.read_bytes() != original:
+            raise AssertionError('Actual displaced source did not recover byte-for-byte.')
         print('ERATW_AUTHOR_NATIVE:PASS ' + json.dumps({
-            'stages': ['read', 'propose', 'apply', 'real-VM-preview', 'restore'],
+            'stages': ['read', 'propose', 'apply', 'real-VM-preview', 'restore',
+                       'recoveries', 'read_recovery', 'recover-proposal',
+                       'real-VM-recovered-preview', 'recover-displaced'],
             'sourceSha256': hashlib.sha256(original).hexdigest(), 'runs': results,
             'scope': 'original neutral fixture; not full private-game compatibility'
         }, ensure_ascii=False))
