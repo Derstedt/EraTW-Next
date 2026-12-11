@@ -1,0 +1,40 @@
+name: 开发任务 / 认领建议
+description: 写清目标、边界和验收，再认领开发
+title: "[Task] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标与不做什么
+      description: 说明用户价值；一个任务只解决一个可解释的问题。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 修改范围、依赖与版本
+      description: 指明共享文件、前置 Issue、来源与基准；不要上传游戏内容。
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: 风险
+      options:
+        - R0 文档或合成样例
+        - R1 独立功能
+        - R2 接口、存档、写入、线程、授权或 CI 权限
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 交付与验收
+      description: 给出实际可执行命令或可观察步骤；不要只写正常运行。
+    validations:
+      required: true
+  - type: textarea
+    id: ownership
+    attributes:
+      label: 状态与认领
+      placeholder: "状态：Proposed；负责人：待认领；分支：；下次更新时间："

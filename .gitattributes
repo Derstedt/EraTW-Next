@@ -1,0 +1,12 @@
+* text=auto
+*.md text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.erb -text
+*.ERB -text
+*.erh -text
+*.ERH -text
+*.csv -text
+*.CSV -text
