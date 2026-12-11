@@ -20,9 +20,10 @@ internal sealed partial class EmueraConsole
     private void NextRecord(string kind, string text = "", int count = 0)
     {
         if (!NextBridge.IsRecording) return;
-        // Some native display cleanups run on the main thread. Preserve the
-        // mutation but do not inspect a moving VM program counter from there.
-        var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.getCurrentLine : null;
+        // Boot-time clear happens before Process.State exists. Preserve that
+        // display event without a script location. Main-thread cleanup must not
+        // inspect a moving VM program counter either.
+        var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.CurrentLine : null;
         NextBridge.Record(kind, text, count, new NativeSource(
             code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
             code?.ParentLabelLine?.LabelName ?? ""));
@@ -56,7 +57,7 @@ internal sealed partial class EmueraConsole
                 choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value));
             }
         }
-        var code = GlobalStatic.Process?.getCurrentLine;
+        var code = GlobalStatic.Process?.State?.CurrentLine;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,

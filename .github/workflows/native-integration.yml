@@ -23,9 +23,11 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Select tested SDK
+        working-directory: tests/presentation
         run: dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
       - name: Journal conformance and serial measurements
-        run: dotnet run --project tests/presentation/EraTW.Next.Presentation.Checks.csproj -c Release -- --benchmark
+        working-directory: tests/presentation
+        run: dotnet run --project EraTW.Next.Presentation.Checks.csproj -c Release -- --benchmark
   native:
     runs-on: windows-latest
     timeout-minutes: 20

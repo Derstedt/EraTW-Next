@@ -27,6 +27,8 @@ public sealed record InputOutput(Guid RequestId, Prompt Prompt) : Output;
 public sealed record WaitOutput(TimeSpan Duration) : Output;
 public sealed record Frame(Guid SessionId, long Sequence, Output Output);
 
+// MaxEventCharacters is the text-fragment limit; it is not a cap on menu
+// content or metadata. Capacity bounds queued event envelopes, not world state.
 public sealed record SessionOptions(int Capacity = 64, int MaxEventCharacters = 131072)
 {
     internal void Validate()
