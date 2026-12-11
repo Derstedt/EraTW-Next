@@ -1,0 +1,17 @@
+﻿; Original MIT fixture. Intentionally busy until the host requests cancellation.
+@SYSTEM_TITLE
+PRINTL STRESS_READY
+INPUT
+IF RESULT == 1
+    PRINTL CPU_STARTED
+    WHILE 1
+        FLAG:0 += 1
+    WEND
+ELSE
+    PRINTL STREAM_STARTED
+    WHILE 1
+        FLAG:0 += 1
+        PRINTFORML STREAM={FLAG:0}
+    WEND
+ENDIF
+QUIT

@@ -1,50 +1,42 @@
 using System;
-using System.IO;
 using System.Linq;
 using EraTW.Next.GEmuera;
 using EraTW.Next.Runtime;
 using Godot;
-using gEmuera.GodotHost;
 
 namespace EraTW.Next.Player;
 
-/// <summary>Godot main-thread host. Keeps the complete legacy renderer alive underneath the AVG layer.</summary>
+/// <summary>Presentation shell. Lifecycle and legacy integration live in LegacyGameHost.</summary>
 public partial class NextPlayer : Control
 {
-    private EmueraMain _legacy;
     private DialogueView _view;
     private Label _status;
     private LineEdit _gamePath;
     private OptionButton _profile;
-    private RuntimeSession _observedSession;
-    private bool _stopping;
-    private bool _restart;
     private bool _quitAfterStop;
-    private string _activeRoot;
-    private string _activeProfile = "snake";
-    private double _stopSeconds;
+    protected LegacyGameHost Host { get; private set; }
     protected RuntimeFrame LastFrame { get; private set; }
-    protected RuntimeSession Session => LegacyBridge.Current;
-    protected bool IsStopping => _stopping;
-    protected bool HasGame => _legacy is not null;
+    protected RuntimeSession Session => Host?.Session;
+    protected bool IsStopping => Host?.Phase == HostPhase.Stopping;
+    protected bool HasGame => Host?.HasGame == true;
     protected virtual bool BridgeEnabled => true;
 
     public override void _Ready()
     {
         GetTree().AutoAcceptQuit = false;
         MouseFilter = MouseFilterEnum.Ignore;
-        var layer = new CanvasLayer { Layer = 100 };
-        AddChild(layer);
-        var bar = new VBoxContainer { Position = new Vector2(12, 10) };
-        layer.AddChild(bar);
+        Host = new LegacyGameHost { BridgeEnabled = BridgeEnabled };
+        AddChild(Host);
+        var layer = new CanvasLayer { Layer = 100 }; AddChild(layer);
+        var bar = new VBoxContainer { Position = new Vector2(12, 10) }; layer.AddChild(bar);
         var controls = new HBoxContainer(); bar.AddChild(controls);
         controls.AddChild(new Label { Text = "EraTW-Next · 开发底样" });
-        _gamePath = new LineEdit { PlaceholderText = "选择含 ERB / CSV 的游戏目录", CustomMinimumSize = new Vector2(330, 0) };
+        _gamePath = new LineEdit { PlaceholderText = "含 ERB / CSV 的游戏目录", CustomMinimumSize = new Vector2(330, 0) };
         controls.AddChild(_gamePath);
         _profile = new OptionButton(); _profile.AddItem("snake"); _profile.AddItem("v24pure"); controls.AddChild(_profile);
-        var choose = Button("选择目录", controls);
         var dialog = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem };
-        AddChild(dialog); choose.Pressed += () => dialog.PopupCenteredRatio();
+        AddChild(dialog);
+        Button("选择目录", controls).Pressed += () => dialog.PopupCenteredRatio();
         dialog.DirSelected += path => _gamePath.Text = path;
         Button("启动", controls).Pressed += () => TryStart(_gamePath.Text, _profile.GetItemText(_profile.Selected));
         Button("停止", controls).Pressed += () => StopGame();
@@ -53,9 +45,21 @@ public partial class NextPlayer : Control
         _view = new DialogueView(); layer.AddChild(_view);
         _view.InputSelected += SubmitVisibleInput;
         Button("AVG / 原生兼容视图", controls).Pressed += () => _view.Visible = !_view.Visible;
+        Host.StatusChanged += message => _status.Text = message;
+        Host.FrameReceived += frame =>
+        {
+            LastFrame = frame;
+            _view.Apply(frame);
+            _status.Text = frame.Prompt is null ? "运行中" : $"等待输入 · {frame.Prompt.Kind} · #{frame.Prompt.Ticket.RequestId}";
+            OnRuntimeFrame(frame);
+        };
+        Host.SessionStopped += () =>
+        {
+            OnSessionStopped();
+            if (_quitAfterStop) GetTree().Quit();
+        };
         string root = Argument("--next-game=");
-        string profile = Argument("--next-profile=") ?? "snake";
-        if (root is not null) TryStart(root, profile);
+        if (root is not null) TryStart(root, Argument("--next-profile=") ?? "snake");
     }
 
     protected static string Argument(string prefix) => OS.GetCmdlineUserArgs()
@@ -69,78 +73,11 @@ public partial class NextPlayer : Control
 
     protected void StartGame(string root, string profile)
     {
-        if (_legacy is not null) throw new InvalidOperationException("请先停止当前会话；不会覆盖仍在运行的游戏。");
-        root = Path.GetFullPath(root);
-        if (!Directory.Exists(Path.Combine(root, "ERB")) || !Directory.Exists(Path.Combine(root, "CSV")))
-            throw new DirectoryNotFoundException("游戏目录必须包含 ERB 与 CSV。");
-        if (!FirstWindow.ConfigureLegacyRunnerSession(root, profile, out string error))
-            throw new InvalidOperationException(error);
-        GenericUtils.SetMainThread();
-        GenericUtils.InitializeLogging();
-        GenericUtils.GetRuntimeDiagnosticsConfig().MigrationSessionIsolationEnabled = true;
-        LegacyBridge.Enabled = BridgeEnabled;
-        var scene = ResourceLoader.Load<PackedScene>("res://main.tscn")
-            ?? throw new InvalidOperationException("Pinned legacy main scene is missing.");
-        _legacy = scene.Instantiate<EmueraMain>();
-        _legacy.ConfigureLegacyRunnerSessionLaunchRegistry(new LegacySessionLaunchRegistry(new[]
-        {
-            new LegacySessionLaunchConfiguration(root, profile)
-        }));
-        _activeRoot = root; _activeProfile = profile;
-        _gamePath.Text = root; _observedSession = null; LastFrame = null;
+        Host.StartGame(root, profile);
+        _gamePath.Text = root; LastFrame = null;
         _view.ResetForGame(root);
-        _status.Text = "正在加载真实 ERB 运行时…";
-        AddChild(_legacy);
     }
-
-    protected void StopGame(bool restart = false)
-    {
-        _restart = restart && _legacy is not null;
-        _stopping = true; _stopSeconds = 0;
-        LegacyBridge.Stop();
-        EmueraThread.instance.WakeForTimerSchedule();
-        _status.Text = "正在停止；渲染主线程仍继续处理资源请求。";
-    }
-
-    public override void _Process(double delta)
-    {
-        var session = Session;
-        if (!ReferenceEquals(session, _observedSession))
-        {
-            _observedSession = session;
-            LastFrame = null;
-        }
-        if (session is not null)
-        {
-            // Bounded per-frame work; keep the original renderer and its timers processing.
-            for (int i = 0; i < 8 && session.Frames.TryRead(out var frame); i++)
-            {
-                if (frame.SessionId != session.Id) throw new InvalidOperationException("Cross-session frame.");
-                LastFrame = frame;
-                _view.Apply(frame);
-                _status.Text = frame.Prompt is null ? "运行中" : $"等待输入 · {frame.Prompt.Kind} · #{frame.Prompt.Ticket.RequestId}";
-                OnRuntimeFrame(frame);
-            }
-            if (session.Termination?.Error is string fault)
-                _status.Text = "运行时错误（未自动重启）：" + fault;
-        }
-        if (_stopping)
-        {
-            _stopSeconds += delta;
-            if (!EmueraThread.instance.IsSessionActive)
-            {
-                if (_legacy is not null) { RemoveChild(_legacy); _legacy.Free(); _legacy = null; }
-                _stopping = false;
-                _status.Text = "已停止；旧会话输入已失效。";
-                OnSessionStopped();
-                if (_restart) { _restart = false; TryStart(_activeRoot, _activeProfile); }
-                if (_quitAfterStop) GetTree().Quit();
-            }
-            else if (_stopSeconds > 10)
-                _status.Text = "停止尚未完成；保留旧会话与资源，禁止启动替代线程。请查看日志。";
-        }
-    }
-
+    protected void StopGame(bool restart = false) => Host.RequestStop(restart);
     protected virtual void OnRuntimeFrame(RuntimeFrame frame) { }
     protected virtual void OnSessionStopped() { }
 
@@ -156,11 +93,8 @@ public partial class NextPlayer : Control
     {
         if (what == NotificationWMCloseRequest) { _quitAfterStop = true; StopGame(); }
     }
-
     private static Button Button(string text, Node parent)
     {
-        var button = new Button { Text = text };
-        parent.AddChild(button);
-        return button;
+        var button = new Button { Text = text }; parent.AddChild(button); return button;
     }
 }

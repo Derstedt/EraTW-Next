@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Build/execute the actual Godot/ERB host with an isolated, original test game."""
+"""Real Godot/ERB execution, enhancement-off comparison and busy/full-queue stop."""
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -18,8 +19,7 @@ REPORTS = ROOT / 'artifacts/runtime'
 def install_ci_godot():
     if not (os.environ.get('CI') and os.name == 'posix'):
         raise RuntimeError('Automatic SDK download is limited to CI Linux; pass --godot locally.')
-    directory = ROOT / '.local/godot-sdk'
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = ROOT / '.local/godot-sdk'; directory.mkdir(parents=True, exist_ok=True)
     archive = directory / 'godot.zip'
     if not archive.exists(): urllib.request.urlretrieve(GODOT_URL, archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != GODOT_SHA256:
@@ -38,14 +38,27 @@ def capture(command, name, timeout):
     except subprocess.TimeoutExpired as error:
         raw = error.stdout or b''
         output = raw.decode('utf-8', errors='replace') if isinstance(raw, bytes) else raw
-        output += '\nPROCESS_TIMEOUT\n'
-        code = 124
+        output += '\nPROCESS_TIMEOUT\n'; code = 124
     (REPORTS / name).write_text(output, encoding='utf-8')
-    if name == 'godot.log':
-        print('\n'.join(line for line in output.splitlines() if any(key in line for key in ('NEXT_', 'ERROR:', 'Exception', '[LOAD]', 'LEGACY_'))))
-    else:
-        print('\n'.join(output.splitlines()[-12:]))
+    selected = [line for line in output.splitlines() if any(key in line for key in ('NEXT_', 'ERROR:', 'Exception', 'PROCESS_TIMEOUT'))]
+    print('\n'.join(selected[-80:]))
     return code, output
+
+def scenario(godot, name, fixture_name, scene, marker, extra=()):
+    fixture = ROOT / '.local' / ('test-' + name)
+    if fixture.exists(): shutil.rmtree(fixture)
+    shutil.copytree(ROOT / 'tests/fixtures' / fixture_name, fixture)
+    (fixture / 'resources').mkdir(exist_ok=True)
+    command = [godot, '--headless', '--path', PLAYER, '--scene', 'res://next/tests/' + scene, '--',
+        '--next-game=' + str(fixture), '--next-profile=snake', '--next-report=' + str(REPORTS / (name + '.json')), *extra]
+    code, output = capture(command, name + '.log', 90)
+    # Only our synthetic test game is eligible for public log artifacts.
+    for log in fixture.rglob('*.log'):
+        shutil.copy2(log, REPORTS / (name + '-' + log.name))
+        if code: print('GAME_LOG', log.name, log.read_text(encoding='utf-8', errors='replace')[-6000:])
+    if code or marker not in output:
+        raise RuntimeError(name + ' failed; inspect artifacts/runtime/' + name + '.log')
+    return json.loads((REPORTS / (name + '.json')).read_text(encoding='utf-8'))
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -58,24 +71,15 @@ if __name__ == '__main__':
     if not args.build_only:
         godot = args.godot or install_ci_godot()
         REPORTS.mkdir(parents=True, exist_ok=True)
-        config = PLAYER / 'config.toml'
-        settings = config.read_text(encoding='utf-8')
-        config.write_text(settings.replace('level = "warn"', 'level = "info"').replace('file_sink = false', 'file_sink = true'), encoding='utf-8')
         run(godot, '--version')
         code, _ = capture([godot, '--headless', '--path', PLAYER, '--editor', '--import'], 'import.log', 120)
         if code: raise SystemExit('Godot import failed; see import.log')
-        fixture = ROOT / '.local/runtime-game'
-        if fixture.exists(): shutil.rmtree(fixture)
-        shutil.copytree(ROOT / 'tests/fixtures/runtime-game', fixture)
-        (fixture / 'resources').mkdir(exist_ok=True)
-        code, output = capture([godot, '--headless', '--path', PLAYER, '--scene', 'res://next/tests/NextScenario.tscn', '--',
-            '--next-game=' + str(fixture), '--next-profile=snake', '--next-report=' + str(REPORTS / 'scenario.json')], 'godot.log', 90)
-        for log in fixture.rglob('*.log'):
-            text = log.read_text(encoding='utf-8', errors='replace')
-            print('GAME_LOG', log.name, '\n', text[-10000:])
-        data = Path.home() / '.local/share/godot/app_userdata'
-        if data.exists():
-            for log in data.rglob('gemuera_runtime_*.log'):
-                print('RUNTIME_LOG', log.name, '\n', log.read_text(encoding='utf-8', errors='replace')[-16000:])
-        if code != 0 or 'NEXT_SCENARIO_PASSED' not in output:
-            raise SystemExit('Real runtime scenario failed; inspect artifacts/runtime/godot.log.')
+        enhanced = scenario(godot, 'enhanced', 'runtime-game', 'NextScenario.tscn', 'NEXT_SCENARIO_PASSED')
+        reference = scenario(godot, 'reference', 'runtime-game', 'NextScenario.tscn', 'NEXT_SCENARIO_PASSED', ['--next-reference=true'])
+        if len(reference['markers'][0]) != 7 or any(markers != reference['markers'][0] for markers in enhanced['markers']):
+            raise SystemExit('Enhancement-on/off semantic marker comparison failed.')
+        comparison = {'result': 'passed', 'comparedMarkers': reference['markers'][0],
+            'scope': 'same pinned legacy engine, enhancement on versus off; not an independent Skia oracle'}
+        (REPORTS / 'comparison.json').write_text(json.dumps(comparison, ensure_ascii=False, indent=2), encoding='utf-8')
+        print('NEXT_COMPARISON_PASSED', json.dumps(comparison, ensure_ascii=False))
+        scenario(godot, 'stress', 'runtime-stress', 'NextStress.tscn', 'NEXT_STRESS_PASSED')

@@ -1,7 +1,7 @@
 name: Runtime foundation
 on:
   push:
-    branches: [feat/runtime-foundation]
+    branches: [feat/runtime-foundation, main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -25,9 +25,19 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - name: Runtime unit and concurrency tests
-        run: dotnet test tests/Runtime.Tests/Runtime.Tests.csproj -c Release --logger "console;verbosity=normal"
+        run: dotnet test tests/Runtime.Tests/Runtime.Tests.csproj -c Release --logger "trx;LogFileName=runtime.trx" --results-directory artifacts/unit
       - name: Transport performance evidence
-        run: dotnet run --project tools/Runtime.Bench/Runtime.Bench.csproj -c Release
+        shell: bash
+        run: |
+          mkdir -p artifacts/performance
+          dotnet run --project tools/Runtime.Bench/Runtime.Bench.csproj -c Release > artifacts/performance/transport.json
+          cat artifacts/performance/transport.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: runtime-unit-${{ matrix.os }}
+          path: artifacts/
+          retention-days: 14
   real-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -43,3 +53,9 @@ jobs:
             10.0.x
       - name: Build and execute actual Godot legacy host
         run: python tools/run_runtime_checks.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: real-runtime-evidence
+          path: artifacts/runtime/
+          retention-days: 14
