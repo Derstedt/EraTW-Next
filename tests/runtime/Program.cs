@@ -34,7 +34,9 @@ internal static class Program
             ("parallel_publication_sequence", ConcurrentOutput),
             ("fragmented_blocks_do_not_interleave", ContiguousBlocks),
             ("restart_is_new_generation", Restart),
-            ("oversize_event_is_visible_failure", OversizeEvent)
+            ("large_scene_metadata_is_lossless", OversizeEvent),
+            ("large_menu_is_not_rejected_by_text_budget", LargeMenu),
+            ("long_speaker_preserved_across_fragments", LongSpeaker)
         };
         var results = new List<object>();
         int failures = 0;
@@ -368,9 +370,46 @@ internal static class Program
 
     private static async Task OversizeEvent()
     {
+        string id = new string('x', 100);
         var session = new RuntimeSession(new Driver(async (port, ct) =>
-            await port.SceneAsync(new string('x', 100), token: ct)), new SessionOptions(2, 10));
-        await Exit(session, ExitKind.Failed);
+            await port.SceneAsync(id, token: ct)), new SessionOptions(2, 10));
+        Check((await Next(session)).Output is SceneOutput scene && scene.SceneId == id);
+        await Exit(session, ExitKind.Completed);
+    }
+
+    private static async Task LargeMenu()
+    {
+        var choices = Enumerable.Range(0, 2000).Select(i =>
+            new Choice($"option-{i}", "完整选择内容-" + new string('中', 40), i.ToString())).ToImmutableArray();
+        var prompt = new Prompt(InputKind.Choice, new string('题', 100), choices);
+        string? selected = null;
+        var session = new RuntimeSession(new Driver(async (port, ct) =>
+            selected = (await port.RequestAsync(prompt, ct)).Value), new SessionOptions(1, 8));
+        var request = await Request(session);
+        Check(ReferenceEquals(request.Prompt, prompt), "Menu was duplicated or truncated.");
+        Check(request.Prompt.Choices.Length == 2000 && request.Prompt.Label == prompt.Label);
+        Check(session.Submit(new(session.Id, request.RequestId, "option-1999")) == SubmitStatus.Accepted);
+        await Exit(session, ExitKind.Completed);
+        Check(selected == "1999", "Last menu option became unreachable.");
+    }
+
+    private static async Task LongSpeaker()
+    {
+        string speaker = new string('名', 1000);
+        const string expected = "长中文🙂与长名字同时保留";
+        var session = new RuntimeSession(new Driver(async (port, ct) =>
+            await port.WriteTextAsync(expected, speaker, ct)), new SessionOptions(1, 4));
+        var actual = new StringBuilder();
+        await foreach (var frame in session.Frames.ReadAllAsync())
+        {
+            var text = (TextOutput)frame.Output;
+            Check(ReferenceEquals(text.Speaker, speaker), "Speaker metadata copied or lost.");
+            Check(text.Text.Length <= 4);
+            _ = new UTF8Encoding(false, true).GetByteCount(text.Text);
+            actual.Append(text.Text);
+        }
+        await Exit(session, ExitKind.Completed);
+        Check(actual.ToString() == expected);
     }
 
     private static async Task<int> Benchmark()

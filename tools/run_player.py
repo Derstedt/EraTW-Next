@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Build and run the real native Godot host, not the synthetic diagnostic app.
+
+Pass a dedicated checkout of the pinned gEmuera source and a trusted game
+directory. No private content is downloaded or uploaded by this command.
+"""
+from __future__ import annotations
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upstream", type=Path, required=True)
+    parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
+    parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
+    args = parser.parse_args()
+    godot = shutil.which(args.godot)
+    if godot is None and Path(args.godot).is_file():
+        godot = str(Path(args.godot).resolve())
+    dotnet = shutil.which("dotnet")
+    if godot is None or dotnet is None:
+        parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
+    project = args.upstream.resolve(strict=True)
+    if args.game is not None:
+        game = args.game.resolve(strict=True)
+        if not game.is_dir():
+            parser.error("--game must be a directory.")
+    else:
+        game = project / "Next" / "fixture"
+    subprocess.run([sys.executable, str(ROOT / "tools/compose_gemuera.py"), str(project)], check=True)
+    subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, check=True)
+    subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
+                   cwd=project, check=True)
+    return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
+                            "--", "--game-root=" + str(game)], cwd=project)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"Native player could not start: {error}", file=sys.stderr)
+        raise SystemExit(1)
