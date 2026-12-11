@@ -2,9 +2,9 @@ name: Real gEmuera integration
 on:
   push:
     branches: [feat/foundation-integration]
-    paths: ['integrations/gemuera/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/ci/native.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
