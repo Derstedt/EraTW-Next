@@ -515,6 +515,74 @@ public partial class NextWorkbench
         GD.Print("ERATW_ACCENT_PREVIEW:PASS routedHex=true contrastFallback=true cancel=true sameVM=true");
     }
 
+    private async Task TestReadingFontAsync(NativeFrame waiting)
+    {
+        var serif = FindChild("PaletteFontSerif", true, false) as Button;
+        AssertNative(serif is not null, "Reading frontend lacks the font selector.");
+        var sans = (Button)FindChild("PaletteFontSans", true, false)!;
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        var save = (Button)FindChild("PaletteSave", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var hint = (Label)FindChild("PaletteFontHint", true, false)!;
+        var sample = (Label)FindChild("PaletteFontSample", true, false)!;
+        var night = (Button)FindChild("PaletteNight", true, false)!;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        var simulatedMissing = ResolveTypeface(Array.Empty<string>(), SerifFamilies, _sansTypeface.Font);
+        AssertNative(simulatedMissing.UsesFallback && ReferenceEquals(simulatedMissing.Font, _sansTypeface.Font),
+            "Missing local serif did not choose the same safe reading fallback.");
+        Font Body() => _transcript.GetThemeFont("normal_font");
+        var initial = Body();
+        var chrome = opener.GetThemeFont("font");
+        SetReadingType(23);
+        await Press(opener); await Press(serif!);
+        var selected = Body();
+        AssertNative(serif!.ButtonPressed && !sans.ButtonPressed && save.Disabled &&
+            hint.Text.Contains("宋体", StringComparison.Ordinal) &&
+            hint.Text.Contains(_serifTypeface.EffectiveName, StringComparison.Ordinal) &&
+            (!_serifTypeface.UsesFallback || hint.Text.Contains("回退", StringComparison.Ordinal)) &&
+            ReferenceEquals(selected, _choiceLabels[0].GetThemeFont("font")) &&
+            ReferenceEquals(selected, sample.GetThemeFont("font")),
+            "Selected typography did not reach the actual reading roles or explain its fallback.");
+        await Press(night);
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(_transcript.GetThemeFontSize("normal_font_size") == 23 &&
+            _choiceLabels[0].GetThemeFontSize("font_size") == 23 &&
+            ReferenceEquals(selected, Body()) && ReferenceEquals(chrome, opener.GetThemeFont("font")),
+            "Palette or narrow reflow replaced the reading font, size or chrome font.");
+        await Press(cancel);
+        AssertNative(ReferenceEquals(initial, Body()) && opener.HasFocus(),
+            "Cancel did not restore the prior reading font and focus.");
+        await Press(opener); await Press(serif!); await Press(apply);
+        await Press(opener); await Press(sans); await Press(cancel);
+        AssertNative(ReferenceEquals(selected, Body()), "Cancel reset an already applied body font.");
+        await Press(opener); await Press(sans); await Press(apply);
+        var actualSerif = _serifTypeface;
+        try
+        {
+            _serifTypeface = simulatedMissing;
+            await Press(opener); await Press(serif!);
+            AssertNative(serif!.ButtonPressed && ReferenceEquals(initial, Body()) &&
+                hint.Text.Contains("回退", StringComparison.Ordinal) &&
+                hint.Text.Contains(simulatedMissing.EffectiveName, StringComparison.Ordinal),
+                "Requested missing serif did not expose its effective fallback in the real drawer.");
+            await Press(cancel);
+        }
+        finally { _serifTypeface = actualSerif; }
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        SetReadingType(18);
+        AssertNative(ReferenceEquals(initial, Body()) && NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Typography change advanced the VM or lost the prior font.");
+        GD.Print("ERATW_READING_FONT:PASS typography=true compact=true cancel=true sameVM=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -528,6 +596,7 @@ public partial class NextWorkbench
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);
             await TestAccentPreviewAsync(frame);
+            await TestReadingFontAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);

@@ -75,6 +75,7 @@ public partial class NextWorkbench
             {
                 _previewPalette = _appliedPalette;
                 _draftAccent = _appliedAccent;
+                _draftTypeface = _appliedTypeface;
                 ResetAccentField();
                 _themeDrawer.Show();
                 Array.Clear(_pressedChoices);
@@ -108,6 +109,7 @@ public partial class NextWorkbench
         row.AddChild(_paletteSave);
         row.AddChild(cancel);
         BuildAccentEditor(column);
+        BuildReadingFontEditor(column);
     }
 
     private void PreviewPalette(ReadingPalette palette)
@@ -124,6 +126,7 @@ public partial class NextWorkbench
         {
             _appliedPalette = palette;
             _appliedAccent = _draftAccent;
+            _appliedTypeface = _draftTypeface;
         }
         _draftAccent = null;
         _accentValid = true;
@@ -153,6 +156,7 @@ public partial class NextWorkbench
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
         foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", RailAccent(p));
         RefreshPaletteStatus();
+        ApplyReadingTypeface();
         RefreshAccentFeedback();
         _themePaper.SetPressedNoSignal(p == WarmPaper);
         _themeNight.SetPressedNoSignal(p == BlueHour);

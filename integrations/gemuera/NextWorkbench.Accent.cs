@@ -98,7 +98,8 @@ public partial class NextWorkbench
         var p = CurrentPalette;
         _accentSwatch.Color = ChosenAccent ?? p.Accent;
         _paletteApply.Disabled = !_accentValid;
-        _paletteSave.Disabled = _appearancePath is null || !_accentValid || _draftAccent is not null;
+        _paletteSave.Disabled = _appearancePath is null || !_accentValid ||
+            _draftAccent is not null || _draftTypeface != BodyTypeface.Sans;
         if (!_accentValid)
         {
             _accentHint.Text = "请输入完整的 #RRGGBB，或点「预设色」恢复。";

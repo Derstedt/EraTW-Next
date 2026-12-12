@@ -79,7 +79,7 @@ public partial class NextWorkbench
 
     private void SaveDefaultPalette()
     {
-        if (!EditingPalette || !_accentValid || _draftAccent is not null ||
+        if (!EditingPalette || !_accentValid || _draftAccent is not null || _draftTypeface != BodyTypeface.Sans ||
             _appearancePath is null || _previewPalette is not { } palette) return;
         try
         {

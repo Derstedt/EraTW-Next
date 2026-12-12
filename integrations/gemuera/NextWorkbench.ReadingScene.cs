@@ -39,6 +39,7 @@ public partial class NextWorkbench
     private void BuildSceneToolbar(VBoxContainer layout)
     {
         _readingTheme = CreateReadingTheme();
+        ConfigureReadingFonts();
         SetThemeRoles(_readingTheme, CurrentPalette);
         layout.AddThemeConstantOverride("separation", 0);
         _toolbarShell = new PanelContainer { Theme = _readingTheme };
@@ -266,6 +267,7 @@ public partial class NextWorkbench
         if (_transcript is null) return;
         _readingType = size;
         _transcript.AddThemeFontSizeOverride("normal_font_size", size);
+        _fontSample.AddThemeFontSizeOverride("font_size", size);
         _input.AddThemeFontSizeOverride("font_size", size);
         for (int i = 0; i < _choiceLabels.Length; i++)
         {
