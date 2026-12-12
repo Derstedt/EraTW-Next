@@ -43,9 +43,11 @@ public partial class NextWorkbench
 
     private void ConfigureReadingFonts()
     {
-        string[] installed = OS.GetSystemFonts();
-        _sansTypeface = ResolveTypeface(installed, SansFamilies, _readingTheme.DefaultFont);
-        _serifTypeface = ResolveTypeface(installed, SerifFamilies, _sansTypeface.Font);
+        // Some Windows installations report a DirectWrite error when
+        // enumerating unrelated fonts (#39). Probe only our ranked names.
+        string[]? installed = OperatingSystem.IsWindows() ? null : OS.GetSystemFonts();
+        _sansTypeface = ResolveTypeface(installed ?? SansFamilies, SansFamilies, _readingTheme.DefaultFont);
+        _serifTypeface = ResolveTypeface(installed ?? SerifFamilies, SerifFamilies, _sansTypeface.Font);
     }
 
     private void BuildReadingFontEditor(VBoxContainer column)
