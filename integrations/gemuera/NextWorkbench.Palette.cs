@@ -24,7 +24,8 @@ public partial class NextWorkbench
     private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!;
     private Control[] _paletteTabOrder = [];
     private PanelContainer _compactPreview = null!, _previewChoiceTile = null!;
-    private VBoxContainer _compactPreviewColumn = null!;
+    private HBoxContainer _appearanceBody = null!;
+    private VBoxContainer _appearanceEditors = null!, _compactPreviewColumn = null!;
     private Label _previewHeading = null!, _previewChoice = null!;
     private Label _themeStatus = null!, _wordmark = null!;
     private Color? _legacySceneColor;
@@ -95,10 +96,10 @@ public partial class NextWorkbench
         _themeDrawer.AddChild(column);
         _themeStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         column.AddChild(_themeStatus);
-        var body = new HBoxContainer();
+        var body = _appearanceBody = new HBoxContainer();
         body.AddThemeConstantOverride("separation", 14);
         column.AddChild(body);
-        var editors = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var editors = _appearanceEditors = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         body.AddChild(editors);
         var row = new HBoxContainer();
         editors.AddChild(row);
@@ -155,9 +156,13 @@ public partial class NextWorkbench
     private void ReflowAppearancePreview()
     {
         var size = GetWindow().Size;
-        // Leave the original in-line sample in place unless there is room for
-        // a second column and the game transcript would be crowded below.
-        bool showCard = EditingPalette && size.X >= 660 && size.Y < 480;
+        // Decide from actual editor and preview widths in the active theme,
+        // rather than dropping the choice sample at an arbitrary pixel width.
+        float requiredWidth = _appearanceEditors.GetCombinedMinimumSize().X +
+            _compactPreview.GetCombinedMinimumSize().X +
+            _appearanceBody.GetThemeConstant("separation") +
+            _themeDrawer.GetThemeStylebox("panel").GetMinimumSize().X;
+        bool showCard = EditingPalette && size.Y < 480 && size.X >= Mathf.Ceil(requiredWidth);
         if (showCard == _compactPreview.Visible) return;
         _fontSample.Reparent(showCard ? _compactPreviewColumn : _fontEditorRow, keepGlobalTransform: false);
         if (showCard) _compactPreviewColumn.MoveChild(_fontSample, 1);

@@ -27,12 +27,13 @@ public partial class NextWorkbench
         await Press(opener);
         await Press(night);
         await Press(serif);
-        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        await ResizeReadingFixtureAsync(new Vector2I(640, 420));
         var preview = FindChild("PaletteReadingPreview", true, false) as PanelContainer;
         var option = FindChild("PaletteChoiceSample", true, false) as Label;
         var viewport = GetWindow().GetVisibleRect().Grow(1);
         AssertNative(preview is not null && option is not null && preview.IsVisibleInTree() &&
-            viewport.Encloses(preview.GetGlobalRect()) && viewport.Encloses(cancel.GetGlobalRect()) &&
+            viewport.Encloses(preview.GetGlobalRect()) && viewport.Encloses(_appearanceEditors.GetGlobalRect()) &&
+            !_appearanceEditors.GetGlobalRect().Intersects(preview.GetGlobalRect()) && viewport.Encloses(cancel.GetGlobalRect()) &&
             viewport.Encloses(apply.GetGlobalRect()) && viewport.Encloses(save.GetGlobalRect()),
             $"Short appearance lacked a visible full reading sample and actions: " +
             $"drawer={_themeDrawer.GetGlobalRect()} transcript={_transcript.GetGlobalRect()} " +
@@ -46,6 +47,10 @@ public partial class NextWorkbench
             ReferenceEquals(option.GetThemeFont("font"), _choiceLabels[0].GetThemeFont("font")) &&
             option.GetThemeFontSize("font_size") == LargeType && sample.GetThemeFontSize("font_size") == LargeType &&
             serif.HasFocus(), "Compact sample lost typography, focus or the actual night reading roles.");
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        AssertNative(preview.Visible && sample.IsVisibleInTree() && serif.HasFocus() &&
+            GetWindow().GetVisibleRect().Grow(1).Encloses(preview.GetGlobalRect()),
+            "Returning to 720 px lost the short appearance sample or its editor focus.");
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
         AssertNative(!preview.Visible && sample.IsVisibleInTree() && serif.HasFocus(),
             "Restored height did not return to inline sample or preserve focus.");

@@ -31,3 +31,7 @@ Large text, History, and Appearance form the first group. Inline native, full na
 ## Fallback scenery at compact proportions
 
 A narrow, 720×62 stage now has its own quiet dusk panorama instead of center-cropping the near-square illustration to an 8% sliver. This is [responsive art direction](https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Responsive_images) applied to the built-in fallback only: the tall illustration returns on an ordinary stage, and valid mapped user art still takes priority. Godot's fixture checks real bundled texture selection, aspect retention, scene-label geometry and unchanged input ownership. It does not establish design quality on a physical display.
+
+## Appearance comparison in a shorter, narrower window
+
+The comparison card is based on available room for actual editors, gutters, and comparison content instead of a fixed 660 px cutoff. At 640×420 the in-session appearance sheet now shows both the reading font sample and the representative choice beside the controls; actions stay available and cancel still reverts. At 720×600 the existing inline sample returns. This is desktop window geometry, not a mobile support claim.
