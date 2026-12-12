@@ -11,7 +11,8 @@ public partial class NextWorkbench
 {
     private Control _historyWindow = null!;
     private PanelContainer _historyPanel = null!;
-    private Button _historyOpen = null!;
+    private Button _historyOpen = null!, _historyPrevious = null!, _historyNext = null!, _historyLatest = null!;
+    private bool _historyLoading;
     private Control[] _historyTabs = [];
     private bool ReadingHistory => _historyWindow is { Visible: true };
     private OptionButton _historySessions = null!;
@@ -71,14 +72,30 @@ public partial class NextWorkbench
         layout.AddChild(_historyText);
         var row = new HBoxContainer();
         layout.AddChild(row);
-        var previous = new Button { Text = "上一页" };
-        var next = new Button { Text = "下一页 / 刷新" };
+        _historyPrevious = new Button { Name = "HistoryPrevious", Text = "上一页", Disabled = true };
+        _historyNext = new Button { Name = "HistoryNext", Text = "下一页", Disabled = true };
+        _historyLatest = new Button { Name = "HistoryLatest", Text = "最新记录",
+            TooltipText = "刷新并跳到当前会话的最后一页" };
         var back = new Button { Name = "HistoryReturn", Text = "返回游戏" };
-        previous.Pressed += () => { _historyOffset = Math.Max(0, _historyOffset - HistoryPageSize); _ = RenderHistoryAsync(); };
-        next.Pressed += () => { _historyOffset += HistoryPageSize; _ = RenderHistoryAsync(); };
+        _historyPrevious.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyPrevious.Disabled)
+                _ = RenderHistoryAsync(firstOverride: _historyOffset - HistoryPageSize);
+        };
+        _historyNext.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyNext.Disabled)
+                _ = RenderHistoryAsync(firstOverride: _historyOffset + HistoryPageSize);
+        };
+        _historyLatest.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyLatest.Disabled) _ = RenderHistoryAsync(latest: true);
+        };
         back.Pressed += CloseHistory;
-        row.AddChild(previous); row.AddChild(next); row.AddChild(back);
-        _historyTabs = [_historySessions, _historyTechnical, _historyText, previous, next, back];
+        row.AddChild(_historyPrevious); row.AddChild(_historyNext);
+        row.AddChild(_historyLatest); row.AddChild(back);
+        _historyTabs = [_historySessions, _historyTechnical, _historyText, _historyPrevious, _historyNext,
+            _historyLatest, back];
         GetWindow().SizeChanged += ReflowHistory;
         ReflowHistory();
         Directory.CreateDirectory(NextBridge.HistoryDirectory);
@@ -100,7 +117,6 @@ public partial class NextWorkbench
         if (_historyPaths.Count > 0)
         {
             _historySessions.Select(_historyPaths.Count - 1);
-            _historyOffset = 0;
         }
         _historyPanel.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail, 18, 12));
         _historyText.AddThemeFontOverride("normal_font", _transcript.GetThemeFont("normal_font"));
@@ -109,7 +125,7 @@ public partial class NextWorkbench
         _historyTechnical.SetPressedNoSignal(false);
         _historyWindow.Show();
         _historyText.GrabFocus();
-        _ = RenderHistoryAsync();
+        _ = RenderHistoryAsync(latest: true);
     }
 
     private void ReflowHistory()
@@ -168,20 +184,35 @@ public partial class NextWorkbench
         _historyText.ScrollToLine(0);
     }
 
-    private async Task RenderHistoryAsync()
+    private void UpdateHistoryNavigation(long offset, long count)
+    {
+        bool previousHadFocus = _historyPrevious.HasFocus();
+        bool nextHadFocus = _historyNext.HasFocus();
+        _historyPrevious.Disabled = offset == 0;
+        _historyNext.Disabled = offset + HistoryPageSize >= count;
+        _historyLatest.Disabled = _historySessions.Selected < 0;
+        if (ReadingHistory && ((previousHadFocus && _historyPrevious.Disabled) ||
+            (nextHadFocus && _historyNext.Disabled)))
+            _historyText.GrabFocus();
+    }
+
+    private async Task RenderHistoryAsync(bool latest = false, long? firstOverride = null)
     {
         long request = ++_historyRequest;
+        _historyLoading = true;
         _historyViews = null;
         _historyText.Text = _historySessions.Selected < 0 ? "尚无记录。" : "正在读取记录…";
         if (_historySessions.Selected < 0)
         {
             _historyLocation.Text = "尚无记录";
             _historyLocation.TooltipText = "";
+            _historyLoading = false;
+            UpdateHistoryNavigation(0, 0);
             return;
         }
         string path = _historyPaths[_historySessions.Selected];
         var live = NextBridge.Journal;
-        long first = _historyOffset;
+        long first = firstOverride ?? _historyOffset;
         try
         {
             var result = await Task.Run(() =>
@@ -189,7 +220,8 @@ public partial class NextWorkbench
                 using var archive = live?.Path == path ? null : PresentationJournal.OpenReadOnly(path);
                 var journal = archive ?? live!;
                 long count = journal.Count;
-                long offset = first >= count ? (count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize) : first;
+                long lastPage = count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize;
+                long offset = latest || first >= count ? lastPage : Math.Max(0, first);
                 var page = journal.ReadPage(offset, HistoryPageSize);
                 // The reading view shows what was printed, including text later
                 // removed. It is not a replay of the final on-screen state.
@@ -202,6 +234,7 @@ public partial class NextWorkbench
             });
             if (request != _historyRequest || !IsInsideTree()) return;
             _historyOffset = result.Offset;
+            UpdateHistoryNavigation(result.Offset, result.Count);
             _historyLocation.Text = result.Length == 0 ? "尚无记录" :
                 $"记录 {result.Offset + 1}–{result.Offset + result.Length} / 共 {result.Count} 条";
             _historyLocation.TooltipText = path;
@@ -213,7 +246,16 @@ public partial class NextWorkbench
         catch (Exception error)
         {
             if (request == _historyRequest && IsInsideTree())
+            {
+                UpdateHistoryNavigation(0, 0);
+                _historyLocation.Text = "无法读取记录";
+                _historyLocation.TooltipText = path;
                 _historyText.Text = "无法读取记录：" + error.Message;
+            }
+        }
+        finally
+        {
+            if (request == _historyRequest) _historyLoading = false;
         }
     }
 }

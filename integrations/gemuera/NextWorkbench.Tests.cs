@@ -88,6 +88,7 @@ public partial class NextWorkbench
         AssertNative(burst.Length == 1024, $"Slow reader lost burst records: {burst.Length}");
         for (int i = 0; i < burst.Length; i++)
             AssertNative(burst[i].Text == $"NEXT_BURST_{i}", "Burst output order changed.");
+        await TestLatestHistoryPageAsync(archive, frame);
 
         frame = await Act(frame, "10", "NEXT_STATE:10:");
         await WaitForPresentationAsync(frame);

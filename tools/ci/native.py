@@ -116,6 +116,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true') != 1:
         raise RuntimeError('Missing history view acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true') != 1:
+        raise RuntimeError('Missing history latest-page acceptance evidence.')
     return smoke
 
 

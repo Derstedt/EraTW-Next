@@ -7,6 +7,51 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestLatestHistoryPageAsync(PresentationJournal archive, NativeFrame working)
+    {
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        long count = archive.Count;
+        long latest = (count - 1) / HistoryPageSize * HistoryPageSize;
+        AssertNative(latest >= 1024, "Long-history fixture did not create enough records.");
+        async Task Press(Button control)
+        {
+            control.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree().CreateTimer(.08), SceneTreeTimer.SignalName.Timeout);
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (_historyText.Text == "正在读取记录…" && timeout.ElapsedMilliseconds < 3000)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        await Press(_historyOpen);
+        AssertNative(_historyWindow.Visible && _historyOffset == latest &&
+            _historyLocation.Text.Contains($"/ 共 {count} 条", StringComparison.Ordinal),
+            $"Opening a long history did not land on its recent page: expected={latest} actual={_historyOffset}.");
+        var previous = FindChild("HistoryPrevious", true, false) as Button;
+        var next = FindChild("HistoryNext", true, false) as Button;
+        var recent = FindChild("HistoryLatest", true, false) as Button;
+        AssertNative(previous is not null && next is not null && recent is not null &&
+            !previous.Disabled && next.Disabled && !recent.Disabled,
+            "Latest boundary did not separate next page and refresh.");
+        await Press(_historyTechnical);
+        await Press(previous!);
+        AssertNative(_historyOffset == latest - HistoryPageSize && !next!.Disabled &&
+            _historyTechnical.ButtonPressed && previous!.HasFocus(), "Older page lost location, mode or focus.");
+        await ToSignal(GetTree().CreateTimer(.08), SceneTreeTimer.SignalName.Timeout);
+        AssertNative(_historyOffset == latest - HistoryPageSize, "Reading earlier history snapped back to latest.");
+        await Press(next!);
+        AssertNative(_historyOffset == latest && next!.Disabled && _historyText.HasFocus(),
+            "Reaching the last page left focus on a disabled button.");
+        await Press(previous!);
+        await Press(recent!);
+        AssertNative(_historyOffset == latest && recent!.HasFocus() && _historyTechnical.ButtonPressed &&
+            archive.Count == count && NextBridge.Latest?.SessionId == working.SessionId &&
+            NextBridge.Latest?.RequestId == working.RequestId && NextBridge.Latest?.Receipt == working.Receipt,
+            "Explicit latest changed the mode, record log or VM request.");
+        CloseHistory();
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true");
+    }
+
     private async Task TestHistoryViewsAsync(PresentationJournal archive, long offset, NativeFrame working)
     {
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
