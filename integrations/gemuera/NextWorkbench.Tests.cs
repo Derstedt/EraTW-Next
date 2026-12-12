@@ -336,7 +336,14 @@ public partial class NextWorkbench
                 $"focus={Contrast(focus, normal):F2}/{Contrast(focus, Rail()):F2}.");
         }
 
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        var notice = (Label)FindChild("SceneBackgroundNotice", true, false)!;
+        Color ToolbarText() => opener!.GetThemeColor("font_color");
+        Color ToolbarFocus() => ((StyleBoxFlat)opener!.GetThemeStylebox("focus")).BorderColor;
         var initial = Rail();
+        var initialToolbar = ToolbarText();
+        var initialFocus = ToolbarFocus();
+        var initialNotice = notice.GetThemeColor("font_color");
         AssertPaletteContrast();
         var font = _transcript.GetThemeFont("normal_font");
         var stageTexture = _localBackdrop.Texture;
@@ -347,11 +354,24 @@ public partial class NextWorkbench
         await Press(night);
         AssertPaletteContrast();
         var dark = Rail();
+        var darkToolbar = ToolbarText();
+        var darkFocus = ToolbarFocus();
+        var darkNotice = notice.GetThemeColor("font_color");
+        AssertNative(dark != initial && darkToolbar != initialToolbar && darkFocus != initialFocus &&
+            darkNotice != initialNotice, "Preview did not reach both contrast surfaces and their focus/notice roles.");
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(_sceneLayout.Vertical && Rail() == dark && ToolbarText() == darkToolbar &&
+            ToolbarFocus() == darkFocus && notice.GetThemeColor("font_color") == darkNotice,
+            "Dark preview reverted or became inconsistent at the compact breakpoint.");
+        AssertPaletteContrast();
         AssertNative(dark != initial && _transcript.GetThemeFontSize("normal_font_size") == 23 &&
             ReferenceEquals(font, _transcript.GetThemeFont("normal_font")) &&
             ReferenceEquals(stageTexture, _localBackdrop.Texture), "Palette preview changed typography or scene assets.");
         await Press(cancel);
-        AssertNative(Rail() == initial && opener!.HasFocus(), "Cancel failed to restore palette and opener focus.");
+        AssertNative(Rail() == initial && ToolbarText() == initialToolbar && ToolbarFocus() == initialFocus &&
+            notice.GetThemeColor("font_color") == initialNotice && opener!.HasFocus(),
+            "Compact cancel failed to restore all palette roles and opener focus.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
         await Press(opener!); await Press(night);
         using (var escape = new InputEventKey { Keycode = Key.Escape, Pressed = true })
             GetWindow().PushInput(escape, true);
@@ -366,7 +386,7 @@ public partial class NextWorkbench
             NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
             "Theme changes advanced or replaced the game session.");
         SetReadingType(18);
-        GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true");
+        GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true compactRoles=true");
     }
 
     private async Task SelfTestAsync()
