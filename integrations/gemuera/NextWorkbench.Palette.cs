@@ -234,15 +234,15 @@ public partial class NextWorkbench
     {
         bool narrow = _sceneLayout.Vertical;
         _readingRail.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail,
-            narrow ? 22 : 34, ShortModernReading ? 8 : narrow ? 14 : 26));
+            narrow ? 22 : 34, StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 : 26));
     }
 
     private void PaintStageCaption()
     {
         bool shortReading = ShortModernReading;
-        _stageCaption.Position = shortReading ? new Vector2(12, 4) : new Vector2(18, 12);
+        _stageCaption.Position = shortReading ? new Vector2(12, StoryPriorityLayout ? 2 : 4) : new Vector2(18, 12);
         _stageCaption.AddThemeStyleboxOverride("panel",
-            Surface(CurrentPalette.Frame, shortReading ? 10 : 14, shortReading ? 3 : 8));
+            Surface(CurrentPalette.Frame, shortReading ? 10 : 14, StoryPriorityLayout ? 2 : shortReading ? 3 : 8));
         // A container can remember its larger size after its minimum falls.
         _stageCaption.ResetSize();
         _stageStatus.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Frame, 9, 3));

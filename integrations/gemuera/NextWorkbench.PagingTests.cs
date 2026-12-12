@@ -99,6 +99,13 @@ public partial class NextWorkbench
         _choiceButtons[0].GrabFocus();
         await Settle();
         var host = _hostArea.GetGlobalRect().Grow(1);
+        AssertNative(_transcript.Size.Y >= 96,
+            $"At double size the short window leaves too little story height: {_transcript.Size.Y:0} < 96.");
+        var stage = _sceneStage.GetGlobalRect().Grow(1);
+        AssertNative(stage.Encloses(_stageCaption.GetGlobalRect()) && _stageTitle.IsVisibleInTree() &&
+            (!_stageStatus.IsVisibleInTree() || (stage.Encloses(_stageStatus.GetGlobalRect()) &&
+                !_stageCaption.GetGlobalRect().Intersects(_stageStatus.GetGlobalRect()))),
+            "Large-type reflow lost or overlapped the scene caption/status.");
         var scroll = _choiceScroll.GetGlobalRect().Grow(1);
         var action = _choiceButtons[0].GetGlobalRect();
         var label = _choiceLabels[0].GetGlobalRect();
@@ -136,6 +143,8 @@ public partial class NextWorkbench
         SetReadingType(LargeType);
         _choiceScroll.ScrollVertical = 0;
         await Settle();
+        AssertNative(Math.Abs(_sceneStage.Size.Y - 62) <= 1 && _choiceScroll.Size.Y >= 82,
+            "Returning to 23 px did not restore the regular short layout.");
     }
 
     private async Task<NativeFrame> TestActionPagingAsync(NativeFrame frame)

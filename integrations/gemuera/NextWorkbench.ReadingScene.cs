@@ -26,6 +26,7 @@ public partial class NextWorkbench
     private int _readingType = NormalType;
     private bool ShortModernReading => _sceneLayout.Vertical &&
         _surfaceMode == SurfaceMode.Reading && _modern.Size.Y < ShortReadingHeight;
+    private bool StoryPriorityLayout => ShortModernReading && _readingType >= 2 * NormalType;
 
     private sealed record ChoiceIntent(NativeFrame Frame, string Value);
 
@@ -281,9 +282,10 @@ public partial class NextWorkbench
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         bool shortReading = ShortModernReading;
+        bool storyPriority = StoryPriorityLayout;
         _sceneStage.CustomMinimumSize = narrow
             ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
-                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : shortReading ? 62 : 118)
+                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : storyPriority ? 44 : shortReading ? 62 : 118)
             : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
@@ -292,7 +294,7 @@ public partial class NextWorkbench
         PaintReadingRail();
         _stageEyebrow.Visible = !shortReading;
         _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
-        _readingColumn.AddThemeConstantOverride("separation", shortReading ? 6 : 8);
+        _readingColumn.AddThemeConstantOverride("separation", storyPriority ? 4 : shortReading ? 6 : 8);
         _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : 152);
         PaintStageCaption();
     }
@@ -327,6 +329,7 @@ public partial class NextWorkbench
     private void SetReadingType(int size)
     {
         if (_transcript is null) return;
+        bool oldPriority = StoryPriorityLayout;
         _readingType = size;
         _transcript.AddThemeFontSizeOverride("normal_font_size", size);
         _fontSample.AddThemeFontSizeOverride("font_size", size);
@@ -337,6 +340,7 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontSizeOverride("font_size", size);
             MeasureChoice(i);
         }
+        if (oldPriority != StoryPriorityLayout) ReflowReadingScene();
     }
 
     private void UpdateStoryKeyCue()
