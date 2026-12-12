@@ -156,7 +156,7 @@ public partial class NextWorkbench
         SetThemeRoles(_readingTheme, p);
         _toolbarShell.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 7));
         _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
-        _stageCaption.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 8));
+        PaintStageCaption();
         _themeDrawer.AddThemeStyleboxOverride("panel", Surface(p.Rail, 14, 8));
         _wordmark.AddThemeColorOverride("font_color", ChromeAccent(p));
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
@@ -175,7 +175,17 @@ public partial class NextWorkbench
     {
         bool narrow = _sceneLayout.Vertical;
         _readingRail.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail,
-            narrow ? 22 : 34, narrow ? 14 : 26));
+            narrow ? 22 : 34, ShortModernReading ? 8 : narrow ? 14 : 26));
+    }
+
+    private void PaintStageCaption()
+    {
+        bool shortReading = ShortModernReading;
+        _stageCaption.Position = shortReading ? new Vector2(12, 4) : new Vector2(18, 12);
+        _stageCaption.AddThemeStyleboxOverride("panel",
+            Surface(CurrentPalette.Frame, shortReading ? 10 : 14, shortReading ? 3 : 8));
+        // A container can remember its larger size after its minimum falls.
+        _stageCaption.ResetSize();
     }
 
     private void PaintStageAccent()

@@ -389,6 +389,39 @@ public partial class NextWorkbench
         GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true compactRoles=true");
     }
 
+    private async Task TestShortReadingViewportAsync(NativeFrame waiting)
+    {
+        var choice = _choiceButtons.First(b => b.Visible && !b.Disabled);
+        choice.GrabFocus();
+        SetReadingType(LargeType);
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        var host = _hostArea.GetGlobalRect().Grow(1);
+        var passage = _transcript.GetGlobalRect();
+        var choiceArea = _choiceScroll.GetGlobalRect();
+        var action = choice.GetGlobalRect();
+        var entry = _input.GetGlobalRect();
+        AssertNative(GetWindow().Size == new Vector2I(720, 420) && _sceneLayout.Vertical &&
+            host.Encloses(passage) && passage.Size.Y >= 72 &&
+            host.Encloses(choiceArea) && choiceArea.Grow(1).Encloses(action) &&
+            host.Encloses(entry) && host.Encloses(_send.GetGlobalRect()),
+            $"Short reading surface clipped or starved content: host={host} passage={passage} " +
+            $"actions={choiceArea} first={action} entry={entry} stage={_sceneStage.Size}.");
+        AssertNative(_sceneStage.GetGlobalRect().Grow(1).Encloses(_stageCaption.GetGlobalRect()) &&
+            !_stageEyebrow.Visible && _stageTitle.IsVisibleInTree(),
+            "The compact scenery strip did not preserve a readable scene caption.");
+        AssertNative(_transcript.GetThemeFontSize("normal_font_size") == LargeType &&
+            choice.HasFocus() && NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Short reflow lost large type or focus, or advanced the native VM.");
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(Math.Abs(_sceneStage.Size.Y - 118) <= 1 && _stageEyebrow.Visible && choice.HasFocus(),
+            "More height did not restore the normal stacked artwork or retain action focus.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        AssertNative(!_sceneLayout.Vertical && choice.HasFocus(), "Returning wide lost layout or focus.");
+        SetReadingType(NormalType);
+        GD.Print("ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true");
+    }
+
     private async Task TestAppearanceKeyboardAsync(NativeFrame waiting)
     {
         var opener = (Button)FindChild("PaletteOpen", true, false)!;
@@ -693,6 +726,7 @@ public partial class NextWorkbench
             await TestAppearanceKeyboardAsync(frame);
             await TestAccentPreviewAsync(frame);
             await TestReadingFontAsync(frame);
+            await TestShortReadingViewportAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);

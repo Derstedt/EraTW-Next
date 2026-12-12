@@ -95,6 +95,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true') != 1:
         raise RuntimeError('Missing keyboard-only appearance acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true') != 1:
+        raise RuntimeError('Missing short-window reading acceptance evidence.')
     return smoke
 
 

@@ -6,11 +6,14 @@ using EraTW.Next.GEmuera;
 public partial class NextWorkbench
 {
     private const int CompactWidth = 920;
+    private const int ShortReadingHeight = 440;
     private const int NormalType = 18;
     private const int LargeType = 23;
     private BoxContainer _sceneLayout = null!;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
+    private Label _stageEyebrow = null!;
+    private VBoxContainer _readingColumn = null!;
     private Label _stageTitle = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
@@ -20,6 +23,8 @@ public partial class NextWorkbench
     private readonly ChoiceIntent?[] _visibleChoices = new ChoiceIntent?[ChoicePageSize];
     private readonly ChoiceIntent?[] _pressedChoices = new ChoiceIntent?[ChoicePageSize];
     private int _readingType = NormalType;
+    private bool ShortModernReading => _sceneLayout.Vertical &&
+        _surfaceMode == SurfaceMode.Reading && _modern.Size.Y < ShortReadingHeight;
 
     private sealed record ChoiceIntent(NativeFrame Frame, string Value);
 
@@ -140,10 +145,10 @@ public partial class NextWorkbench
         var masthead = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddThemeConstantOverride("separation", 4);
         _stageCaption.AddChild(masthead);
-        var eyebrow = new Label { Text = "阅  读  场  景", MouseFilter = MouseFilterEnum.Ignore };
-        eyebrow.AddThemeFontSizeOverride("font_size", 13);
-        _frameTextLabels.Add(eyebrow);
-        masthead.AddChild(eyebrow);
+        _stageEyebrow = new Label { Text = "阅  读  场  景", MouseFilter = MouseFilterEnum.Ignore };
+        _stageEyebrow.AddThemeFontSizeOverride("font_size", 13);
+        _frameTextLabels.Add(_stageEyebrow);
+        masthead.AddChild(_stageEyebrow);
         _stageTitle = new Label { Text = "暮色试场", MouseFilter = MouseFilterEnum.Ignore };
         _frameTextLabels.Add(_stageTitle);
         _stageTitle.AddThemeFontOverride("font", new SystemFont
@@ -164,7 +169,7 @@ public partial class NextWorkbench
         _readingRail = new PanelContainer { Name = "ReadingRail", SizeFlagsVertical = SizeFlags.ExpandFill,
             SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _sceneLayout.AddChild(_readingRail);
-        var column = new VBoxContainer();
+        var column = _readingColumn = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
         var title = new Label { Text = "叙事记录" };
@@ -249,17 +254,21 @@ public partial class NextWorkbench
     {
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
+        bool shortReading = ShortModernReading;
         _sceneStage.CustomMinimumSize = narrow
             ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
-                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : 118)
+                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : shortReading ? 62 : 118)
             : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
         _readingRail.CustomMinimumSize = narrow ? Vector2.Zero : new Vector2(475, 0);
         PaintReadingRail();
-        _stageTitle.AddThemeFontSizeOverride("font_size", narrow ? 25 : 36);
-        _choiceScroll.CustomMinimumSize = new Vector2(0, narrow ? 112 : 152);
+        _stageEyebrow.Visible = !shortReading;
+        _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
+        _readingColumn.AddThemeConstantOverride("separation", shortReading ? 6 : 8);
+        _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : 152);
+        PaintStageCaption();
     }
 
     private void SetReadingType(int size)
