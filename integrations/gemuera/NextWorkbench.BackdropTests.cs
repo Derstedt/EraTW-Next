@@ -27,7 +27,27 @@ public partial class NextWorkbench
         AssertNative(_fallbackBackdrop.Visible && _stageTitle.IsVisibleInTree() &&
             NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == next.RequestId &&
             NextBridge.Latest?.Receipt == next.Receipt, "Backdrop status interfered with fallback or game input.");
+        void CheckFallback(string file, float minimumRetention)
+        {
+            var texture = _fallbackBackdrop.Texture;
+            float source = texture is null ? 0 : (float)texture.GetWidth() / texture.GetHeight();
+            float stage = _sceneStage.Size.X / _sceneStage.Size.Y;
+            float retention = source <= 0 ? 0 : Math.Min(source / stage, stage / source);
+            AssertNative(_fallbackBackdrop.Visible && texture?.ResourcePath.EndsWith(file, StringComparison.Ordinal) == true &&
+                _fallbackBackdrop.StretchMode == TextureRect.StretchModeEnum.KeepAspectCovered &&
+                retention >= minimumRetention,
+                $"Wrong fallback art direction for stage {stage:F2}: {texture?.ResourcePath} retention={retention:P0}.");
+        }
+
+        CheckFallback("reading-scene-strip.svg", .55f);
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        CheckFallback("reading-scene-strip.svg", .55f);
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        CheckFallback("reading-scene.svg", .55f);
+        AssertNative(NextBridge.Latest?.SessionId == frame.SessionId &&
+            NextBridge.Latest?.RequestId == next.RequestId && NextBridge.Latest?.Receipt == next.Receipt,
+            "Responsive fallback artwork changed native ownership.");
+        GD.Print("ERATW_FALLBACK_ART:PASS compact=true ordinary=true sameVM=true");
         AssertNative(_sceneStage.GetGlobalRect().Grow(1).Encloses(_backdropNotice.GetGlobalRect()) &&
             !_stageCaption.GetGlobalRect().Intersects(_backdropNotice.GetGlobalRect()),
             "Wide backdrop status was not independently readable.");

@@ -27,3 +27,7 @@ At 2560×720, the original reading column was 1,180 px wide even with 18 px type
 ## Reading toolbar hierarchy
 
 Large text, History, and Appearance form the first group. Inline native, full native, and Diagnostics remain one click away in a separated, visually quieter group; readable text and the existing focus outline are retained. At 720×420 the fixture verifies that Tab traverses the two groups in that order and that neither group escapes its container or sends an input to the VM.
+
+## Fallback scenery at compact proportions
+
+A narrow, 720×62 stage now has its own quiet dusk panorama instead of center-cropping the near-square illustration to an 8% sliver. This is [responsive art direction](https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Responsive_images) applied to the built-in fallback only: the tall illustration returns on an ordinary stage, and valid mapped user art still takes priority. Godot's fixture checks real bundled texture selection, aspect retention, scene-label geometry and unchanged input ownership. It does not establish design quality on a physical display.

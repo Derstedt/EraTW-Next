@@ -137,9 +137,11 @@ public partial class NextWorkbench
         _sceneLayout.AddChild(_sceneStage);
         var canvas = new Control { MouseFilter = MouseFilterEnum.Ignore };
         _sceneStage.AddChild(canvas);
+        _regularFallback = GD.Load<Texture2D>("res://Next/reading-scene.svg");
+        _panoramicFallback = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg");
         _fallbackBackdrop = new TextureRect
         {
-            Texture = GD.Load<Texture2D>("res://Next/reading-scene.svg"),
+            Texture = _regularFallback,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
             MouseFilter = MouseFilterEnum.Ignore

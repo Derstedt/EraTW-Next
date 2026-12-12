@@ -17,6 +17,7 @@ public partial class NextWorkbench
     private const int MaxBackdropPixels = 8_400_000;
     private const float MinimumCoveredBackdropFraction = .45f;
     private TextureRect _fallbackBackdrop = null!, _localBackdrop = null!;
+    private Texture2D? _regularFallback, _panoramicFallback;
     private Label _backdropNotice = null!;
     private PanelContainer _stageStatus = null!;
     private BackdropProfile? _backdropProfile;
@@ -217,10 +218,18 @@ public partial class NextWorkbench
         _fallbackBackdrop.Visible = texture is null;
         LayoutBackdropNotice();
         var size = _sceneStage.Size;
-        if (texture is null || size.X <= 0 || size.Y <= 0) return;
+        if (size.X <= 0 || size.Y <= 0) return;
+        float stageAspect = size.X / size.Y;
+        if (texture is null)
+        {
+            // A narrow scene strip gets its own composition rather than
+            // center-cropping the regular, near-square illustration.
+            var fallback = stageAspect >= 4 ? _panoramicFallback ?? _regularFallback : _regularFallback;
+            if (!ReferenceEquals(_fallbackBackdrop.Texture, fallback)) _fallbackBackdrop.Texture = fallback;
+            return;
+        }
 
         float artAspect = texture.GetWidth() / (float)texture.GetHeight();
-        float stageAspect = size.X / size.Y;
         // Aspect-cover clips one dimension. Reframe on the palette matte
         // rather than showing a sliver when most of the source gets cropped.
         float retained = Math.Min(artAspect / stageAspect, stageAspect / artAspect);
