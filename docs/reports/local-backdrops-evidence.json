@@ -1,0 +1,129 @@
+{
+  "python": "3.13.5",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "pillow": "12.3.0",
+  "input": {
+    "era": {
+      "bytes": 123472854,
+      "sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f"
+    },
+    "sandbox_exe": {
+      "bytes": 629088800,
+      "sha256": "bf7b5fb823b2f6bf25dbb35f5529e585db10eb2b09b4d335cdb1d0229dc448bd"
+    },
+    "sandbox_7z": {
+      "bytes": 480493626,
+      "sha256": "c44696daf761899afdd72c0e377a117aba7dc481b5879fbdc116ac8936e6c9b1"
+    }
+  },
+  "gpu_presentation": "not-run",
+  "runtime_vm": "not-run",
+  "zip": {
+    "members": 6572,
+    "crc": "pass",
+    "seconds": 0.8918258040002911
+  },
+  "pck": {
+    "format": 4,
+    "engine": [
+      4,
+      7,
+      2
+    ],
+    "members_md5_verified": 8621,
+    "seconds": 0.9943441650002569
+  },
+  "sandbox_backgrounds": {
+    "candidates": 226,
+    "decoded": 226,
+    "failed": 0,
+    "failures": [],
+    "seconds": 12.02931608400013,
+    "max_width": 2890,
+    "max_height": 1568
+  },
+  "era_images": {
+    "candidates": 885,
+    "decoded": 884,
+    "failed": 1,
+    "failures": [
+      {
+        "path_sha256": "d9d12cdf324d9bf6d19e0734b525d994d69d97c6d2764e59aa1f0adfb6dd22df",
+        "code": "image"
+      }
+    ],
+    "seconds": 7.4658388130001185,
+    "max_width": 3420,
+    "max_height": 2169
+  },
+  "export": {
+    "warmup": {
+      "scenes": 2,
+      "images": 2,
+      "png_bytes": 4410083,
+      "elapsed_seconds": 1.4308889740000268,
+      "gpu_presentation": "not-performed",
+      "redistribution_authorized": false
+    },
+    "runs": [
+      {
+        "scenes": 2,
+        "images": 2,
+        "png_bytes": 4410083,
+        "elapsed_seconds": 1.3763480160000654,
+        "gpu_presentation": "not-performed",
+        "redistribution_authorized": false
+      },
+      {
+        "scenes": 2,
+        "images": 2,
+        "png_bytes": 4410083,
+        "elapsed_seconds": 1.316232121000212,
+        "gpu_presentation": "not-performed",
+        "redistribution_authorized": false
+      },
+      {
+        "scenes": 2,
+        "images": 2,
+        "png_bytes": 4410083,
+        "elapsed_seconds": 1.3226400100002138,
+        "gpu_presentation": "not-performed",
+        "redistribution_authorized": false
+      }
+    ],
+    "median_seconds": 1.3226400100002138,
+    "scope": "read/decode/encode/fsync/publication, not rendering or VM; caller-supplied bindings"
+  },
+  "input_hashes_unchanged": true,
+  "code_sha256": {
+    "pck.py": "e32f21501e0309279f6f96c5417d27aa59770a27f06c7411d74e487f6acc1ce0",
+    "raster.py": "797cd905db4b2d147040ebcec2fb1e81b72d8b22ad318c332ff6b890dacaf5e8",
+    "backdrops.py": "0dc60f876733af63e5f66843074909d061c18c9aeaaae0a77e7d99d1f43d46bf",
+    "benchmark_backdrops.py": "de1edc4a34cb99b27a8c4694d7d42dcbec4676f9e3138f6d5a935e7dd159ca13",
+    "test_content_backdrops.py": "2d98bf850eff9dc47deabb5f4533cd3b74eefaca64f05ec4db20af98b5055f6d"
+  },
+  "pixel_verification": {
+    "verified": 2,
+    "same_rgba_pixels": true,
+    "bindings": "test-only, not actual game locations"
+  },
+  "audit_exit_code": 1,
+  "known_source_failure": {
+    "png_chunk": "iCCP",
+    "crc": "invalid",
+    "source_repaired": false
+  },
+  "local_tests": {
+    "new_methods": 30,
+    "new_pass": 30,
+    "base24_total": 214,
+    "base24_pass": 212,
+    "base24_skip": 2,
+    "combined30_total": 249,
+    "combined30_pass": 247,
+    "combined30_skip": 2,
+    "combined30_sha": "cf80c71c26ec435cb0eee8f1dd26c321b8d83481"
+  },
+  "base_commit": "2d2c5a6417a52478994c4bc7f17a776ca72b85e4",
+  "ui_consumer_commit": "6f2141295b2a6e6215443eaad0e6e8927996ab1c"
+}
