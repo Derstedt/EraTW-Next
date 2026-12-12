@@ -7,6 +7,7 @@ import os
 import sqlite3
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from tools.authoring.document import SourceDocument, AuthoringError
 from tools.authoring.publication import publish_new
@@ -27,92 +28,169 @@ CREATE INDEX entry_name ON entries(name_key);
 """
 
 
+# Bump when readers/byte-range interpretation changes, not for UI or transport changes.
+INDEXER_VERSION = 1
+
+
+def _file_record(path: str, data: bytes | None, codec: str | None) -> tuple[str | None, str | None, list[dict]]:
+    """One parse path for full builds and refreshes; malformed descriptors stay visible."""
+    if data is None:
+        return None, None, []
+    try:
+        doc = SourceDocument.load(data, codec)
+    except AuthoringError as exc:
+        return None, exc.code + ": " + str(exc), []
+    entries = [{"kind": "document", "name": path, "line": 1,
+                "start": doc.bom_length, "end": len(data),
+                "data": {"semantics": "original-source"}}]
+    error = None
+    try:
+        entries.extend(list(records(path, doc)))
+    except (ValueError, SyntaxError) as exc:
+        error = "descriptor: " + str(exc)
+    return doc.encoding, error, entries
+
+
+def _stamp(bundle: Bundle):
+    """Detect ordinary concurrent edits; not a filesystem-wide transaction."""
+    def signature(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if bundle.archive:
+        opened = signature(os.fstat(bundle.archive.fp.fileno()))
+        current = signature(bundle.location.stat())
+        if opened != current:
+            raise AuthoringError("conflict", "Archive was replaced while being opened.")
+        return current
+    return {path: signature(bundle.workspace.path(path).stat()) for path in bundle.names}
+
+
+def _codecs(encodings: dict[str, str]) -> dict[str, str]:
+    if not isinstance(encodings, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in encodings.items()):
+        raise AuthoringError("encoding", "Expected a path-to-codec object.")
+    # Validate before any candidate is published. Unknown codecs aren't partial success.
+    from .source import canonical
+    return {canonical(path): SourceDocument.load(b"", codec).encoding for path, codec in encodings.items()}
+
+
 def build(source: Path, destination: Path, encodings: dict[str, str] | None = None) -> dict:
+    return _build(source, destination, _codecs({} if encodings is None else encodings))
+
+
+def refresh(previous: "Catalog", destination: Path, *, generation: str,
+            source: Path | None = None, encodings: dict[str, str] | None = None) -> dict:
+    """Publish a new immutable snapshot; never overwrite or activate a reader's database."""
+    previous.require_generation(generation)
+    if encodings is None:
+        # Old format-2 catalogs didn't retain overrides. Preserve their known legacy codecs,
+        # rather than guessing a different charset. An explicit {} restores BOM/UTF-8 detection.
+        encodings = previous.meta.get("encoding_overrides")
+        if encodings is None:
+            encodings = dict(previous.db.execute(
+                "SELECT path,encoding FROM files WHERE encoding IS NOT NULL AND encoding!='utf-8'"))
+    return _build(source or previous.bundle.location, destination, _codecs(encodings), previous)
+
+
+def _build(source: Path, destination: Path, encodings: dict[str, str], previous: "Catalog | None" = None) -> dict:
     source = source.resolve(strict=True)
     destination = destination.absolute()
-    if destination.exists():
-        raise AuthoringError("exists", "Build a new catalog path; a running reader keeps its immutable snapshot.")
-    if source.is_dir() and destination.resolve().is_relative_to(source.resolve()):
+    if destination.exists() or destination.is_symlink():
+        raise AuthoringError("exists", "Use a new catalog path; existing readers keep their snapshot.")
+    if source.is_dir() and destination.resolve().is_relative_to(source):
         raise AuthoringError("path", "Keep the generated catalog outside the game root.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".catalog-", dir=destination.parent)
     os.close(fd)
     started = time.perf_counter()
-    before = source.stat() if source.is_file() else None
-    db = sqlite3.connect(temp)
+    db = None
     try:
-        db.executescript(SCHEMA)
+        db = sqlite3.connect(temp)
+        if previous:
+            previous.db.backup(db)
+        else:
+            db.executescript(SCHEMA)
+        db.execute("CREATE INDEX IF NOT EXISTS entry_path ON entries(path)")
+        old = {r[0]: tuple(r[1:]) for r in db.execute("SELECT path,revision,size FROM files")}
+        high_water = max(previous.meta.get("high_water_id", 0) if previous else 0,
+                         db.execute("SELECT COALESCE(MAX(id),0) FROM entries").fetchone()[0])
+        reusable = previous is not None and previous.meta.get("indexer_version") == INDEXER_VERSION
+        old_codecs = previous.meta.get("encoding_overrides", {}) if previous else {}
+        stats = dict(added=0, changed=0, removed=0, reused=0, parsed=0, hashed=0)
         fingerprint = hashlib.sha256()
         with Bundle(source) as bundle, db:
+            before = _stamp(bundle)
             for path in bundle.names:
-                encoding = error = None
-                data = None
-                if Path(path).suffix.casefold() in TEXT:
-                    data = bundle.read(path)
+                is_text = Path(path).suffix.casefold() in TEXT
+                data = bundle.read(path) if is_text else None
+                if data is not None:
                     revision, size = hashlib.sha256(data).hexdigest(), len(data)
                 else:
+                    digest, size = hashlib.sha256(), 0
                     with bundle.open(path) as stream:
-                        digest = hashlib.sha256()
-                        size = 0
                         while block := stream.read(1024 * 1024):
                             digest.update(block)
                             size += len(block)
-                        revision = digest.hexdigest()
+                    revision = digest.hexdigest()
+                stats["hashed"] += 1
                 fingerprint.update(json.dumps([path, revision], ensure_ascii=False).encode())
+                if reusable and old.get(path) == (revision, size) and old_codecs.get(path) == encodings.get(path):
+                    stats["reused"] += 1
+                    continue
+                stats["changed" if path in old else "added"] += 1
+                db.execute("DELETE FROM entries WHERE path=?", (path,))
+                encoding, error, entries = _file_record(path, data, encodings.get(path))
                 if data is not None:
-                    try:
-                        doc = SourceDocument.load(data, (encodings or {}).get(path))
-                        encoding = doc.encoding
-                        entries = [{"kind": "document", "name": path, "line": 1,
-                                    "start": doc.bom_length, "end": len(data),
-                                    "data": {"semantics": "original-source"}}]
-                        # Collect per file before insertion: a malformed descriptor
-                        # must not leave a deceptively partial descriptor catalog.
-                        try:
-                            parsed = list(records(path, doc))
-                            entries.extend(parsed)
-                        except (ValueError, SyntaxError) as exc:
-                            error = "descriptor: " + str(exc)
-                        for item in entries:
-                            db.execute("INSERT INTO entries VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)",
-                                       (item["kind"], item["name"], item["name"].upper(), path,
-                                        item.get("character"), item.get("event"), item.get("map_id"),
-                                        item["start"], item["end"], item["line"],
-                                        json.dumps(item["data"], ensure_ascii=False)))
-                    except AuthoringError as exc:
-                        error = exc.code + ": " + str(exc)
-                db.execute("INSERT INTO files VALUES(?,?,?,?,?,?)", (path, revision, size, encoding, error, path.upper()))
+                    stats["parsed"] += 1
+                for item in entries:
+                    high_water += 1
+                    db.execute("INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                               (high_water, item["kind"], item["name"], item["name"].upper(), path,
+                                item.get("character"), item.get("event"), item.get("map_id"),
+                                item["start"], item["end"], item["line"],
+                                json.dumps(item["data"], ensure_ascii=False)))
+                db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)",
+                           (path, revision, size, encoding, error, path.upper()))
+            removed = old.keys() - bundle.entries.keys()
+            stats["removed"] = len(removed)
+            db.executemany("DELETE FROM entries WHERE path=?", ((p,) for p in removed))
+            db.executemany("DELETE FROM files WHERE path=?", ((p,) for p in removed))
+            archive_hash = source_hash(source)
+            with Bundle(source) as final:
+                if final.names != bundle.names or _stamp(final) != before or _stamp(bundle) != before:
+                    raise AuthoringError("conflict", "Source changed during indexing; keep the previous catalog.")
             meta = {"format": "eratw-content-experimental-2", "fingerprint": fingerprint.hexdigest(),
-                    "source": str(source.resolve()), "archive_sha256": source_hash(source),
+                    "source": str(source), "archive_sha256": archive_hash,
                     "scope": "active ERB/CSV/resources/lang; metadata is static, not VM execution",
-                    "file_count": len(bundle.names)}
-            if before is not None:
-                after = source.stat()
-                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                    raise AuthoringError("conflict", "Archive changed during indexing; build a stable snapshot.")
-            for k, v in meta.items():
-                db.execute("INSERT INTO meta VALUES(?,?)", (k, json.dumps(v)))
+                    "file_count": len(bundle.names), "indexer_version": INDEXER_VERSION,
+                    "encoding_overrides": encodings, "high_water_id": high_water}
+            unchanged = previous is not None and all(previous.meta.get(k) == v for k, v in meta.items())
+            meta["generation"] = previous.generation if unchanged else uuid.uuid4().hex
+            db.execute("DELETE FROM meta")
+            db.executemany("INSERT INTO meta VALUES(?,?)", ((k, json.dumps(v)) for k, v in meta.items()))
         db.execute("ANALYZE")
         db.commit()
-        summary = dict(meta)
-        summary["counts"] = dict(db.execute("SELECT kind,COUNT(*) FROM entries GROUP BY kind"))
-        summary["read_errors"] = db.execute("SELECT COUNT(*) FROM files WHERE error IS NOT NULL").fetchone()[0]
-        summary["elapsed_seconds"] = time.perf_counter() - started
+        summary = {**meta, "counts": dict(db.execute("SELECT kind,COUNT(*) FROM entries GROUP BY kind")),
+                   "read_errors": db.execute("SELECT COUNT(*) FROM files WHERE error IS NOT NULL").fetchone()[0],
+                   "refresh": stats, "changed": not unchanged,
+                   "database": str(previous.database if unchanged else destination)}
         db.close()
-        with open(temp, "r+b") as stream:
-            stream.flush()
-            os.fsync(stream.fileno())
-        publish_new(Path(temp), destination)
+        if not unchanged:
+            with open(temp, "r+b") as stream:
+                stream.flush()
+                os.fsync(stream.fileno())
+            publish_new(Path(temp), destination)
+        summary["elapsed_seconds"] = time.perf_counter() - started
         return summary
     finally:
-        db.close()
+        if db is not None:
+            db.close()
         Path(temp).unlink(missing_ok=True)
 
 
 class Catalog:
     def __init__(self, database: Path, source: Path | None = None):
-        self.db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+        self.database = database.resolve()
+        self.db = sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)
         self.db.row_factory = sqlite3.Row
         self.meta = {r["key"]: json.loads(r["value"]) for r in self.db.execute("SELECT * FROM meta")}
         if self.meta["format"] != "eratw-content-experimental-2":
@@ -124,12 +202,21 @@ class Catalog:
             self.db.close()
             raise
 
+    @property
+    def generation(self) -> str:
+        return self.meta.get("generation", "legacy-" + self.meta["fingerprint"])
+
+    def require_generation(self, generation: str):
+        if not isinstance(generation, str) or generation != self.generation:
+            raise AuthoringError("generation", "Catalog changed; obtain content_status and restart this query.",
+                                 details={"current_generation": self.generation})
+
     def close(self):
         self.bundle.close()
         self.db.close()
 
     def status(self) -> dict:
-        return {"fingerprint": self.meta["fingerprint"], "archive_sha256": self.meta["archive_sha256"],
+        return {"generation": self.generation, "fingerprint": self.meta["fingerprint"], "archive_sha256": self.meta["archive_sha256"],
                 "counts": dict(self.db.execute("SELECT kind,COUNT(*) FROM entries GROUP BY kind")),
                 "file_count": self.meta["file_count"],
                 "read_errors": self.db.execute("SELECT COUNT(*) FROM files WHERE error IS NOT NULL").fetchone()[0],
