@@ -304,6 +304,7 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
+            await TestBackdropCompositionAsync(frame, portrait: false);
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);
             await TestAppearanceKeyboardAsync(frame);
@@ -385,6 +386,7 @@ public partial class NextWorkbench
                 : null;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             await AssertBackdropAsync(frame, new Color("#245ca0"));
+            await TestBackdropCompositionAsync(frame, portrait: true);
             if (lateA is not null)
             {
                 AssertNative(lateA.Bytes is not null, "Stale result test has no actual A pixels.");
@@ -412,7 +414,8 @@ public partial class NextWorkbench
             if (lateA is not null)
             {
                 ApplyBackdropResult(lateA);
-                AssertNative(_localBackdrop.Texture is null && _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal),
+                AssertNative(_localBackdrop.Texture is null && _fallbackBackdrop.Visible &&
+                    _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal),
                     "A stale read replaced the unmapped fallback.");
                 frame = await Act(frame, "10", "NEXT_STATE:30:");
                 await AssertBackdropAsync(frame, null);

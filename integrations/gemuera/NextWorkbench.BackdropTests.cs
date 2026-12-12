@@ -1,0 +1,41 @@
+#nullable enable
+using System;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private async Task TestBackdropCompositionAsync(NativeFrame waiting, bool portrait)
+    {
+        if (_backdropProfile is null) return;
+        var texture = _localBackdrop.Texture;
+        AssertNative(texture is not null &&
+            texture.GetWidth() == (portrait ? 64 : 160) && texture.GetHeight() == (portrait ? 192 : 120),
+            "Backdrop composition did not use the actual local test image.");
+        var wide = new Vector2I(1280, 720);
+        await ResizeReadingFixtureAsync(wide);
+        var wideMode = portrait ? TextureRect.StretchModeEnum.KeepAspectCentered
+                                : TextureRect.StretchModeEnum.KeepAspectCovered;
+        // Landscape should normally fill; very tall art on the same frame already needs a matte.
+        AssertNative(_localBackdrop.StretchMode == wideMode, "Wide stage applied the wrong backdrop composition.");
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        float imgAspect = (float)texture!.GetWidth() / texture.GetHeight();
+        float stageAspect = _sceneStage.Size.X / _sceneStage.Size.Y;
+        AssertNative(_sceneStage.Size.Y <= 63 && Math.Min(imgAspect / stageAspect, stageAspect / imgAspect) < .20 &&
+            _localBackdrop.StretchMode == TextureRect.StretchModeEnum.KeepAspectCentered,
+            $"Short stage would crop most of the source: texture={imgAspect:F2} stage={stageAspect:F2} " +
+            $"mode={_localBackdrop.StretchMode}.");
+        AssertNative(!_fallbackBackdrop.Visible &&
+            ((StyleBoxFlat)_sceneStage.GetThemeStylebox("panel")).BgColor == CurrentPalette.Frame &&
+            _sceneStage.GetGlobalRect().Grow(1).Encloses(_stageCaption.GetGlobalRect()) &&
+            _stageTitle.IsVisibleInTree() && !_backdropNotice.Visible &&
+            ReferenceEquals(_localBackdrop.Texture, texture) && NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Composing a fitted backdrop changed the image, caption or active request.");
+        await ResizeReadingFixtureAsync(wide);
+        AssertNative(_localBackdrop.StretchMode == wideMode && ReferenceEquals(_localBackdrop.Texture, texture),
+            "Restoring the wide stage did not restore its projection without reloading.");
+        GD.Print($"ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait.ToString().ToLowerInvariant()} sameVM=true");
+    }
+}

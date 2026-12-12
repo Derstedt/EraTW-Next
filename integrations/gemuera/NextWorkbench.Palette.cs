@@ -202,6 +202,7 @@ public partial class NextWorkbench
         SetThemeRoles(_readingTheme, p);
         _toolbarShell.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 7));
         _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
+        _sceneStage.AddThemeStyleboxOverride("panel", Surface(p.Frame));
         PaintStageCaption();
         _themeDrawer.AddThemeStyleboxOverride("panel", Surface(p.Rail, 14, 8));
         _compactPreview.AddThemeStyleboxOverride("panel", Surface(p.Rail, 12, 10));

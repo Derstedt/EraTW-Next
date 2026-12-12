@@ -63,10 +63,13 @@ def write_backdrop_probe(root: Path) -> tuple[Path, Path]:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    for name, color in (("a.png", bytes.fromhex("c0382c")), ("b.png", bytes.fromhex("245ca0"))):
+    for name, color, size in (("a.png", bytes.fromhex("c0382c"), (160, 120)),
+                              ("b.png", bytes.fromhex("245ca0"), (64, 192))):
+        width, height = size
+        scanlines = (b"\x00" + color * width) * height
         (root / name).write_bytes(b"\x89PNG\r\n\x1a\n" +
-                                  chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
-                                  chunk(b"IDAT", zlib.compress(b"\x00" + color)) + chunk(b"IEND", b""))
+                                  chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                                  chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
     profile = root / "backdrops.json"
     profile.write_text(json.dumps({"observation": "fixture_scene", "scenes": {"0": "a.png", "10": "b.png", "30": "missing.png"}}),
                        encoding="utf-8")
@@ -119,6 +122,10 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true') != 1:
         raise RuntimeError('Missing history latest-page acceptance evidence.')
+    for portrait in ("false", "true"):
+        marker = f'ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait} sameVM=true'
+        if result.stdout.splitlines().count(marker) != 1:
+            raise RuntimeError('Missing backdrop aspect-ratio acceptance evidence.')
     return smoke
 
 

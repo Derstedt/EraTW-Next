@@ -15,7 +15,8 @@ public partial class NextWorkbench
     private const int MaxBackdropProfile = 32 * 1024;
     private const int MaxBackdropBytes = 12 * 1024 * 1024;
     private const int MaxBackdropPixels = 8_400_000;
-    private TextureRect _localBackdrop = null!;
+    private const float MinimumCoveredBackdropFraction = .45f;
+    private TextureRect _fallbackBackdrop = null!, _localBackdrop = null!;
     private Label _backdropNotice = null!;
     private BackdropProfile? _backdropProfile;
     private Guid _backdropSession;
@@ -128,6 +129,7 @@ public partial class NextWorkbench
         _backdropGeneration++;
         _pendingBackdrop = null;
         _localBackdrop.Texture = null;
+        ComposeBackdrop();
         _backdropNotice.Show();
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
@@ -174,6 +176,24 @@ public partial class NextWorkbench
         }
     }
 
+    private void ComposeBackdrop()
+    {
+        var texture = _localBackdrop.Texture;
+        _fallbackBackdrop.Visible = texture is null;
+        var size = _sceneStage.Size;
+        if (texture is null || size.X <= 0 || size.Y <= 0) return;
+
+        float artAspect = texture.GetWidth() / (float)texture.GetHeight();
+        float stageAspect = size.X / size.Y;
+        // Aspect-cover clips one dimension. Reframe on the palette matte
+        // rather than showing a sliver when most of the source gets cropped.
+        float retained = Math.Min(artAspect / stageAspect, stageAspect / artAspect);
+        var mode = retained < MinimumCoveredBackdropFraction
+            ? TextureRect.StretchModeEnum.KeepAspectCentered
+            : TextureRect.StretchModeEnum.KeepAspectCovered;
+        if (_localBackdrop.StretchMode != mode) _localBackdrop.StretchMode = mode;
+    }
+
     private void ApplyBackdropResult(BackdropResult result)
     {
         // A read can outlive a resize, a newer location, an unmapped location,
@@ -192,6 +212,7 @@ public partial class NextWorkbench
                 image.GetWidth() > 0 && image.GetHeight() > 0)
             {
                 _localBackdrop.Texture = ImageTexture.CreateFromImage(image);
+                ComposeBackdrop();
                 _backdropNotice.Hide();
                 return;
             }

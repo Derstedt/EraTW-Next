@@ -125,19 +125,18 @@ public partial class NextWorkbench
             Name = "SceneStage", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             MouseFilter = MouseFilterEnum.Ignore, ClipContents = true
         };
-        _sceneStage.AddThemeStyleboxOverride("panel", Surface(new Color("#2A3834")));
         _sceneLayout.AddChild(_sceneStage);
         var canvas = new Control { MouseFilter = MouseFilterEnum.Ignore };
         _sceneStage.AddChild(canvas);
-        var art = new TextureRect
+        _fallbackBackdrop = new TextureRect
         {
             Texture = GD.Load<Texture2D>("res://Next/reading-scene.svg"),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
             MouseFilter = MouseFilterEnum.Ignore
         };
-        canvas.AddChild(art);
-        art.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        canvas.AddChild(_fallbackBackdrop);
+        _fallbackBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _localBackdrop = new TextureRect
         {
             Name = "SceneBackgroundImage",
@@ -147,6 +146,7 @@ public partial class NextWorkbench
         };
         canvas.AddChild(_localBackdrop);
         _localBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _sceneStage.Resized += ComposeBackdrop;
         _stageCaption = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
             Position = new Vector2(18, 12) };
         canvas.AddChild(_stageCaption);
