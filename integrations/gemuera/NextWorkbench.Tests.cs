@@ -206,6 +206,71 @@ public partial class NextWorkbench
         return resumed;
     }
 
+    private void PushClick(Vector2 point)
+    {
+        GetWindow().NotifyMouseEntered();
+        using var motion = new InputEventMouseMotion { Position = point, GlobalPosition = point };
+        using var down = new InputEventMouseButton
+        {
+            Position = point, GlobalPosition = point, ButtonIndex = MouseButton.Left,
+            ButtonMask = MouseButtonMask.Left, Pressed = true
+        };
+        using var up = new InputEventMouseButton
+        {
+            Position = point, GlobalPosition = point, ButtonIndex = MouseButton.Left, Pressed = false
+        };
+        GetWindow().PushInput(motion, true);
+        GetWindow().PushInput(down, true);
+        GetWindow().PushInput(up, true);
+    }
+
+    private async Task<NativeFrame> TestNativePointerAsync(NativeFrame frame)
+    {
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        var type = (Button)FindChild("ReadingSize", true, false)!;
+        await WaitForPresentationAsync(frame);
+        PushClick(toggle.GetGlobalRect().GetCenter());
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
+            "A routed click did not open inline native mode.");
+        bool sizeBefore = type.ButtonPressed;
+        PushClick(type.GetGlobalRect().GetCenter());
+        AssertNative(type.ButtonPressed != sizeBefore && NextBridge.Latest?.Receipt == frame.Receipt,
+            "A toolbar mouse click reached the VM or missed its own target.");
+        // Ask the existing native renderer for the hit geometry. This works for
+        // both its canvas-backed buttons and the optional control backend.
+        // Only the ensuing root mouse event is allowed to submit the choice.
+        Vector2? point = null;
+        string backend = "";
+        for (int attempt = 0; attempt < 16 && point is null; attempt++)
+        {
+            var layout = EmueraContent.instance.CaptureLegacyDisplayObservation("");
+            var generation = MinorShift.Emuera.GlobalStatic.Console.LastButtonGeneration;
+            var hit = layout.Hits.LastOrDefault(h => h.Matched && h.Value == "10" &&
+                h.Generation == generation && h.Probe.Point.X >= 0 && h.Probe.Point.Y >= 0 &&
+                h.Probe.Point.X < _native.Size.X && h.Probe.Point.Y < _native.Size.Y);
+            if (hit is not null)
+            {
+                point = new Vector2(hit.Probe.Point.X, hit.Probe.Point.Y) + _native.GlobalPosition;
+                backend = layout.EffectiveBackend;
+            }
+            else await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        AssertNative(point.HasValue, "The native Walk action did not produce a visible hit rectangle.");
+        PushClick(point!.Value);
+        var walked = await WaitFor(f => f.RequestId != frame.RequestId && f.InputType == "IntValue" &&
+            f.Lines.LastOrDefault(line => line.StartsWith("NEXT_STATE:", StringComparison.Ordinal)) == "NEXT_STATE:20:访客🙂");
+        AssertNative(walked.SessionId == frame.SessionId &&
+            walked.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
+            usedRequest == frame.RequestId, "Native click did not consume the displayed choice in the existing VM.");
+        PushClick(toggle.GetGlobalRect().GetCenter());
+        AssertNative(toggle.HasFocus() && !_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
+            "Returning from the mouse-operated native surface lost modern focus.");
+        var restored = await Act(walked, "40", "NEXT_LOADED:10:访客🙂");
+        GD.Print($"ERATW_INLINE_POINTER:PASS route=godot_scene_tree backend={backend} embeddedWidth=720 receipt=one");
+        return restored;
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -302,6 +367,7 @@ public partial class NextWorkbench
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             frame = await TestInlineNativeAsync(frame);
             frame = await TestAutomaticNativeAsync(frame);
+            frame = await TestNativePointerAsync(frame);
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
             SetLegacy(false);
