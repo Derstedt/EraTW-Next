@@ -18,7 +18,7 @@ public partial class NextWorkbench
     private ColorRect _sceneAccent = null!;
     private Label _stageTitle = null!, _actionHeading = null!;
     private VBoxContainer _diagnostics = null!;
-    private Button _viewToggle = null!;
+    private Button _viewToggle = null!, _inlineToggle = null!;
     private HBoxContainer _pager = null!;
     private ScrollContainer _choiceScroll = null!;
     private readonly Label[] _choiceLabels = new Label[ChoicePageSize];
@@ -95,8 +95,23 @@ public partial class NextWorkbench
         var history = new Button { Text = "历史" };
         history.Pressed += ShowHistory;
         toolbar.AddChild(history);
-        _viewToggle = new Button { Text = "原生" };
-        _viewToggle.Pressed += () => SetLegacy(!_legacy);
+        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生" };
+        _inlineToggle.Pressed += () =>
+        {
+            if (_surfaceMode == SurfaceMode.InlineNative)
+                SetSurfaceMode(SurfaceMode.Reading);
+            else
+                SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+        };
+        toolbar.AddChild(_inlineToggle);
+        _viewToggle = new Button { Text = "原生全视图" };
+        _viewToggle.Pressed += () =>
+        {
+            if (_surfaceMode == SurfaceMode.FullNative)
+                SetSurfaceMode(SurfaceMode.Reading);
+            else
+                SetSurfaceMode(SurfaceMode.FullNative, focusNative: true);
+        };
         toolbar.AddChild(_viewToggle);
         var details = new Button { Text = "诊断" };
         details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
@@ -251,7 +266,10 @@ public partial class NextWorkbench
     {
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
-        _sceneStage.CustomMinimumSize = narrow ? new Vector2(0, 118) : new Vector2(310, 0);
+        _sceneStage.CustomMinimumSize = narrow
+            ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
+                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : 118)
+            : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
@@ -292,7 +310,7 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || _legacy || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

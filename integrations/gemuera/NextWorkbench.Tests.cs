@@ -127,6 +127,57 @@ public partial class NextWorkbench
             $"Reading surface width {_modern.Size.X} did not follow actual window width {size.X}.");
     }
 
+    private void PushEnter()
+    {
+        using var down = new InputEventKey { Keycode = Key.Enter, Pressed = true };
+        using var up = new InputEventKey { Keycode = Key.Enter, Pressed = false };
+        GetWindow().PushInput(down, true);
+        GetWindow().PushInput(up, true);
+    }
+
+    private async Task<NativeFrame> TestInlineNativeAsync(NativeFrame frame)
+    {
+        AssertNative(FindChild("InlineNativeToggle", true, false) is Button,
+            "Reading shell lacks inline native interaction.");
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        var sizeControl = (Button)FindChild("ReadingSize", true, false)!;
+        frame = await Act(frame, "82", "NEXT_INLINE_WAIT");
+        AssertNative(frame.InputType == "EnterKey", "Fixture did not enter native keyboard wait.");
+        await WaitForPresentationAsync(frame);
+        toggle.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_native.Visible && _modern.Visible && _readingRail.IsVisibleInTree() &&
+            !_viewport.GuiDisableInput && _send.Disabled, "Inline native did not isolate modern game controls.");
+        AssertNative(NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Opening the inline surface leaked Enter to the VM.");
+        sizeControl.GrabFocus();
+        PushEnter();
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(sizeControl.HasFocus() && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Modern toolbar Enter leaked to the embedded surface.");
+        AssertNative(_native.GetGlobalRect().IsEqualApprox(_sceneStage.GetGlobalRect()),
+            $"Native surface did not follow the resized stage: {_native.GetGlobalRect()} / {_sceneStage.GetGlobalRect()}");
+        AssertNative(_native.GetChildCount() == 1 && ReferenceEquals(_viewport.GetChild(0), _nativeMain),
+            "Inline mode replaced the native view or host.");
+        _native.GrabFocus();
+        PushEnter();
+        var advanced = await WaitFor(f => Transcript(f).Contains("NEXT_INLINE_DONE") && f.InputType == "IntValue");
+        AssertNative(advanced.SessionId == frame.SessionId &&
+            advanced.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
+            usedRequest == frame.RequestId, "Native keyboard did not consume exactly the displayed wait.");
+        await WaitForPresentationAsync(advanced);
+        toggle.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(toggle.HasFocus() && _modern.Visible && !_native.Visible &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.Receipt == advanced.Receipt,
+            "Returning to reading lost focus or sent an extra game action.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_INLINE_NATIVE:PASS sameVM=true inputOwner=exclusive resized=true focusReturned=true");
+        return advanced;
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -221,6 +272,7 @@ public partial class NextWorkbench
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
+            frame = await TestInlineNativeAsync(frame);
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
             SetLegacy(false);
