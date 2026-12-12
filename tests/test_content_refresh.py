@@ -501,3 +501,20 @@ class RefreshTests(unittest.TestCase):
                 patch.object(implementation, "publish_new", delayed):
             result = self.update()
         self.assertEqual(2.0, result["elapsed_seconds"])
+
+    def test_unchanged_metadata_cannot_hide_midscan_content_change(self):
+        original = Bundle.read
+        fired = False
+        def unstable(bundle, path):
+            nonlocal fired
+            data = original(bundle, path)
+            if not fired and path == self.kojo:
+                fired = True
+                (self.game / path).write_bytes(data.replace("早".encode(), "新".encode()))
+            return data
+        with patch.object(implementation, "_stamp", return_value="unchanged"), \
+                patch.object(Bundle, "read", unstable):
+            with self.assertRaises(AuthoringError) as ctx:
+                self.update()
+        self.assertEqual("conflict", ctx.exception.code)
+        self.assertFalse(self.target.exists())

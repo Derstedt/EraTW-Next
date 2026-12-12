@@ -158,6 +158,18 @@ def _build(source: Path, destination: Path, encodings: dict[str, str], previous:
             with Bundle(source) as final:
                 if final.names != bundle.names or _stamp(final) != before or _stamp(bundle) != before:
                     raise AuthoringError("conflict", "Source changed during indexing; keep the previous catalog.")
+                # Windows ctime can be creation time. Recheck bytes, not just timestamps,
+                # including unchanged files reused from the old snapshot.
+                for path, revision, size in db.execute("SELECT path,revision,size FROM files"):
+                    digest, actual_size = hashlib.sha256(), 0
+                    with final.open(path) as stream:
+                        while block := stream.read(1024 * 1024):
+                            digest.update(block)
+                            actual_size += len(block)
+                    if digest.hexdigest() != revision or actual_size != size:
+                        raise AuthoringError("conflict", "Source bytes changed during indexing.")
+                if _stamp(final) != before:
+                    raise AuthoringError("conflict", "Source changed during verification.")
             meta = {"format": "eratw-content-experimental-2", "fingerprint": fingerprint.hexdigest(),
                     "source": str(source), "archive_sha256": archive_hash,
                     "scope": "active ERB/CSV/resources/lang; metadata is static, not VM execution",
