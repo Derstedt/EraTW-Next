@@ -18,6 +18,7 @@ public partial class NextWorkbench
     private const float MinimumCoveredBackdropFraction = .45f;
     private TextureRect _fallbackBackdrop = null!, _localBackdrop = null!;
     private Label _backdropNotice = null!;
+    private PanelContainer _stageStatus = null!;
     private BackdropProfile? _backdropProfile;
     private Guid _backdropSession;
     private string? _backdropValue;
@@ -64,13 +65,11 @@ public partial class NextWorkbench
                 throw new InvalidDataException("A named observation and scene mappings are required.");
             _backdropProfile = new(Path.GetDirectoryName(fullPath)!, watch, scenes);
             _stageTitle.Text = "场景";
-            _backdropNotice.Text = "等待场景观察";
-            _backdropNotice.Show();
+            SetBackdropNotice("等待场景观察");
         }
         catch (Exception error) when (IsExpectedBackdropFailure(error) || error is JsonException)
         {
-            _backdropNotice.Text = "背景配置无效 · 使用默认场景";
-            _backdropNotice.Show();
+            SetBackdropNotice("背景配置无效 · 使用默认场景");
         }
     }
 
@@ -130,14 +129,13 @@ public partial class NextWorkbench
         _pendingBackdrop = null;
         _localBackdrop.Texture = null;
         ComposeBackdrop();
-        _backdropNotice.Show();
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
             _pendingBackdrop = new(_backdropGeneration, Path.Combine(profile.Folder, file));
-            _backdropNotice.Text = "正在读取背景 · 暂用默认场景";
+            SetBackdropNotice("正在读取背景 · 暂用默认场景");
         }
-        else _backdropNotice.Text = value is null
-            ? "场景观察不可用 · 使用默认场景" : "未配置此场景背景 · 使用默认场景";
+        else SetBackdropNotice(value is null
+            ? "场景观察不可用 · 使用默认场景" : "未配置此场景背景 · 使用默认场景");
     }
 
     private static BackdropResult ReadBackdrop(BackdropJob job)
@@ -176,10 +174,48 @@ public partial class NextWorkbench
         }
     }
 
+    private void SetBackdropNotice(string? text)
+    {
+        _backdropNotice.Text = text ?? "";
+        _backdropNotice.AccessibilityName = _backdropNotice.Text;
+        _backdropNotice.Visible = text is not null;
+        _stageStatus.TooltipText = _backdropNotice.Text;
+        LayoutBackdropNotice();
+    }
+
+    private void LayoutBackdropNotice()
+    {
+        if (!_backdropNotice.Visible)
+        {
+            _stageStatus.Hide();
+            return;
+        }
+        var size = _sceneStage.Size;
+        const float margin = 10, gap = 8;
+        bool besideTitle = _sceneLayout.Vertical || size.Y < 160;
+        float titleRight = _stageCaption.Position.X +
+            Math.Max(_stageCaption.GetCombinedMinimumSize().X, _stageCaption.Size.X);
+        float available = size.X - margin - (besideTitle ? titleRight + gap : margin);
+        var statusMin = _stageStatus.GetCombinedMinimumSize();
+        if (available < statusMin.X + 16 || size.Y < statusMin.Y + margin)
+        {
+            _stageStatus.Hide();
+            return;
+        }
+        float textWidth = _backdropNotice.GetThemeFont("font").GetStringSize(_backdropNotice.Text,
+            HorizontalAlignment.Left, -1, _backdropNotice.GetThemeFontSize("font_size")).X;
+        float width = Math.Min(available, Mathf.Ceil(textWidth + statusMin.X + 2));
+        _stageStatus.Size = new Vector2(width, statusMin.Y);
+        _stageStatus.Position = new Vector2(besideTitle ? size.X - margin - width : margin,
+            size.Y - margin - statusMin.Y);
+        _stageStatus.Show();
+    }
+
     private void ComposeBackdrop()
     {
         var texture = _localBackdrop.Texture;
         _fallbackBackdrop.Visible = texture is null;
+        LayoutBackdropNotice();
         var size = _sceneStage.Size;
         if (texture is null || size.X <= 0 || size.Y <= 0) return;
 
@@ -213,11 +249,10 @@ public partial class NextWorkbench
             {
                 _localBackdrop.Texture = ImageTexture.CreateFromImage(image);
                 ComposeBackdrop();
-                _backdropNotice.Hide();
+                SetBackdropNotice(null);
                 return;
             }
         }
-        _backdropNotice.Text = "背景缺失或不受支持 · 使用默认场景";
-        _backdropNotice.Show();
+        SetBackdropNotice("背景缺失或不受支持 · 使用默认场景");
     }
 }

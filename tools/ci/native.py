@@ -126,6 +126,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         marker = f'ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait} sameVM=true'
         if result.stdout.splitlines().count(marker) != 1:
             raise RuntimeError('Missing backdrop aspect-ratio acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_STAGE_CAPTION:PASS separate=true compact=true sameVM=true') != 1:
+        raise RuntimeError('Missing stage caption layout acceptance evidence.')
     return smoke
 
 

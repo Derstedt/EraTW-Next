@@ -240,6 +240,8 @@ public partial class NextWorkbench
             Surface(CurrentPalette.Frame, shortReading ? 10 : 14, shortReading ? 3 : 8));
         // A container can remember its larger size after its minimum falls.
         _stageCaption.ResetSize();
+        _stageStatus.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Frame, 9, 3));
+        LayoutBackdropNotice();
     }
 
     private void PaintStageAccent()

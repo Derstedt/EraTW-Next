@@ -146,7 +146,6 @@ public partial class NextWorkbench
         };
         canvas.AddChild(_localBackdrop);
         _localBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        _sceneStage.Resized += ComposeBackdrop;
         _stageCaption = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
             Position = new Vector2(18, 12) };
         canvas.AddChild(_stageCaption);
@@ -165,11 +164,20 @@ public partial class NextWorkbench
             AllowSystemFallback = true
         });
         masthead.AddChild(_stageTitle);
-        _backdropNotice = new Label { Visible = false, Name = "SceneBackgroundNotice",
-            MouseFilter = MouseFilterEnum.Ignore };
+        _stageStatus = new PanelContainer
+        {
+            Name = "SceneStatusPill", Visible = false, MouseFilter = MouseFilterEnum.Pass
+        };
+        canvas.AddChild(_stageStatus);
+        _backdropNotice = new Label
+        {
+            Visible = false, Name = "SceneBackgroundNotice", MouseFilter = MouseFilterEnum.Ignore,
+            ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
         _frameTextLabels.Add(_backdropNotice);
         _backdropNotice.AddThemeFontSizeOverride("font_size", 13);
-        masthead.AddChild(_backdropNotice);
+        _stageStatus.AddChild(_backdropNotice);
+        _sceneStage.Resized += ComposeBackdrop;
         _sceneAccent = new ColorRect { Color = CurrentPalette.FrameAccent, CustomMinimumSize = new Vector2(46, 2),
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddChild(_sceneAccent);

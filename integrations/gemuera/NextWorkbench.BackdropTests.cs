@@ -6,6 +6,35 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task<NativeFrame> TestBackdropCaptionAsync(NativeFrame frame)
+    {
+        if (_backdropProfile is null) return await Act(frame, "10", "NEXT_STATE:20:");
+        await AssertBackdropAsync(frame, new Color("#245ca0"));
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        var titleBefore = _stageCaption.GetGlobalRect();
+        var next = await Act(frame, "10", "NEXT_STATE:20:");
+        await WaitForPresentationAsync(next);
+        await AssertBackdropAsync(next, null);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var status = _backdropNotice.GetGlobalRect();
+        var titleAfter = _stageCaption.GetGlobalRect();
+        AssertNative(_backdropNotice.IsVisibleInTree() &&
+            _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal) &&
+            !titleAfter.Intersects(status) && titleBefore.IsEqualApprox(titleAfter) &&
+            _sceneStage.GetGlobalRect().Grow(1).Encloses(status),
+            $"Backdrop status pushed or covered the short stage title: titleBefore={titleBefore} " +
+            $"titleAfter={titleAfter} status={status}.");
+        AssertNative(_fallbackBackdrop.Visible && _stageTitle.IsVisibleInTree() &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == next.RequestId &&
+            NextBridge.Latest?.Receipt == next.Receipt, "Backdrop status interfered with fallback or game input.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        AssertNative(_sceneStage.GetGlobalRect().Grow(1).Encloses(_backdropNotice.GetGlobalRect()) &&
+            !_stageCaption.GetGlobalRect().Intersects(_backdropNotice.GetGlobalRect()),
+            "Wide backdrop status was not independently readable.");
+        GD.Print("ERATW_STAGE_CAPTION:PASS separate=true compact=true sameVM=true");
+        return next;
+    }
+
     private async Task TestBackdropCompositionAsync(NativeFrame waiting, bool portrait)
     {
         if (_backdropProfile is null) return;

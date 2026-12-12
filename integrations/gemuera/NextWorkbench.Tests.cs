@@ -409,7 +409,7 @@ public partial class NextWorkbench
             AssertNative(frame.InputType == "StrValue", "INPUTS is not a string wait.");
             frame = await Act(frame, "访客🙂", "NEXT_NAMED:访客🙂");
             frame = await Act(frame, "30", "NEXT_SAVED:");
-            frame = await Act(frame, "10", "NEXT_STATE:20:");
+            frame = await TestBackdropCaptionAsync(frame);
             await AssertBackdropAsync(frame, null);
             if (lateA is not null)
             {
