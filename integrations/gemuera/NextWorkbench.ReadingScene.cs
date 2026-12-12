@@ -219,6 +219,7 @@ public partial class NextWorkbench
             FollowFocus = true
         };
         column.AddChild(_choiceScroll);
+        _choiceScroll.Resized += UpdateChoiceReadHint;
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _choices.AddThemeConstantOverride("separation", 4);
         _choiceScroll.AddChild(_choices);
@@ -234,7 +235,10 @@ public partial class NextWorkbench
             button.AddChild(caption);
             caption.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             caption.OffsetLeft = 14; caption.OffsetRight = -14;
-            button.Resized += () => MeasureChoice(slot);
+            button.Resized += () => { MeasureChoice(slot); UpdateChoiceReadHint(); };
+            button.FocusEntered += UpdateChoiceReadHint;
+            button.FocusExited += () => Callable.From(UpdateChoiceReadHint).CallDeferred();
+            button.GuiInput += input => ScrollFocusedChoice(button, input);
             button.ButtonDown += () => _pressedChoices[slot] = _visibleChoices[slot];
             button.Pressed += () => ActivateChoice(slot);
         }
@@ -329,6 +333,44 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontSizeOverride("font_size", size);
             MeasureChoice(i);
         }
+    }
+
+    private bool IsTallFocusedChoice(Button button) =>
+        _surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+        button.HasFocus() && button.IsVisibleInTree() && !button.Disabled &&
+        _choiceScroll.Size.Y > 1 && button.Size.Y > _choiceScroll.Size.Y + 1;
+
+    private void UpdateChoiceReadHint()
+    {
+        if (_choiceScroll is null || _actionHeading is null || !IsInsideTree()) return;
+        var focused = GetViewport().GuiGetFocusOwner();
+        bool showKeys = focused is Button button && Array.IndexOf(_choiceButtons, button) >= 0 &&
+            IsTallFocusedChoice(button);
+        const string title = "当前行动";
+        var text = showKeys ? title + " · Page Up / Page Down 阅读长选项" : title;
+        if (_actionHeading.Text != text) _actionHeading.Text = text;
+    }
+
+    private void ScrollFocusedChoice(Button button, InputEvent input)
+    {
+        if (input is not InputEventKey { Pressed: true } key ||
+            key.Keycode is not (Key.Pageup or Key.Pagedown) ||
+            key.ShiftPressed || key.CtrlPressed || key.AltPressed || key.MetaPressed ||
+            !IsTallFocusedChoice(button))
+            return;
+
+        // Keep a small overlap between pages. Never jump into the
+        // adjacent choice or change focus, even at either boundary.
+        var view = _choiceScroll.GetGlobalRect();
+        var choice = button.GetGlobalRect();
+        int current = _choiceScroll.ScrollVertical;
+        int top = Mathf.RoundToInt(current + choice.Position.Y - view.Position.Y);
+        int bottom = Mathf.CeilToInt(current + choice.End.Y - view.End.Y);
+        int overlap = Math.Min(Mathf.RoundToInt(view.Size.Y / 2), _readingType + 4);
+        int step = Math.Max(1, Mathf.RoundToInt(view.Size.Y) - overlap);
+        int direction = key.Keycode == Key.Pagedown ? 1 : -1;
+        _choiceScroll.ScrollVertical = Math.Clamp(current + direction * step, top, bottom);
+        GetViewport().SetInputAsHandled();
     }
 
     private void MeasureChoice(int slot)

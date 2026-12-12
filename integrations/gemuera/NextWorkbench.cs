@@ -376,6 +376,7 @@ public partial class NextWorkbench : Control
         }
         _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
         _actionHeading.Visible = _choiceScroll.Visible;
+        UpdateChoiceReadHint();
         _pager.Visible = count > ChoicePageSize;
         _previousChoices.Disabled = !canChoose || _choiceOffset == 0;
         _nextChoices.Disabled = !canChoose || _choiceOffset + ChoicePageSize >= count;
