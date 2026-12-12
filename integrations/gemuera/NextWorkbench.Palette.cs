@@ -97,10 +97,13 @@ public partial class NextWorkbench
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
         var apply = new Button { Name = "PaletteApply", Text = "应用本次" };
+        var save = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null };
         var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
         apply.Pressed += () => ClosePalette(true);
+        save.Pressed += SaveDefaultPalette;
         cancel.Pressed += () => ClosePalette(false);
         row.AddChild(apply);
+        row.AddChild(save);
         row.AddChild(cancel);
     }
 
@@ -140,7 +143,7 @@ public partial class NextWorkbench
         _wordmark.AddThemeColorOverride("font_color", p.FrameAccent);
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
         foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", p.Accent);
-        _themeStatus.Text = $"外观预览 · {p.Name} · 仅本次窗口";
+        RefreshPaletteStatus();
         _themePaper.SetPressedNoSignal(p == WarmPaper);
         _themeNight.SetPressedNoSignal(p == BlueHour);
         _themeOpen.Text = EditingPalette ? "收起外观" : "外观";

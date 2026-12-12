@@ -66,6 +66,7 @@ public partial class NextWorkbench : Control
         var layout = new VBoxContainer();
         layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(layout);
+        ConfigureAppearance();
         BuildSceneToolbar(layout);
 
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };

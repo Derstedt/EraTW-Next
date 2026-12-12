@@ -389,6 +389,69 @@ public partial class NextWorkbench
         GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true compactRoles=true");
     }
 
+    private async Task TestAppearancePersistenceAsync(NativeFrame waiting)
+    {
+        const string testFile = "--next-appearance-test-file=";
+        const string testMode = "--next-appearance-test-mode=";
+        string? file = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(testFile, StringComparison.Ordinal))?[testFile.Length..];
+        if (file is null) return;
+        string? mode = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(testMode, StringComparison.Ordinal))?[testMode.Length..];
+        var save = FindChild("PaletteSave", true, false) as Button;
+        AssertNative(save is not null, "Reading frontend lacks an explicit Save default action.");
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var paper = (Button)FindChild("PalettePaper", true, false)!;
+        var night = (Button)FindChild("PaletteNight", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        Color Rail() => ((StyleBoxFlat)_readingRail.GetThemeStylebox("panel")).BgColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        string? Before() => System.IO.File.Exists(file) ? System.IO.File.ReadAllText(file) : null;
+
+        string? prior = Before();
+        switch (mode)
+        {
+            case "write":
+                AssertNative(prior is null && Rail() == new Color("#F3EDE0"), "Clean startup did not use warm paper.");
+                await Press(opener); await Press(night); await Press(cancel);
+                AssertNative(Before() is null, "Cancel wrote a preference.");
+                await Press(opener); await Press(night); await Press(apply);
+                AssertNative(Before() is null && Rail() == new Color("#222F3D"),
+                    "Session Apply wrote a durable preference or did not apply night.");
+                await Press(opener); await Press(save!);
+                AssertNative(Before()?.Contains("blue-hour", StringComparison.Ordinal) == true &&
+                    opener.HasFocus(), "Explicit save did not publish the default and return focus.");
+                break;
+            case "read":
+                AssertNative(prior?.Contains("blue-hour", StringComparison.Ordinal) == true &&
+                    Rail() == new Color("#222F3D"), "Fresh process did not restore the saved default.");
+                await Press(opener); await Press(paper); await Press(cancel);
+                AssertNative(Before() == prior && Rail() == new Color("#222F3D"),
+                    "Cancelling a preview modified a previously saved default.");
+                break;
+            case "unknown":
+                AssertNative(prior?.Contains("future", StringComparison.Ordinal) == true &&
+                    Rail() == new Color("#F3EDE0"), "Unknown format was not preserved on startup.");
+                await Press(opener); await Press(night); await Press(save!);
+                AssertNative(Before() == prior && _themeDrawer.Visible,
+                    "Unknown preference was overwritten or save failure was hidden.");
+                await Press(cancel);
+                break;
+            default: throw new InvalidOperationException("Unexpected appearance fixture mode.");
+        }
+        string? saved = Before();
+        await Press(opener); await Press(paper); await Press(apply);
+        AssertNative(Rail() == new Color("#F3EDE0") && Before() == saved &&
+            NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt, "Appearance changed the wrong lifetime or advanced the VM.");
+        GD.Print($"ERATW_APPEARANCE_DEFAULT:PASS mode={mode} sameVM=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -399,6 +462,7 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
+            await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
