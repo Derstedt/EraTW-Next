@@ -129,6 +129,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_STAGE_CAPTION:PASS separate=true compact=true sameVM=true') != 1:
         raise RuntimeError('Missing stage caption layout acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true') != 1:
+        raise RuntimeError('Missing current input context acceptance evidence.')
     return smoke
 
 

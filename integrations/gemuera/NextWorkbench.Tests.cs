@@ -432,6 +432,7 @@ public partial class NextWorkbench
             frame = await TestTimedCueAsync(frame);
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
+            frame = await TestInputContextAsync(frame);
             frame = await TestInlineNativeAsync(frame);
             frame = await TestAutomaticNativeAsync(frame);
             frame = await TestNativePointerAsync(frame);

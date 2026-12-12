@@ -326,10 +326,24 @@ public partial class NextWorkbench : Control
     {
         bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
-        _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
-        _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        string? type = _shown?.InputType;
+        string kind = type switch
+        {
+            "StrValue" => "文字",
+            "IntValue" => "编号",
+            "AnyValue" => "文字或编号",
+            _ => ""
+        };
+        bool continuing = type is "EnterKey" or "AnyKey";
+        _input.Editable = waiting && kind.Length > 0;
+        _input.AccessibilityName = "输入" + kind;
+        _send.Disabled = !waiting || type is "PrimitiveMouseKey" or "IntButton" or "StrButton";
         _input.Visible = _input.Editable;
-        _send.Visible = _input.Visible || (waiting && _shown!.InputType is "EnterKey" or "AnyKey");
+        _readingInputKind.Visible = _input.Visible;
+        _readingInputKind.Text = kind;
+        _send.Visible = _input.Visible || (waiting && continuing);
+        _send.Text = continuing ? "继续" : "提交";
+        _send.AccessibilityName = continuing ? "继续演出" : "提交" + kind;
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
     }

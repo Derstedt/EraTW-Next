@@ -12,7 +12,7 @@ public partial class NextWorkbench
     private BoxContainer _sceneLayout = null!;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
-    private Label _stageEyebrow = null!, _timedInputNotice = null!;
+    private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
     private VBoxContainer _readingColumn = null!;
     private Label _stageTitle = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
@@ -248,8 +248,15 @@ public partial class NextWorkbench
         _nextChoices.Pressed += () => PageChoices(backwards: false);
         var entry = new HBoxContainer();
         column.AddChild(entry);
-        _input = new LineEdit { PlaceholderText = "输入文本或编号", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _send = new Button { Text = "确认", Disabled = true };
+        _readingInputKind = new Label
+        {
+            Name = "ReadingInputKind", Visible = false, SizeFlagsVertical = SizeFlags.ShrinkCenter
+        };
+        _readingInputKind.AddThemeFontSizeOverride("font_size", 14);
+        _railAccentLabels.Add(_readingInputKind);
+        entry.AddChild(_readingInputKind);
+        _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _send = new Button { Text = "提交", Disabled = true };
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
