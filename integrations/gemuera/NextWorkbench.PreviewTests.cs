@@ -40,6 +40,7 @@ public partial class NextWorkbench
             $"inlineSample={sample.GetGlobalRect()} cancel={cancel.GetGlobalRect()}.");
         var previewRect = preview!.GetGlobalRect().Grow(1);
         AssertNative(previewRect.Encloses(sample.GetGlobalRect()) && previewRect.Encloses(option!.GetGlobalRect()) &&
+            sample.Text.Contains("Moon", StringComparison.Ordinal) && sample.Text.Contains("江月", StringComparison.Ordinal) &&
             ((StyleBoxFlat)preview.GetThemeStylebox("panel")).BgColor == BlueHour.Rail &&
             sample.GetThemeColor("font_color") == BlueHour.Text &&
             option.GetThemeColor("font_color") == BlueHour.Text &&

@@ -61,7 +61,7 @@ public partial class NextWorkbench
         row.AddChild(_fontSerif);
         _fontSample = new Label
         {
-            Name = "PaletteFontSample", Text = "江月入窗，灯影初明。",
+            Name = "PaletteFontSample", Text = "江月入窗 · Moon",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };

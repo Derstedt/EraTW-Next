@@ -9,7 +9,7 @@ public partial class NextWorkbench
 {
     private async Task<NativeFrame> TestWrappedActionAsync(NativeFrame frame)
     {
-        const string fullLabel = "沿石阶走到河边，在灯下站一会儿，等薄雾从水面漫起来，再看看对岸的灯。沿木桥慢慢走过去，不要惊动芦苇间的鸟；等到水面平静，再把看见的灯火和水纹记下来。继续沿岸走，直到最后一盏灯在雾里只剩一团小小的光。";
+        const string fullLabel = "沿石阶走到河边，在「Moon Gate」的灯下站一会儿。遠處還亮著一盞燈；在紙上寫下 River Log 01 和𠮷字，再畫個🙂。沿木橋慢慢走過去，不要驚動蘆葦間的鳥；等到水面平靜，再把看見的燈火和水紋記下來。繼續沿岸走，直到最後一盞燈在霧裡只剩一團小小的光。";
         var menu = await Act(frame, "85", "NEXT_WRAPPED_ACTIONS_BEGIN");
         await WaitForPresentationAsync(menu);
         AssertNative(menu.FunctionName == "NEXT_WRAPPED_ACTIONS" && menu.Choices.Length == 3 &&
@@ -24,7 +24,8 @@ public partial class NextWorkbench
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
         SetReadingType(LargeType);
         for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(_choiceLabels[0].Text == fullLabel && _choiceLabels[0].GetLineCount() > 2 &&
+        AssertNative(_choiceLabels[0].Text == fullLabel && _choiceButtons[0].AccessibilityName == fullLabel &&
+            _choiceLabels[0].GetLineCount() > 2 &&
             _choiceButtons[1].Visible && _choiceButtons[2].Visible && !_choiceButtons[3].Visible,
             "The modern list lost part of the label or displayed a phantom action.");
         await TestTallChoiceKeysAsync(menu);
@@ -73,7 +74,10 @@ public partial class NextWorkbench
         var viewport = _choiceScroll.GetGlobalRect().Grow(1);
         AssertNative(_choiceLabels[0].GetGlobalRect().End.Y <= viewport.End.Y &&
             _choiceLabels[0].GetGlobalRect().End.Y >= viewport.End.Y - 2,
-            "Repeated keyboard scrolling passed or failed to reach the end of the tall choice.");
+            $"Repeated keyboard scrolling passed or failed to reach the end of the tall choice at {_readingType}: " +
+            $"label={_choiceLabels[0].GetGlobalRect()} selected={selected.GetGlobalRect()} view={viewport} " +
+            $"scroll={_choiceScroll.ScrollVertical} visible={_choiceLabels[0].GetVisibleLineCount()} " +
+            $"lines={_choiceLabels[0].GetLineCount()}.");
         for (int i = 0; i < 10; i++) await Page(Key.Pageup);
         AssertNative(_choiceScroll.ScrollVertical == 0 && selected.HasFocus() &&
             NextBridge.Latest?.SessionId == menu.SessionId && NextBridge.Latest?.RequestId == menu.RequestId &&
@@ -119,6 +123,7 @@ public partial class NextWorkbench
             _input.GetThemeFontSize("font_size") == doubleSize &&
             _choiceLabels[0].Text == fullLabel && !_choiceScroll.GetHScrollBar().Visible &&
             _choiceLabels[0].GetVisibleLineCount() == _choiceLabels[0].GetLineCount() &&
+            action.Grow(1).Encloses(label) &&
             label.Position.X >= scroll.Position.X && label.End.X <= scroll.End.X,
             $"Double-size controls failed to fit: host={host} story={_transcript.GetGlobalRect()} " +
             $"choices={scroll} choice={action} label={label} input={_input.GetGlobalRect()}.");

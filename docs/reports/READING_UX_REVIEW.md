@@ -43,3 +43,7 @@ A fallback badge now says “默认背景” when a scene has no assigned art an
 ## Controller return from reading overlays
 
 History and Appearance accept the mapped controller Cancel action, with B scoped to those panels when the project has no button binding. Appearance cancels the draft, and both restore focus without advancing the original VM. Five native runs use injected Godot joypad events. This is not a physical-controller result and does not imply general controller support. Keyboard Escape, focus traversal and IME cancel stay on their original paths.
+
+## Mixed-script choice and font sample
+
+Appearance now previews a CJK/Latin phrase in the actual selected font alongside a sample choice. The neutral ERB uses a deliberately wrapped choice containing Simplified and Traditional Chinese, English text and spaces, punctuation, one supplementary Han code point and an emoji. The adapter must preserve the complete authored string and its accessibility name while the existing reading and choice flows keep the original numeric action. The mixed-string test exposed a gap between the font measurement and the shaped label’s minimum height. The option now reserves at least the shaped label’s height while preserving the existing sizing allowance so the scroll boundary includes its last line. This checks content and layout, not whether every platform has a glyph for the tested characters.

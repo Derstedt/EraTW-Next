@@ -421,7 +421,10 @@ public partial class NextWorkbench
             Math.Max(1, button.Size.X - 28), _readingType, -1,
             TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound |
             TextServer.LineBreakFlag.Adaptive).Y;
-        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(height + 14)));
+        // The shaped label can require more room than a stand-alone font
+        // measurement, for example when punctuation and fallback glyphs mix.
+        float shapedHeight = label.GetCombinedMinimumSize().Y;
+        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(Math.Max(height + 14, shapedHeight))));
         if (button.CustomMinimumSize != minimum) button.CustomMinimumSize = minimum;
     }
 
