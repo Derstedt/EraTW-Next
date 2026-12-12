@@ -110,6 +110,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true nativeFallback=true') != 1:
         raise RuntimeError('Missing timed input cue acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true') != 1:
+        raise RuntimeError('Missing compact history acceptance evidence.')
     return smoke
 
 

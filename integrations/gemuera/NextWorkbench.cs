@@ -92,7 +92,7 @@ public partial class NextWorkbench : Control
         _hostArea.Resized += SyncNativeRect;
         _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
-        _historyWindow.VisibilityChanged += ApplyNativeInputOwner;
+        _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         _legacyScaleMode = GetWindow().ContentScaleMode;
         ApplyNativeSurface();
         GetTree().AutoAcceptQuit = false;
@@ -324,7 +324,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = !EditingPalette && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
@@ -337,7 +337,7 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
-        bool canChoose = !EditingPalette && !NativeSurfaceActive && !_transitioning && !_closing &&
+        bool canChoose = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !_transitioning && !_closing &&
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
         int count = frame?.Choices.Length ?? 0;
@@ -371,7 +371,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (EditingPalette || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (EditingPalette || ReadingHistory || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

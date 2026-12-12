@@ -309,6 +309,7 @@ public partial class NextWorkbench
             await TestReadingFontAsync(frame);
             await TestShortReadingViewportAsync(frame);
             await TestShortAppearancePreviewAsync(frame);
+            await TestCompactHistoryAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);

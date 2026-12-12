@@ -66,9 +66,9 @@ public partial class NextWorkbench
         var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
         toolbar.AddChild(type);
-        var history = new Button { Text = "历史" };
-        history.Pressed += ShowHistory;
-        toolbar.AddChild(history);
+        _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
+        _historyOpen.Pressed += ShowHistory;
+        toolbar.AddChild(_historyOpen);
         _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生" };
         _inlineToggle.Pressed += () =>
         {
@@ -334,7 +334,7 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || EditingPalette || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || EditingPalette || ReadingHistory || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

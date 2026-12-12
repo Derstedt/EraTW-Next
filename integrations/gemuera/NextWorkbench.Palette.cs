@@ -249,6 +249,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
+        if (ReadingHistory) { RouteHistoryKey(@event); return; }
         if (!EditingPalette || @event is not InputEventKey { Pressed: true } key) return;
         var viewport = GetViewport();
         var focused = viewport.GuiGetFocusOwner();
