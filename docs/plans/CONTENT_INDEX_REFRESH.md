@@ -19,7 +19,8 @@
 复用 Bundle、SourceDocument、readers 和 SQLite；以 SQLite backup 在独立候选中更新。
 旧数据库不改写；候选事务完成、刷盘、no-clobber 发布后才切换现有串行服务的连接。
 未变文件的 ID 保持不变，变化与删除 ID 不复用；generation 不同则旧工具请求明确失败。
-目录检查是可检测竞争，并非跨文件原子快照。后续源码读取仍验证 revision。
+目录/归档先检查元数据，再流式核对候选中所有文件的 revision/size，不能依赖 Windows ctime
+检测同大小/mtime变化。二次读取不重复解析；仍不是跨文件原子快照。后续源码读取仍验证 revision。
 刷新导航不重载/暂停原 VM，不凭静态索引给出合法行动。
 
 ## 设计复核 B：范围与复杂度
