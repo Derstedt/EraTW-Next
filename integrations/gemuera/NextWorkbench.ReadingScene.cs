@@ -7,6 +7,8 @@ public partial class NextWorkbench
 {
     private const int CompactWidth = 920;
     private const int ShortReadingHeight = 440;
+    private const int WideReadingRoomyHeight = 420;
+    private const int WideReadingMaxTrim = 52;
     private const int NormalType = 18;
     private const int LargeType = 23;
     private BoxContainer _sceneLayout = null!;
@@ -27,6 +29,12 @@ public partial class NextWorkbench
     private bool ShortModernReading => _sceneLayout.Vertical &&
         _surfaceMode == SurfaceMode.Reading && _modern.Size.Y < ShortReadingHeight;
     private bool StoryPriorityLayout => ShortModernReading && _readingType >= 2 * NormalType;
+
+    // A shared pixel budget for padding and choices, released one pixel at a time.
+    // A binary short/tall switch would steal space back from the passage as the window grows.
+    private int WideReadingTrim => !_sceneLayout.Vertical && _surfaceMode == SurfaceMode.Reading
+        ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _modern.Size.Y), 0, WideReadingMaxTrim) : 0;
+    private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
     private sealed record ChoiceIntent(NativeFrame Frame, string Value);
 
@@ -306,7 +314,9 @@ public partial class NextWorkbench
         _stageEyebrow.Visible = !shortReading;
         _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
         _readingColumn.AddThemeConstantOverride("separation", storyPriority ? 4 : shortReading ? 6 : 8);
-        _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : 152);
+        int wideTrim = WideReadingTrim;
+        int wideChoiceHeight = 152 - (wideTrim - 2 * WideRailInsetTrim(wideTrim));
+        _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : wideChoiceHeight);
         PaintStageCaption();
     }
 

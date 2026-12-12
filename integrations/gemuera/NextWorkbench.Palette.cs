@@ -241,7 +241,8 @@ public partial class NextWorkbench
     {
         bool narrow = _sceneLayout.Vertical;
         int side = narrow ? 22 : 34;
-        int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 : 26;
+        int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
+            26 - WideRailInsetTrim(WideReadingTrim);
         if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600)
         {
             var font = _transcript.GetThemeFont("normal_font");

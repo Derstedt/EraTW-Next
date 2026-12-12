@@ -166,6 +166,7 @@ public partial class NextWorkbench
         var choice = _choiceButtons.First(b => b.Visible && !b.Disabled);
         choice.GrabFocus();
         SetReadingType(LargeType);
+        await TestShortWideReadingViewportAsync(waiting, choice);
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
         var host = _hostArea.GetGlobalRect().Grow(1);
         var passage = _transcript.GetGlobalRect();
@@ -192,6 +193,49 @@ public partial class NextWorkbench
         AssertNative(!_sceneLayout.Vertical && choice.HasFocus(), "Returning wide lost layout or focus.");
         SetReadingType(NormalType);
         GD.Print("ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true");
+    }
+
+    private async Task TestShortWideReadingViewportAsync(NativeFrame waiting, Button choice)
+    {
+        async Task<float> Check(int width, int height)
+        {
+            var size = new Vector2I(width, height);
+            await ResizeReadingFixtureAsync(size);
+            var host = _hostArea.GetGlobalRect().Grow(1);
+            var passage = _transcript.GetGlobalRect();
+            var choices = _choiceScroll.GetGlobalRect();
+            AssertNative(GetWindow().Size == size && _sceneLayout.Vertical == (width < 920) &&
+                host.Encloses(passage) && passage.Size.Y >= 72 &&
+                host.Encloses(choices) && choices.Grow(1).Encloses(choice.GetGlobalRect()) &&
+                host.Encloses(_input.GetGlobalRect()) && host.Encloses(_send.GetGlobalRect()),
+                $"Reading space at {size} (surface {_modern.Size.Y}): passage={passage.Size.Y}, " +
+                $"choices={choices.Size.Y}; expected at least 72 px of passage and visible controls.");
+            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == LargeType &&
+                choice.HasFocus() && NextBridge.Latest?.SessionId == waiting.SessionId &&
+                NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+                $"Resizing to {size} changed large type, focus or the native request.");
+            return passage.Size.Y;
+        }
+
+        var narrow = await Check(919, 420);
+        float previous = await Check(920, 420), shortest = previous;
+        // Exercise each integer height so trimming cannot introduce a second hidden breakpoint.
+        for (int height = 421; height <= 500; height++)
+        {
+            float current = await Check(920, height);
+            AssertNative(current >= previous, $"Growing to 920×{height} shrank the passage: {previous} → {current}.");
+            previous = current;
+        }
+        await Check(1024, 420);
+        await Check(1280, 420);
+        await Check(1280, 500);
+        AssertNative(_choiceScroll.Size.Y == 152 &&
+            _readingRail.GetThemeStylebox("panel").ContentMarginTop == 26,
+            "Normal-height wide reading did not restore its usual spacing.");
+        AssertNative(await Check(920, 420) == shortest && await Check(919, 420) == narrow,
+            "Shrinking back did not restore the prior reading layout.");
+        GD.Print($"ERATW_SHORT_WIDE_READING:PASS passage920x420={shortest} passage920x500={previous} " +
+            "monotonic=true sameVM=true");
     }
 
     private async Task TestAppearanceKeyboardAsync(NativeFrame waiting)
