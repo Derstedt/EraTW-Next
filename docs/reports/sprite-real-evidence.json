@@ -1,0 +1,226 @@
+{
+  "sources": {
+    "era": {
+      "tables_total": 33,
+      "tables_parsed": 33,
+      "definitions": 8933,
+      "declared_frames": 8969,
+      "optional_definitions": 140,
+      "animations": 8,
+      "strict_decoded_definitions": 8794,
+      "strict_decoded_frames": 8830,
+      "strict_failures": 139,
+      "failure_bounds": 40,
+      "explicit_pad_decoded": 40,
+      "failure_resource": 98,
+      "failure_image": 1
+    },
+    "sandbox": {
+      "tables_total": 161,
+      "tables_parsed": 161,
+      "definitions": 4254,
+      "declared_frames": 4254,
+      "optional_definitions": 7,
+      "animations": 0,
+      "strict_decoded_definitions": 4254,
+      "strict_decoded_frames": 4254
+    }
+  },
+  "elapsed_seconds": 17.950371528000005,
+  "runtime_validation": "not-performed",
+  "redistribution_authorized": false,
+  "timings": [
+    {
+      "manifest_sha256": "a948b398085a57623b5e81ad4c8f7cea00974051f09b7118a95c16568c26259e",
+      "sprites": 4,
+      "frames": 4,
+      "previews": 3,
+      "images": 7,
+      "png_bytes": 557791,
+      "elapsed_seconds": 0.16590762600003472,
+      "runtime_validation": "not-performed",
+      "redistribution_authorized": false
+    },
+    {
+      "manifest_sha256": "a948b398085a57623b5e81ad4c8f7cea00974051f09b7118a95c16568c26259e",
+      "sprites": 4,
+      "frames": 4,
+      "previews": 3,
+      "images": 7,
+      "png_bytes": 557791,
+      "elapsed_seconds": 0.17519202400012546,
+      "runtime_validation": "not-performed",
+      "redistribution_authorized": false
+    },
+    {
+      "manifest_sha256": "a948b398085a57623b5e81ad4c8f7cea00974051f09b7118a95c16568c26259e",
+      "sprites": 4,
+      "frames": 4,
+      "previews": 3,
+      "images": 7,
+      "png_bytes": 557791,
+      "elapsed_seconds": 0.18091995899999347,
+      "runtime_validation": "not-performed",
+      "redistribution_authorized": false
+    }
+  ],
+  "median_export_seconds": 0.17519202400012546,
+  "input_sha256": {
+    "era": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "sandbox": "bf7b5fb823b2f6bf25dbb35f5529e585db10eb2b09b4d335cdb1d0229dc448bd"
+  },
+  "input_archives_unchanged": true,
+  "environment": {
+    "python": "3.13.5",
+    "system": "Linux",
+    "pillow": "12.3.0"
+  },
+  "code_sha256": {
+    "benchmark_sprites.py": "f30cdd3a5ca283ca63379a32f2f0dba2ee65422cab2e4f6491650b7ed8da9eae",
+    "sprites.py": "cef7f59e19f917452acbf5472db25d67a737b220560f9f1ba44c9afd923092ca",
+    "sprite_assets.py": "47c2bdc4ee0770a4a61a61adf79073488c5670177a3d4ae436d2f7d635b99ca1",
+    "readers.py": "cd9ee47ada6b4097fc35a37b1b8fc03b2a73dbe933396485a97000440306197c",
+    "raster.py": "797cd905db4b2d147040ebcec2fb1e81b72d8b22ad318c332ff6b890dacaf5e8",
+    "pck.py": "e32f21501e0309279f6f96c5417d27aa59770a27f06c7411d74e487f6acc1ce0"
+  },
+  "base": {
+    "pr": 32,
+    "commit": "58a43acc14830e78aa5c39a0717e2c7a8d6b81d7",
+    "tree": "810805bd89eb7c746430e935f814650deb2f5928"
+  },
+  "failure_split": [
+    {
+      "code": "bounds",
+      "optional": false,
+      "count": 6
+    },
+    {
+      "code": "bounds",
+      "optional": true,
+      "count": 34
+    },
+    {
+      "code": "image",
+      "optional": false,
+      "count": 1
+    },
+    {
+      "code": "resource",
+      "optional": false,
+      "count": 89
+    },
+    {
+      "code": "resource",
+      "optional": true,
+      "count": 9
+    }
+  ],
+  "failure_list_sha256": "c2e7186604d08544e37e44cb08983c7356e9e03a81f22ff77b0a6ab6a7b54a65",
+  "independent_pixels": {
+    "method": "CSV source lines parsed independently; NumPy array slicing; scalar source-over formula (no SpriteReader/compose use)",
+    "slices": {
+      "era_standing": {
+        "size": [
+          180,
+          180
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "exact_rgba": true,
+        "pixel_sha256": "1fa1dfff4dadc1624832e0ffcfe8214592a804b4fe58fe7e294cb891627353f9"
+      },
+      "sandbox_standing": {
+        "size": [
+          600,
+          600
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "exact_rgba": true,
+        "pixel_sha256": "7815e76ed845c5d2cf11eeef315cc2e81df94e4066749610f9a3ae5ac2d74dde"
+      },
+      "sandbox_clothed": {
+        "size": [
+          409,
+          512
+        ],
+        "offset": [
+          91,
+          88
+        ],
+        "exact_rgba": true,
+        "pixel_sha256": "c923bd95cc67614e17ca5e052cf089befe2334d23c577b4a60de8b75e07d0b77"
+      },
+      "sandbox_expression": {
+        "size": [
+          94,
+          61
+        ],
+        "offset": [
+          248,
+          209
+        ],
+        "exact_rgba": true,
+        "pixel_sha256": "8c43bd48fb488ad710879f7f121a6769277542653731c07ca13cce3c86da9d5c"
+      }
+    },
+    "previews": {
+      "clothed_layers": {
+        "full_max_channel_delta": 0,
+        "visible_max_channel_delta": 0,
+        "different_channels": 0
+      },
+      "era_standing": {
+        "full_max_channel_delta": 0,
+        "visible_max_channel_delta": 0,
+        "different_channels": 0
+      },
+      "sandbox_standing": {
+        "full_max_channel_delta": 0,
+        "visible_max_channel_delta": 0,
+        "different_channels": 0
+      }
+    }
+  },
+  "reader_equivalence": {
+    "baseline": "PR32 original readers.py loaded separately",
+    "tables": 33,
+    "records": 8977,
+    "exact_equal": true
+  },
+  "local_tests": {
+    "methods": 245,
+    "passed": 243,
+    "skipped": 2,
+    "skip_reasons": [
+      "Windows-specific",
+      "separate actual >4GiB test"
+    ],
+    "new_methods": 31,
+    "resource_warning": "error"
+  },
+  "combined_tests": {
+    "base": "ee10100b46e3e9a26c3b0345a0818f363d6dbac1",
+    "base_tree": "04cc38e2a4f3dfc8616d547db380a6faef30ac03",
+    "plus": "PR32 additions and this patch",
+    "methods": 281,
+    "passed": 279,
+    "skipped": 2,
+    "scope": "Python only; not dot UI/Godot combination"
+  },
+  "new_remote_ci": "query exact final PR commit; not yet run when this report was written",
+  "private_output_not_distributed": true,
+  "not_verified": [
+    "Godot/GPU sprite presentation",
+    "runtime character/clothing selection",
+    "native draw/Skia equivalence",
+    "public schema",
+    "more image codecs",
+    "model calls",
+    "redistribution permission"
+  ]
+}
