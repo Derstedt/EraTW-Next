@@ -196,7 +196,11 @@ public partial class NextWorkbench : Control
             GD.PushError("Local native control stopped: " + controlFailure);
         }
         var journal = NextBridge.Journal;
-        if (journal is null) return;
+        if (journal is null)
+        {
+            _timedInputNotice.Hide();
+            return;
+        }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         bool worked = false;
         try
@@ -256,6 +260,7 @@ public partial class NextWorkbench : Control
         }
         finally
         {
+            RenderTimedInputNotice();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
             if (_test && worked) _projectionSamples.Add(elapsed);

@@ -423,6 +423,7 @@ public partial class NextWorkbench
             }
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
+            frame = await TestTimedCueAsync(frame);
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             frame = await TestInlineNativeAsync(frame);

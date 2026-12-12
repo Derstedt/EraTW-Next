@@ -10,7 +10,12 @@ internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
     bool RequiresLegacy, string SourceFile, int SourceLine, string FunctionName,
-    bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null);
+    bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
+{
+    // UI-only observation. Preserve the wire and journal contracts.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool AuthorShowsTimer { get; init; }
+}
 internal sealed record NativeSource(string File, int Line, string Function);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,

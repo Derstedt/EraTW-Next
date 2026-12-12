@@ -12,7 +12,7 @@ public partial class NextWorkbench
     private BoxContainer _sceneLayout = null!;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
-    private Label _stageEyebrow = null!;
+    private Label _stageEyebrow = null!, _timedInputNotice = null!;
     private VBoxContainer _readingColumn = null!;
     private Label _stageTitle = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
@@ -56,6 +56,13 @@ public partial class NextWorkbench
         _wordmark = new Label { Text = "ERA  /  TW", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _wordmark.AddThemeFontSizeOverride("font_size", 16);
         toolbar.AddChild(_wordmark);
+        _timedInputNotice = new Label
+        {
+            Name = "TimedInputNotice", Text = "限时输入", Visible = false, MouseFilter = MouseFilterEnum.Ignore
+        };
+        _timedInputNotice.AddThemeFontSizeOverride("font_size", 14);
+        _frameTextLabels.Add(_timedInputNotice);
+        toolbar.AddChild(_timedInputNotice);
         var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
         toolbar.AddChild(type);
@@ -265,6 +272,19 @@ public partial class NextWorkbench
         _readingColumn.AddThemeConstantOverride("separation", shortReading ? 6 : 8);
         _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : 152);
         PaintStageCaption();
+    }
+
+    private void RenderTimedInputNotice()
+    {
+        // Use only the in-process flag from the matching currently presented
+        // request. TimeoutMs is the configured duration, not a clock.
+        var live = NextBridge.Latest;
+        bool visible = !NativeSurfaceActive && !_transitioning && !_closing &&
+            _presentationFailure is null &&
+            live is { Ended: false, RequestId: >= 0, AuthorShowsTimer: true } &&
+            live.InputType is not ("Void" or "PrimitiveMouseKey") &&
+            _shown?.SessionId == live.SessionId && _shown.RequestId == live.RequestId;
+        if (_timedInputNotice.Visible != visible) _timedInputNotice.Visible = visible;
     }
 
     private void PageChoices(bool backwards)

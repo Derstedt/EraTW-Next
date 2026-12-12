@@ -83,6 +83,9 @@ internal sealed partial class EmueraConsole
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
             code?.ParentLabelLine?.LabelName ?? "",
             Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
-            World: NativeObservation.Capture());
+            World: NativeObservation.Capture())
+        {
+            AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
+        };
     }
 }
