@@ -277,6 +277,7 @@ public partial class NextWorkbench
         _readingType = size;
         _transcript.AddThemeFontSizeOverride("normal_font_size", size);
         _fontSample.AddThemeFontSizeOverride("font_size", size);
+        _previewChoice.AddThemeFontSizeOverride("font_size", size);
         _input.AddThemeFontSizeOverride("font_size", size);
         for (int i = 0; i < _choiceLabels.Length; i++)
         {

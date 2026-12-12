@@ -23,6 +23,9 @@ public partial class NextWorkbench
     private PanelContainer _toolbarShell = null!, _stageCaption = null!, _themeDrawer = null!;
     private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!;
     private Control[] _paletteTabOrder = [];
+    private PanelContainer _compactPreview = null!, _previewChoiceTile = null!;
+    private VBoxContainer _compactPreviewColumn = null!;
+    private Label _previewHeading = null!, _previewChoice = null!;
     private Label _themeStatus = null!, _wordmark = null!;
     private Color? _legacySceneColor;
     private readonly List<Label> _frameTextLabels = new(), _railAccentLabels = new();
@@ -92,16 +95,23 @@ public partial class NextWorkbench
         _themeDrawer.AddChild(column);
         _themeStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         column.AddChild(_themeStatus);
+        var body = new HBoxContainer();
+        body.AddThemeConstantOverride("separation", 14);
+        column.AddChild(body);
+        var editors = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        body.AddChild(editors);
         var row = new HBoxContainer();
-        column.AddChild(row);
+        editors.AddChild(row);
         _themePaper = new Button { Name = "PalettePaper", Text = WarmPaper.Name, ToggleMode = true };
         _themeNight = new Button { Name = "PaletteNight", Text = BlueHour.Name, ToggleMode = true };
         _themePaper.Pressed += () => PreviewPalette(WarmPaper);
         _themeNight.Pressed += () => PreviewPalette(BlueHour);
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
-        BuildAccentEditor(column);
-        BuildReadingFontEditor(column);
+        BuildAccentEditor(editors);
+        BuildReadingFontEditor(editors);
+        BuildCompactPreview(body);
+        GetWindow().SizeChanged += ReflowAppearancePreview;
         var actions = new HBoxContainer();
         column.AddChild(actions);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
@@ -116,6 +126,42 @@ public partial class NextWorkbench
         actions.AddChild(cancel);
         _paletteTabOrder = [_themePaper, _themeNight, _accentInput, _accentReset,
             _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
+    }
+
+    private void BuildCompactPreview(HBoxContainer body)
+    {
+        _compactPreview = new PanelContainer
+        {
+            Name = "PaletteReadingPreview", Visible = false, CustomMinimumSize = new Vector2(228, 0),
+            SizeFlagsVertical = SizeFlags.ShrinkCenter, MouseFilter = MouseFilterEnum.Ignore
+        };
+        body.AddChild(_compactPreview);
+        _compactPreviewColumn = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _compactPreviewColumn.AddThemeConstantOverride("separation", 8);
+        _compactPreview.AddChild(_compactPreviewColumn);
+        _previewHeading = new Label { Text = "阅读预览", MouseFilter = MouseFilterEnum.Ignore };
+        _previewHeading.AddThemeFontSizeOverride("font_size", 14);
+        _compactPreviewColumn.AddChild(_previewHeading);
+        _previewChoiceTile = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _compactPreviewColumn.AddChild(_previewChoiceTile);
+        _previewChoice = new Label
+        {
+            Name = "PaletteChoiceSample", Text = "沿河走走",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart, MouseFilter = MouseFilterEnum.Ignore
+        };
+        _previewChoiceTile.AddChild(_previewChoice);
+    }
+
+    private void ReflowAppearancePreview()
+    {
+        var size = GetWindow().Size;
+        // Leave the original in-line sample in place unless there is room for
+        // a second column and the game transcript would be crowded below.
+        bool showCard = EditingPalette && size.X >= 660 && size.Y < 480;
+        if (showCard == _compactPreview.Visible) return;
+        _fontSample.Reparent(showCard ? _compactPreviewColumn : _fontEditorRow, keepGlobalTransform: false);
+        if (showCard) _compactPreviewColumn.MoveChild(_fontSample, 1);
+        _compactPreview.Visible = showCard;
     }
 
     private void PreviewPalette(ReadingPalette palette)
@@ -158,6 +204,13 @@ public partial class NextWorkbench
         _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
         PaintStageCaption();
         _themeDrawer.AddThemeStyleboxOverride("panel", Surface(p.Rail, 14, 8));
+        _compactPreview.AddThemeStyleboxOverride("panel", Surface(p.Rail, 12, 10));
+        var previewFrame = (StyleBoxFlat)_compactPreview.GetThemeStylebox("panel");
+        previewFrame.BorderColor = FocusAccent(p);
+        previewFrame.BorderWidthLeft = 3;
+        _previewHeading.AddThemeColorOverride("font_color", RailAccent(p));
+        _previewChoiceTile.AddThemeStyleboxOverride("panel", Surface(p.Button, 10, 5));
+        ReflowAppearancePreview();
         _wordmark.AddThemeColorOverride("font_color", ChromeAccent(p));
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
         foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", RailAccent(p));

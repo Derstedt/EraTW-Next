@@ -18,6 +18,7 @@ public partial class NextWorkbench
     private BodyTypeface CurrentTypeface => EditingPalette ? _draftTypeface : _appliedTypeface;
     private ResolvedTypeface _sansTypeface = null!, _serifTypeface = null!;
     private Font? _displayedBodyFont;
+    private HBoxContainer _fontEditorRow = null!;
     private Button _fontSans = null!, _fontSerif = null!;
     private Label _fontHint = null!, _fontSample = null!;
 
@@ -49,7 +50,7 @@ public partial class NextWorkbench
 
     private void BuildReadingFontEditor(VBoxContainer column)
     {
-        var row = new HBoxContainer();
+        var row = _fontEditorRow = new HBoxContainer();
         column.AddChild(row);
         row.AddChild(new Label { Text = "阅读字体" });
         _fontSans = new Button { Name = "PaletteFontSans", Text = "黑体", ToggleMode = true };
@@ -91,6 +92,7 @@ public partial class NextWorkbench
         _displayedBodyFont = resolved.Font;
         _transcript.AddThemeFontOverride("normal_font", resolved.Font);
         _fontSample.AddThemeFontOverride("font", resolved.Font);
+        _previewChoice.AddThemeFontOverride("font", resolved.Font);
         for (int i = 0; i < _choiceLabels.Length; i++)
         {
             _choiceLabels[i].AddThemeFontOverride("font", resolved.Font);
