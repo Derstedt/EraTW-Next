@@ -27,6 +27,7 @@ public partial class NextWorkbench
             _choiceButtons[1].Visible && _choiceButtons[2].Visible && !_choiceButtons[3].Visible,
             "The modern list lost part of the label or displayed a phantom action.");
         await TestTallChoiceKeysAsync(menu);
+        await TestStoryKeyboardAsync(menu);
         await ProbeDoubleSizeReadingAsync(menu, fullLabel);
         _choiceButtons[0].GrabFocus();
         PushEnter();
@@ -131,6 +132,7 @@ public partial class NextWorkbench
             $"viewport={_choiceScroll.Size.Y:0} choice={action.Size.Y:0} " +
             $"lines={_choiceLabels[0].GetLineCount()} scroll={_choiceScroll.ScrollVertical}");
         await TestTallChoiceKeysAsync(menu);
+        await TestStoryKeyboardAsync(menu);
         SetReadingType(LargeType);
         _choiceScroll.ScrollVertical = 0;
         await Settle();

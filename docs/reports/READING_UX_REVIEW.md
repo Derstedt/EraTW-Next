@@ -16,4 +16,6 @@ The Linux headless Godot 4.7 harness temporarily applied 36 px (twice the 18 px 
 
 The initial geometry probe set the scroll offset directly. A separate keyboard check now exercises the visible Page Up / Page Down prompt at both 23 and 36 px. Page keys travel through the focused tall action with a small overlap, stop at its ends, and neither submit nor move focus. The prompt hides when focus moves to a short choice; normal Enter still routes the original native selection.
 
+The overflowing story itself now presents the same keys on its heading while focused, with a theme-colored [RichTextLabel focus outline](https://docs.godotengine.org/en/stable/classes/class_richtextlabel.html#class-richtextlabel-theme-style-focus). This reuses Godot’s existing keyboard scrolling rather than intercepting input. At both 23 and 36 px, the fixture verifies Shift+Tab from actions to story, reading earlier and latest text, and Tab back without sending a VM decision.
+
 **The public presets remain 18/23 px.** At 36 px the story region above the options was only 66 px high, and these are layout/keyboard tests for synthetic content, not evidence of comfortable reading on a physical display. Before adding the setting, verify extended narrative, long menus, glyph legibility and assistive technology on a real display.

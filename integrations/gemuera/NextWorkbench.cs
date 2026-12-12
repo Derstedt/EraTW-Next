@@ -324,6 +324,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
+        UpdateStoryKeyCue();
         bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         string? type = _shown?.InputType;

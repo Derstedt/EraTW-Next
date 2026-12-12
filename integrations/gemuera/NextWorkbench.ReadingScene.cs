@@ -14,7 +14,7 @@ public partial class NextWorkbench
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
     private VBoxContainer _readingColumn = null!;
-    private Label _stageTitle = null!, _actionHeading = null!, _inlineNativeNotice = null!;
+    private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
     private HBoxContainer _pager = null!;
@@ -188,7 +188,7 @@ public partial class NextWorkbench
         var column = _readingColumn = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
-        var title = new Label { Text = "叙事记录" };
+        var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);
         column.AddChild(title);
@@ -200,6 +200,10 @@ public partial class NextWorkbench
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         column.AddChild(_transcript);
+        _transcript.AccessibilityName = "叙事记录";
+        _transcript.FocusEntered += UpdateStoryKeyCue;
+        _transcript.FocusExited += () => SetStoryKeyCue(false);
+        _transcript.GetVScrollBar().Changed += UpdateStoryKeyCue;
 
         _inlineNativeNotice = new Label
         {
@@ -333,6 +337,24 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontSizeOverride("font_size", size);
             MeasureChoice(i);
         }
+    }
+
+    private void UpdateStoryKeyCue()
+    {
+        if (_transcript is null || _storyHeading is null) return;
+        var scroll = _transcript.GetVScrollBar();
+        SetStoryKeyCue(_surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+            _transcript.IsVisibleInTree() && _transcript.HasFocus() &&
+            scroll.MaxValue - scroll.MinValue > scroll.Page + 1);
+    }
+
+    private void SetStoryKeyCue(bool visible)
+    {
+        const string title = "叙事记录", keys = "Page Up / Page Down 翻读正文";
+        var text = visible ? title + " · " + keys : title;
+        if (_storyHeading.Text == text) return;
+        _storyHeading.Text = text;
+        _transcript.AccessibilityDescription = visible ? keys : "";
     }
 
     private bool IsTallFocusedChoice(Button button) =>

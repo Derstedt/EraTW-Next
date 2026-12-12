@@ -200,6 +200,11 @@ public partial class NextWorkbench
     {
         var p = CurrentPalette;
         SetThemeRoles(_readingTheme, p);
+        var storyFocus = Surface(Colors.Transparent);
+        storyFocus.BorderColor = FocusAccent(p);
+        storyFocus.SetBorderWidthAll(3);
+        storyFocus.SetExpandMarginAll(3);
+        _transcript.AddThemeStyleboxOverride("focus", storyFocus);
         _toolbarShell.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 7));
         _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
         _sceneStage.AddThemeStyleboxOverride("panel", Surface(p.Frame));
