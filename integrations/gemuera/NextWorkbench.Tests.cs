@@ -271,6 +271,27 @@ public partial class NextWorkbench
         return restored;
     }
 
+    private async Task AssertBackdropAsync(NativeFrame frame, Color? expected)
+    {
+        if (!OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--next-background-map="))) return;
+        AssertNative(FindChild("SceneBackgroundImage", true, false) is TextureRect,
+            "Configured background has no stage texture target.");
+        var image = (TextureRect)FindChild("SceneBackgroundImage", true, false)!;
+        await WaitForPresentationAsync(frame);
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            if (expected is null && image.Texture is null) return;
+            if (expected is not null && image.Texture is { } texture && !texture.GetSize().IsEqualApprox(Vector2.Zero))
+            {
+                using var pixels = texture.GetImage();
+                if (pixels is not null && pixels.GetPixel(0, 0).IsEqualApprox(expected.Value)) return;
+            }
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        } while (timeout.Elapsed.TotalSeconds < 4);
+        throw new InvalidOperationException("Stage background did not match the current native observation.");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -279,6 +300,7 @@ public partial class NextWorkbench
             string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
+            await AssertBackdropAsync(frame, new Color("#c0382c"));
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);
@@ -344,7 +366,19 @@ public partial class NextWorkbench
             frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome) &&
                 f.SessionId != nextMenu.SessionId);
             var initial = frame;
+            await AssertBackdropAsync(frame, new Color("#c0382c"));
+            var lateA = _backdropProfile is { } profile
+                ? ReadBackdrop(new BackdropJob(_backdropGeneration, System.IO.Path.Combine(profile.Folder, "a.png")))
+                : null;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
+            await AssertBackdropAsync(frame, new Color("#245ca0"));
+            if (lateA is not null)
+            {
+                AssertNative(lateA.Bytes is not null, "Stale result test has no actual A pixels.");
+                var current = _localBackdrop.Texture;
+                ApplyBackdropResult(lateA);
+                AssertNative(ReferenceEquals(current, _localBackdrop.Texture), "Late A replaced current B.");
+            }
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, initial.Revision, "10"),
                 "Stale request accepted after the interpreter advanced.");
             var beforeInvalid = frame;
@@ -361,6 +395,22 @@ public partial class NextWorkbench
             frame = await Act(frame, "访客🙂", "NEXT_NAMED:访客🙂");
             frame = await Act(frame, "30", "NEXT_SAVED:");
             frame = await Act(frame, "10", "NEXT_STATE:20:");
+            await AssertBackdropAsync(frame, null);
+            if (lateA is not null)
+            {
+                ApplyBackdropResult(lateA);
+                AssertNative(_localBackdrop.Texture is null && _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal),
+                    "A stale read replaced the unmapped fallback.");
+                frame = await Act(frame, "10", "NEXT_STATE:30:");
+                await AssertBackdropAsync(frame, null);
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) && timeout.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) &&
+                    _localBackdrop.Texture is null && frame.SessionId == initial.SessionId,
+                    "Missing file did not leave usable same-session fallback.");
+                GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true");
+            }
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
             frame = await Act(frame, "50", "NEXT_TIMEOUT");

@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import struct
+import zlib
 
 OWN_ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,11 +59,31 @@ def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
     return records["SMOKE"]
 
 
+def write_backdrop_probe(root: Path) -> tuple[Path, Path]:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    for name, color in (("a.png", bytes.fromhex("c0382c")), ("b.png", bytes.fromhex("245ca0"))):
+        (root / name).write_bytes(b"\x89PNG\r\n\x1a\n" +
+                                  chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
+                                  chunk(b"IDAT", zlib.compress(b"\x00" + color)) + chunk(b"IEND", b""))
+    profile = root / "backdrops.json"
+    profile.write_text(json.dumps({"observation": "fixture_scene", "scenes": {"0": "a.png", "10": "b.png", "30": "missing.png"}}),
+                       encoding="utf-8")
+    watch = root / "watch.json"
+    watch.write_text(json.dumps([{"Key": "master", "Variable": "MASTER", "Indices": [0]},
+                                 {"Key": "fixture_scene", "Variable": "FLAG", "Indices": [0]}]), encoding="utf-8")
+    return profile, watch
+
+
 def execute(executable: str, project: Path, game: Path, expected: str) -> dict:
-    result = subprocess.run([
-        executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
-        '--', '--next-self-test', '--game-root=' + str(game), '--expected-welcome=' + expected
-    ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
+    with tempfile.TemporaryDirectory(prefix="eratw-backdrop-probe-") as assets:
+        profile, watch = write_backdrop_probe(Path(assets))
+        result = subprocess.run([
+            executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
+            '--', '--next-self-test', '--game-root=' + str(game), '--expected-welcome=' + expected,
+            '--next-watch=' + str(watch), '--next-background-map=' + str(profile)
+        ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
     return validate_run(result)

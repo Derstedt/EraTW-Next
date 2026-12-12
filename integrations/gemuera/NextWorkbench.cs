@@ -82,6 +82,9 @@ public partial class NextWorkbench : Control
         };
         _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
+        const string backgroundArg = "--next-background-map=";
+        ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
+            ?[backgroundArg.Length..]);
         // Keep the same parent and same subtree for the lifespan of the VM.
         // Later sibling order also makes the native overlay receive the hit.
         _hostArea.AddChild(_native);
@@ -208,6 +211,7 @@ public partial class NextWorkbench : Control
                 _reader = new PresentationCursor(journal);
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
+                ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
             }
@@ -230,6 +234,7 @@ public partial class NextWorkbench : Control
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
+            PumpBackdrop();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
@@ -284,6 +289,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();

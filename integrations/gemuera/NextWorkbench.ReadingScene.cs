@@ -164,6 +164,15 @@ public partial class NextWorkbench
         };
         canvas.AddChild(art);
         art.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _localBackdrop = new TextureRect
+        {
+            Name = "SceneBackgroundImage",
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        canvas.AddChild(_localBackdrop);
+        _localBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var captionPanel = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
             Position = new Vector2(18, 12) };
         captionPanel.AddThemeStyleboxOverride("panel", Surface(FrameInk, 14, 8));
@@ -183,6 +192,11 @@ public partial class NextWorkbench
             AllowSystemFallback = true
         });
         masthead.AddChild(_stageTitle);
+        _backdropNotice = new Label { Visible = false, Name = "SceneBackgroundNotice",
+            MouseFilter = MouseFilterEnum.Ignore };
+        _backdropNotice.AddThemeColorOverride("font_color", ScenePaper);
+        _backdropNotice.AddThemeFontSizeOverride("font_size", 13);
+        masthead.AddChild(_backdropNotice);
         _sceneAccent = new ColorRect { Color = SceneCopper, CustomMinimumSize = new Vector2(46, 2),
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddChild(_sceneAccent);
