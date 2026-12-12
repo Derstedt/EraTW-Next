@@ -43,7 +43,9 @@ class Bundle:
             try:
                 members = {}
                 for item in self.archive.infolist():
-                    name = canonical(item.filename.rstrip("/"))
+                    # Validate the archive spelling, before ZipInfo sanitizes NULs
+                    # or Windows separators into a different apparent member.
+                    name = canonical(item.orig_filename.rstrip("/"))
                     if stat.S_ISLNK(item.external_attr >> 16):
                         raise AuthoringError("path", "ZIP contains a symbolic link.")
                     if not item.is_dir():

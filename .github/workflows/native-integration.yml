@@ -2,9 +2,9 @@ name: Real gEmuera integration
 on:
   push:
     branches: [feat/foundation-integration, feat/T13-native-presentation]
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -65,3 +65,5 @@ jobs:
         run: python tools/ci/godot.py install
       - name: Execute real ERB, history, restart, save/load and authoring preview
         run: python tools/ci/native.py .local/gemuera
+      - name: Execute actual MCP, guarded choice, timed redisplay and native restart
+        run: python tools/ci/native_control.py .local/gemuera

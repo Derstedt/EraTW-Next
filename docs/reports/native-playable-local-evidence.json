@@ -1,0 +1,217 @@
+{
+  "implementationCommit": "1c58aa4073ccbbef6f9dd182a4f0dcac10de247c",
+  "zipNameFixCommit": "41ed576c7d1719a6b512c46019b9e3e28ab42f3c",
+  "testedCodeTree": "f53c599ccabf5bf3ceff13ae578e0092f05cb712",
+  "upstream": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "source": {
+    "bytes": 123472854,
+    "sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "selfReportedVersion": "4.910 / CH2024.01",
+    "verifiedLatest": false
+  },
+  "localPlatform": "Linux x86_64; .NET SDK 9.0.321; Godot 4.7 Mono; software OpenGL llvmpipe/Xvfb for visual check",
+  "privateGame": {
+    "nativeNewGame": true,
+    "characters": 160,
+    "gameBaseCode": 7153,
+    "move": {
+      "from": 53,
+      "to": 22,
+      "nativeCommand": 400
+    },
+    "talk": {
+      "nativeCommand": 300,
+      "sourceFunction": "M_KOJO_MESSAGE_COM_K68_300_1",
+      "timeBefore": 432,
+      "timeAfter": 442
+    },
+    "saveLoad": {
+      "sameObservedWorld": true,
+      "newSession": true,
+      "fieldCount": 8,
+      "fields": {
+        "master": 0,
+        "target": 68,
+        "day": 1,
+        "time": 442,
+        "selectedCommand": 300,
+        "masterLocation": 22,
+        "targetLocation": 22,
+        "mainMap": 0
+      },
+      "characterCount": 160,
+      "saveBytes": 331682,
+      "saveSha256": "bfd8cd8397335da37dfd3b2187199ac2c2c70e7f389fa67fc66244ef8c1949aa",
+      "crossEngineTested": false,
+      "allSaveFieldsCompared": false
+    },
+    "sourceIntegrity": {
+      "checkedFiles": 4335,
+      "unchanged": 4335,
+      "missingOrChanged": 0,
+      "scope": [
+        "ERB",
+        "CSV",
+        "resources",
+        "lang"
+      ]
+    },
+    "visualCheck": {
+      "nativeMapVisible": true,
+      "nativePortraitVisible": true,
+      "modernAvgTested": false,
+      "hardwareGpu": false,
+      "viewportLayoutPassed": false,
+      "audioPassed": false
+    },
+    "separateMcpTimedMenu": {
+      "beforeRequest": 656,
+      "laterRequest": 661,
+      "sleepSeconds": 0.6,
+      "sameDecisionGuard": true,
+      "rawExpiredRejected": true,
+      "choiceQueued": true,
+      "duplicateRejected": true
+    },
+    "privateContentUploaded": false
+  },
+  "unitLocal": {
+    "pythonMethods": 184,
+    "passed": 182,
+    "skipped": 2,
+    "skipScopes": [
+      "Windows handle-specific case",
+      "actual >4 GiB member separately run in CI"
+    ],
+    "presentationMethods": 17,
+    "presentationPassed": 17,
+    "runtimeAttempt": {
+      "status": "build-blocked",
+      "error": "NETSDK1045",
+      "availableSdk": "9.0.321",
+      "requiredTarget": "net10.0",
+      "ciScope": "Foundation workflow is separate and passed remotely"
+    }
+  },
+  "neutralNativeLocal": {
+    "runs": [
+      {
+        "elapsedMs": 3883.8941,
+        "renderedFrames": 22,
+        "maximumProjectionMs": 38.7276,
+        "maximumWorkerReadMs": 11.4996,
+        "maximumApplyMs": 0.892,
+        "maximumRenderMs": 38.5814,
+        "projectionSampleCount": 64,
+        "projectionP50Ms": 0.9445,
+        "projectionP95Ms": 30.2357,
+        "projectionP99Ms": 38.7276,
+        "expectedWelcome": "NEXT_READY",
+        "scope": "real pinned gEmuera, native save/load/timers, ordered journal, history and native restart"
+      },
+      {
+        "elapsedMs": 3512.0034,
+        "renderedFrames": 22,
+        "maximumProjectionMs": 19.0739,
+        "maximumWorkerReadMs": 12.4628,
+        "maximumApplyMs": 0.9308,
+        "maximumRenderMs": 19.0046,
+        "projectionSampleCount": 61,
+        "projectionP50Ms": 0.8054,
+        "projectionP95Ms": 14.4726,
+        "projectionP99Ms": 19.0739,
+        "expectedWelcome": "NEXT_READY_AUTHOR_早安🙂",
+        "scope": "real pinned gEmuera, native save/load/timers, ordered journal, history and native restart"
+      },
+      {
+        "elapsedMs": 3505.2947,
+        "renderedFrames": 23,
+        "maximumProjectionMs": 32.539,
+        "maximumWorkerReadMs": 11.8716,
+        "maximumApplyMs": 0.8655,
+        "maximumRenderMs": 32.4675,
+        "projectionSampleCount": 60,
+        "projectionP50Ms": 1.026,
+        "projectionP95Ms": 19.6327,
+        "projectionP99Ms": 32.539,
+        "expectedWelcome": "NEXT_READY_AUTHOR_早安🙂",
+        "scope": "real pinned gEmuera, native save/load/timers, ordered journal, history and native restart"
+      }
+    ],
+    "independentMcp": {
+      "mcpProtocol": "2025-06-18",
+      "actualVm": true,
+      "displayRefreshMs": 80,
+      "delayedChoiceSeconds": 0.45,
+      "staleRawRejected": true,
+      "duplicateChoiceRejected": true,
+      "nativeRestarts": 1,
+      "worldReset": true,
+      "observeSamplesMs": [
+        4.883329000222147,
+        16.583034000177577,
+        16.879486999641813,
+        16.840229000081308,
+        19.912576000024274,
+        13.110439999763912,
+        16.66958599980717,
+        16.67074000033608,
+        17.204916999617126,
+        15.899666000223078,
+        16.845196999383916,
+        16.920249999202497,
+        17.659088000073098,
+        15.383042000394198,
+        16.680632999850786,
+        18.25082499999553,
+        15.048049000142782,
+        16.65945299919258,
+        16.61902999967424,
+        16.806016000373347,
+        17.034686999977566,
+        16.1696450004456,
+        16.80452599975979,
+        16.62478599973838,
+        16.537002999939432,
+        16.64941400031239,
+        18.669265000426094,
+        14.853204999781155,
+        16.589830999691912,
+        18.61645899953146
+      ],
+      "observeMedianMs": 16.670163000071625,
+      "scope": "original ERB through independent MCP process; no cloud model or private game",
+      "hostCleanup": "normal Godot close after native worker stop; full shutdown verified"
+    },
+    "nativeBuildWarnings": 0,
+    "nativeBuildErrors": 0
+  },
+  "notCompleted": [
+    "modern native-backed map and character/interaction UI",
+    "dual-source in-scene art binding",
+    "full real-game/Skia behavior and cross-engine save differential",
+    "all routes/characters/kojo variants",
+    "GPU/multiple-resolution/audio validation",
+    "external model inference",
+    "all modern MCP versions"
+  ],
+  "ciCodeCommit": {
+    "codeCommit": "41ed576c7d1719a6b512c46019b9e3e28ab42f3c",
+    "allSevenSucceeded": true,
+    "runs": {
+      "bootstrap": 48915146669,
+      "foundation": 48915146677,
+      "native": 48915146744,
+      "contentAssets": 48915146681,
+      "kojo": 48915146717,
+      "sourceEvidence": 48915146601,
+      "nativeKit": 48915146683
+    },
+    "downloadedNativeSource": {
+      "artifact": 16589733451,
+      "comparedFiles": 28,
+      "matchedFiles": 28,
+      "mismatches": []
+    }
+  }
+}

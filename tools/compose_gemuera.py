@@ -10,11 +10,17 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import struct
+import zlib
 
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
 HOST = "Scripts/EmueraMain.cs"
+CONTENT = "Scripts/Emuera/Content/AppContents.cs"
+VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
+UTILS = "Scripts/uEmuera/Utils.cs"
+READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -55,11 +61,19 @@ def patch_thread(text: str) -> str:
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
-    marker = "\t\t\t\tpendingInput = null;\n\t\t}\n\t}\n\n\tvoid ClearPendingInput"
-    text = replace_once(text, marker,
-        "\t\t\t\tpendingInput = null;\n\t\t}\n"
-        "        EraTW.Next.GEmuera.NextBridge.Publish(MinorShift.Emuera.GlobalStatic.Console, true);\n"
-        "\t}\n\n\tvoid ClearPendingInput")
+    # Publish the resulting revision while the old envelope still owns the
+    # mailbox. Releasing first permits a late duplicate of the old frame.
+    text = replace_once(text, "void CompletePendingInput(PendingInput completedInput)",
+        "void CompletePendingInput(PendingInput completedInput, string outcome)")
+    text = replace_once(text,
+        "void CompletePendingInput(PendingInput completedInput, string outcome)\n\t{",
+        "void CompletePendingInput(PendingInput completedInput, string outcome)\n\t{\n"
+        "        NextCompleteInput(completedInput, outcome);\n"
+        "        EraTW.Next.GEmuera.NextBridge.Publish(MinorShift.Emuera.GlobalStatic.Console, true);")
+    text = replace_once(text, "\t\t\t\t\tCompletePendingInput(nextInput);",
+        '\t\t\t\t\tCompletePendingInput(nextInput, consumed ? "handled" : "handler-failed");')
+    text = replace_once(text, "\t\t\t\tCompletePendingInput(nextInput);",
+        '\t\t\t\tCompletePendingInput(nextInput, "stale-before-consumption");')
     # Never hold lifecycleGate while joining: a running timer/input publisher
     # may need SignalInputEvent(), which acquires that very gate.
     text = replace_between(text, "\tpublic void End()\n", "\n\t/// <summary>\n\t/// Lifecycle state",
@@ -111,6 +125,53 @@ def patch_print(text: str) -> str:
     return text
 
 
+def patch_content(text: str) -> str:
+    # Keep first-definition ownership. A duplicate animation may collide with a
+    # static image (Frames=null); its frames must not mutate either predecessor.
+    return replace_once(text, "currentAnime = existing;",
+        """definition.Frames = new List<LazySpriteDefinition>();
+                            currentAnime = definition; // unregistered duplicate group, never the retained sprite""")
+
+
+def patch_variable(text: str) -> str:
+    # Emuera LOCAL(S/F) survives function returns and is shared by recursion.
+    # ARG(S/F) and #DIM DYNAMIC remain owned by the upstream call-frame logic.
+    for kind, code in (("Int64", "LOCAL"), ("double", "LOCALF"), ("string", "LOCALS")):
+        marker = kind + "[] GetArrayLocal()\n\t\t\t{\n"
+        text = replace_once(text, marker, marker +
+            "\t\t\t\t// Legacy LOCAL storage is per function, including recursive calls.\n" +
+            f"\t\t\t\tif (EraTW.Next.GEmuera.NextBridge.Enabled && Code == VariableCode.{code}) return FallbackArray();\n")
+    return text
+
+
+def patch_utils(text: str) -> str:
+    for method, directory in (("ResolveExistingDirectoryPath", "true"), ("ResolveExistingFilePath", "false")):
+        old = ("public static string " + method + "(string path)\n"
+               "        {\n            if (UseGodotFileApi())\n"
+               "                return ResolveExistingPath(path, " + directory + ");\n"
+               "            return NormalizePath(path);\n        }")
+        text = replace_once(text, old, old.replace("return NormalizePath(path);",
+            "return EraTW.Next.GEmuera.NativePaths.Resolve(NormalizePath(path), " + directory + ");"))
+    for old, new in (
+        ("return Directory.Exists(path);", "return Directory.Exists(ResolveExistingDirectoryPath(path));"),
+        ("return File.Exists(path);", "return File.Exists(ResolveExistingFilePath(path));"),
+        ("return File.ReadAllBytes(path);", "return File.ReadAllBytes(ResolveExistingFilePath(path));"),
+        ("return File.ReadAllLines(path, encoding);", "return File.ReadAllLines(ResolveExistingFilePath(path), encoding);"),
+    ):
+        text = replace_once(text, old, new)
+    return text
+
+
+def fixture_image() -> bytes:
+    """Original 2x2 RGBA probe, generated in the private composed checkout."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    pixels = b"\x00" + bytes([32, 64, 96, 255, 96, 64, 32, 255])
+    pixels += b"\x00" + bytes([16, 16, 16, 255, 240, 240, 240, 255])
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -121,7 +182,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -130,6 +191,16 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_thread(text)
         elif path == PRINT:
             text = patch_print(text)
+        elif path == CONTENT:
+            text = patch_content(text)
+        elif path == VARIABLE:
+            text = patch_variable(text)
+        elif path == UTILS:
+            text = patch_utils(text)
+        elif path == READER:
+            text = replace_once(text,
+                "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
+                "stream = new FileStream(uEmuera.Utils.ResolveExistingFilePath(filepath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);")
         else:
             marker = "bool useSessionIsolation = GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;"
             text = replace_once(text, marker,
@@ -145,6 +216,7 @@ def compose(upstream: Path, own: Path) -> None:
         if relative.startswith("fixture/"):
             data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
         desired["Next/" + relative] = data
+    desired["Next/fixture/resources/probe.png"] = fixture_image()
     marker = upstream / MANIFEST
     previous = json.loads(marker.read_text(encoding="utf-8"))["files"] if marker.exists() else {}
     for name, expected in previous.items():
