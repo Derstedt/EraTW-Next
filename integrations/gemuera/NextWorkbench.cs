@@ -13,7 +13,6 @@ public partial class NextWorkbench : Control
     private SubViewport _viewport = null!;
     private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
-    private StyleBoxFlat _background = null!;
     private RichTextLabel _transcript = null!;
     private Label _state = null!, _source = null!, _page = null!;
     private VBoxContainer _choices = null!;
@@ -30,6 +29,7 @@ public partial class NextWorkbench : Control
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
     private bool _test, _legacy;
+    private Window.ContentScaleModeEnum _legacyScaleMode;
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
@@ -62,21 +62,7 @@ public partial class NextWorkbench : Control
         var layout = new VBoxContainer();
         layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(layout);
-        var toolbar = new HBoxContainer();
-        layout.AddChild(toolbar);
-        var mode = new Button { Text = "现代 / 原生视图" };
-        mode.Pressed += () => SetLegacy(!_legacy);
-        toolbar.AddChild(mode);
-        var history = new Button { Text = "完整历史" };
-        history.Pressed += ShowHistory;
-        toolbar.AddChild(history);
-        _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        toolbar.AddChild(_state);
-        _stop = new Button { Text = "停止", Disabled = true };
-        _restart = new Button { Text = "重新开始", Disabled = true };
-        _stop.Pressed += () => _ = StopAsync();
-        _restart.Pressed += () => _ = RestartAsync();
-        toolbar.AddChild(_stop); toolbar.AddChild(_restart);
+        BuildSceneToolbar(layout);
 
         var area = new Control { SizeFlagsVertical = SizeFlags.ExpandFill };
         layout.AddChild(area);
@@ -89,57 +75,9 @@ public partial class NextWorkbench : Control
             RenderTargetUpdateMode = SubViewport.UpdateMode.Always
         };
         _native.AddChild(_viewport);
-        _modern = new PanelContainer();
-        _background = new StyleBoxFlat { BgColor = new Color(0.08f, 0.08f, 0.08f) };
-        _modern.AddThemeStyleboxOverride("panel", _background);
-        _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        area.AddChild(_modern);
-        var column = new VBoxContainer();
-        _modern.AddChild(column);
-        _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
-        column.AddChild(_source);
-        _transcript = new RichTextLabel
-        {
-            BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
-        };
-        column.AddChild(_transcript);
-        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
-        column.AddChild(scroll);
-        _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        scroll.AddChild(_choices);
-        for (int i = 0; i < _choiceButtons.Length; i++)
-        {
-            int slot = i;
-            var button = new Button { Visible = false };
-            button.Pressed += () =>
-            {
-                if (_shown is { } frame && _choiceOffset + slot < frame.Choices.Length)
-                    Submit(frame, frame.Choices[_choiceOffset + slot].Value);
-            };
-            _choices.AddChild(button);
-            _choiceButtons[i] = button;
-        }
-        var pages = new HBoxContainer();
-        column.AddChild(pages);
-        var previous = new Button { Text = "上一页选项" };
-        var next = new Button { Text = "下一页选项" };
-        _page = new Label();
-        pages.AddChild(previous); pages.AddChild(_page); pages.AddChild(next);
-        previous.Pressed += () => { _choiceOffset = Math.Max(0, _choiceOffset - ChoicePageSize); RenderChoices(); };
-        next.Pressed += () =>
-        {
-            if (_shown is { } current && _choiceOffset + ChoicePageSize < current.Choices.Length)
-                _choiceOffset += ChoicePageSize;
-            RenderChoices();
-        };
-        var entry = new HBoxContainer();
-        column.AddChild(entry);
-        _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _send = new Button { Text = "提交 / 继续", Disabled = true };
-        _send.Pressed += SendText;
-        _input.TextSubmitted += _ => SendText();
-        entry.AddChild(_input); entry.AddChild(_send);
+        BuildReadingScene(area);
         BuildHistory();
+        _legacyScaleMode = GetWindow().ContentScaleMode;
         SetLegacy(false);
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
@@ -186,6 +124,10 @@ public partial class NextWorkbench : Control
     private void SetLegacy(bool enabled)
     {
         _legacy = enabled;
+        // The reading layout uses window-pixel constraints; the compatibility
+        // surface retains the upstream scale policy.
+        GetWindow().ContentScaleMode = enabled ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
+        _viewToggle.Text = enabled ? "阅读" : "原生";
         _modern.Visible = !enabled;
         _native.Visible = enabled;
         _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
@@ -242,6 +184,7 @@ public partial class NextWorkbench : Control
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
+                _diagnostics.Show();
                 _send.Disabled = true; _input.Editable = false;
             }
         }
@@ -251,6 +194,7 @@ public partial class NextWorkbench : Control
             // A new session gets a new cursor; the broken history is not deleted.
             _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
+            _diagnostics.Show();
             GD.PushError(error.ToString());
             _ = StopAsync();
         }
@@ -279,12 +223,16 @@ public partial class NextWorkbench : Control
                 break;
             case "background":
                 uint argb = uint.Parse(entry.Text, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                _background.BgColor = new Color(((argb >> 16) & 255) / 255f,
-                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, (argb >> 24) / 255f);
+                _sceneAccent.Color = new Color(((argb >> 16) & 255) / 255f,
+                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f).Lerp(SceneCopper, .75f);
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
-                if (_shown?.RequestId != frame.RequestId) _choiceOffset = 0;
+                if (!SameVisibleDecision(_shown, frame))
+                {
+                    _choiceOffset = 0;
+                    if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
+                }
                 _shown = frame;
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
@@ -315,6 +263,8 @@ public partial class NextWorkbench : Control
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        _input.Visible = _input.Editable;
+        _send.Visible = _input.Visible || (waiting && _shown!.InputType is "EnterKey" or "AnyKey");
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
     }
@@ -328,11 +278,21 @@ public partial class NextWorkbench : Control
             int index = _choiceOffset + i;
             bool present = frame is not null && index < frame.Choices.Length;
             button.Visible = present;
-            if (!present) continue;
-            button.Text = frame!.Choices[index].Label;
+            if (!present) { _visibleChoices[i] = null; continue; }
+            var choice = frame!.Choices[index];
+            _visibleChoices[i] = new ChoiceIntent(frame, choice.Value);
+            if (_choiceLabels[i].Text != choice.Label)
+            {
+                _choiceLabels[i].Text = choice.Label;
+                button.AccessibilityName = choice.Label;
+                MeasureChoice(i);
+            }
             button.Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
+        _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
+        _actionHeading.Visible = _choiceScroll.Visible;
+        _pager.Visible = frame is not null && frame.Choices.Length > ChoicePageSize;
         _page.Text = frame is null || frame.Choices.Length == 0 ? "" :
             $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, frame.Choices.Length)} / {frame.Choices.Length}";
     }

@@ -118,6 +118,15 @@ public partial class NextWorkbench
         return frame;
     }
 
+    private async Task ResizeReadingFixtureAsync(Vector2I size)
+    {
+        GetWindow().Size = size;
+        for (int i = 0; i < 4; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(Math.Abs(_modern.Size.X - size.X) <= 1,
+            $"Reading surface width {_modern.Size.X} did not follow actual window width {size.X}.");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -137,15 +146,59 @@ public partial class NextWorkbench
             AssertNative(frame.World is not null && frame.World.Values.Any(v => v.Key == "master" && v.Available),
                 "Native world observation missing at safe point.");
             frame = await Act(frame, "80", "NEXT_REFRESH");
-            var redisplay = frame;
+            AssertNative(_modern.FindChild("SceneStage", true, false) is Control,
+                "Reading-first scene stage missing.");
+            AssertNative(_modern.FindChild("ReadingRail", true, false) is Control,
+                "Reading-first rail missing.");
+            await WaitForPresentationAsync(frame);
+            var choiceButton = _choiceButtons[0];
+            AssertNative(choiceButton.Visible && !choiceButton.Disabled, "Current action is not available.");
+            choiceButton.GrabFocus();
+            var wide = new Vector2I(1280, 720);
+            var narrow = new Vector2I(720, 600);
+            await ResizeReadingFixtureAsync(wide);
+            AssertNative(!_sceneLayout.Vertical && _readingRail.Position.X > _sceneStage.Position.X,
+                "Wide scene did not place the reading rail beside the stage.");
+            await ResizeReadingFixtureAsync(narrow);
+            SetReadingType(LargeType);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(_sceneLayout.Vertical && _readingRail.Position.Y >= _sceneStage.Size.Y - 1 &&
+                _readingRail.Size.X <= 721, "Narrow scene was scaled instead of laid out under the stage.");
+            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == LargeType &&
+                _choiceLabels[0].Text.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) &&
+                _choiceLabels[0].GetLineCount() > 1 && choiceButton.Size.Y >= 60, "Large Chinese choice was not kept at full length and given room to wrap.");
+            AssertNative(choiceButton.HasFocus() && NextBridge.Latest?.SessionId == frame.SessionId,
+                "Reflow or type change lost focus or restarted the VM.");
+            SetReadingType(NormalType);
+            await ResizeReadingFixtureAsync(wide);
+            AssertNative(choiceButton.HasFocus(), "Returning to wide layout lost the choice focus.");
+
+            var redisplay = NextBridge.Latest!;
+            choiceButton.EmitSignal(BaseButton.SignalName.ButtonDown);
             await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
-            frame = await WaitFor(f => f.RequestId != redisplay.RequestId && f.FunctionName == "NEXT_REFRESH_MENU");
+            var recentRequest = NextBridge.Latest!.RequestId;
+            frame = await WaitFor(f => f.RequestId != recentRequest && f.FunctionName == "NEXT_REFRESH_MENU");
             AssertNative(frame.DecisionId == redisplay.DecisionId, "Display-only refresh changed choice meaning.");
             AssertNative(!NextBridge.Submit(redisplay.SessionId, redisplay.RequestId, redisplay.Revision, "81"),
                 "An expired raw request was accepted.");
-            AssertNative(NextBridge.Choose(redisplay.DecisionId!, "81"), "Guarded current choice was not queued.");
+            // Dispatch on the actual on-screen button, without a retry or a raw fallback.
+            choiceButton.EmitSignal(BaseButton.SignalName.Pressed);
             frame = await WaitFor(f => f.FunctionName == "NEXT_MENU" && Transcript(f).Contains("NEXT_REFRESH_DONE"));
             AssertNative(!NextBridge.Choose(redisplay.DecisionId!, "81"), "Consumed choice context was reused.");
+            await WaitForPresentationAsync(frame);
+            choiceButton.EmitSignal(BaseButton.SignalName.ButtonDown);
+            var nextMenu = await Act(frame, "10", "NEXT_STATE:10:");
+            await WaitForPresentationAsync(nextMenu);
+            choiceButton.EmitSignal(BaseButton.SignalName.Pressed);
+            await ToSignal(GetTree().CreateTimer(.12), SceneTreeTimer.SignalName.Timeout);
+            AssertNative(NextBridge.Latest?.DecisionId == nextMenu.DecisionId,
+                "A released press was retargeted to a different, newer decision.");
+            GD.Print("ERATW_READING_SCENE:PASS wide=1280 narrow=720 largeType=23 sameVM=true stableFocus=true guardedChoice=true");
+            // Reload the fixture so the existing checks retain their independent initial state.
+            AssertNative(await RestartAsync(), "Reading-scene fixture restart failed.");
+            frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome) &&
+                f.SessionId != nextMenu.SessionId);
             var initial = frame;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, initial.Revision, "10"),
