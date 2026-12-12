@@ -5,11 +5,6 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
-    private static readonly Color SceneInk = new("#252521");
-    private static readonly Color ScenePaper = new("#F3EDE0");
-    private static readonly Color SceneCopper = new("#D28E6C");
-    private static readonly Color ReadCopper = new("#874833");
-    private static readonly Color FrameInk = new("#202623");
     private const int CompactWidth = 920;
     private const int NormalType = 18;
     private const int LargeType = 23;
@@ -41,54 +36,19 @@ public partial class NextWorkbench
         return box;
     }
 
-    private static Theme ReadingTheme()
-    {
-        var theme = new Theme
-        {
-            DefaultFont = new SystemFont
-            {
-                FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"],
-                AllowSystemFallback = true
-            },
-            DefaultFontSize = NormalType
-        };
-        theme.SetColor("font_color", "Label", SceneInk);
-        theme.SetColor("default_color", "RichTextLabel", SceneInk);
-        theme.SetConstant("line_separation", "RichTextLabel", 8);
-        theme.SetColor("font_color", "Button", SceneInk);
-        theme.SetColor("font_hover_color", "Button", SceneInk);
-        theme.SetColor("font_focus_color", "Button", SceneInk);
-        theme.SetColor("font_pressed_color", "Button", SceneInk);
-        theme.SetColor("font_color", "LineEdit", SceneInk);
-        theme.SetColor("caret_color", "LineEdit", SceneInk);
-        theme.SetColor("font_placeholder_color", "LineEdit", ReadCopper);
-        theme.SetStylebox("normal", "LineEdit", Surface(new Color("#E8DECA"), 10, 6));
-        theme.SetStylebox("normal", "Button", Surface(new Color("#E8DECA"), 10, 5));
-        theme.SetStylebox("hover", "Button", Surface(new Color("#DCCCB0"), 10, 5));
-        theme.SetStylebox("pressed", "Button", Surface(new Color("#D3B999"), 10, 5));
-        theme.SetStylebox("disabled", "Button", Surface(new Color("#E2D9C9"), 10, 5));
-        var focus = Surface(Colors.Transparent);
-        focus.BorderColor = ReadCopper;
-        focus.SetBorderWidthAll(3);
-        theme.SetStylebox("focus", "Button", focus);
-        theme.SetStylebox("focus", "LineEdit", focus);
-        return theme;
-    }
-
     private void BuildSceneToolbar(VBoxContainer layout)
     {
-        var theme = ReadingTheme();
+        _readingTheme = CreateReadingTheme();
+        SetThemeRoles(_readingTheme, CurrentPalette);
         layout.AddThemeConstantOverride("separation", 0);
-        var toolbarShell = new PanelContainer { Theme = theme };
-        toolbarShell.AddThemeStyleboxOverride("panel", Surface(FrameInk, 14, 7));
-        layout.AddChild(toolbarShell);
+        _toolbarShell = new PanelContainer { Theme = _readingTheme };
+        layout.AddChild(_toolbarShell);
         var toolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 10);
-        toolbarShell.AddChild(toolbar);
-        var wordmark = new Label { Text = "ERA  /  TW", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        wordmark.AddThemeColorOverride("font_color", SceneCopper);
-        wordmark.AddThemeFontSizeOverride("font_size", 16);
-        toolbar.AddChild(wordmark);
+        _toolbarShell.AddChild(toolbar);
+        _wordmark = new Label { Text = "ERA  /  TW", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _wordmark.AddThemeFontSizeOverride("font_size", 16);
+        toolbar.AddChild(_wordmark);
         var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
         toolbar.AddChild(type);
@@ -117,13 +77,14 @@ public partial class NextWorkbench
         details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
         toolbar.AddChild(details);
 
-        _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = theme };
+        BuildPaletteDrawer(layout, toolbar);
+        _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
         layout.AddChild(_diagnostics);
         var row = new HBoxContainer();
         _diagnostics.AddChild(row);
         _state = new Label { Text = "正在载入…", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        _state.AddThemeColorOverride("font_color", ScenePaper);
+        _frameTextLabels.Add(_state);
         row.AddChild(_state);
         _stop = new Button { Text = "停止", Disabled = true };
         _restart = new Button { Text = "重新开始", Disabled = true };
@@ -132,14 +93,13 @@ public partial class NextWorkbench
         row.AddChild(_stop);
         row.AddChild(_restart);
         _source = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        _source.AddThemeColorOverride("font_color", ScenePaper);
+        _frameTextLabels.Add(_source);
         _diagnostics.AddChild(_source);
     }
 
     private void BuildReadingScene(Control area)
     {
-        _modern = new PanelContainer { Theme = ReadingTheme() };
-        _modern.AddThemeStyleboxOverride("panel", Surface(FrameInk));
+        _modern = new PanelContainer { Theme = _readingTheme };
         _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         area.AddChild(_modern);
         _sceneLayout = new BoxContainer { Name = "ReadingLayout" };
@@ -173,19 +133,18 @@ public partial class NextWorkbench
         };
         canvas.AddChild(_localBackdrop);
         _localBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var captionPanel = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
+        _stageCaption = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
             Position = new Vector2(18, 12) };
-        captionPanel.AddThemeStyleboxOverride("panel", Surface(FrameInk, 14, 8));
-        canvas.AddChild(captionPanel);
+        canvas.AddChild(_stageCaption);
         var masthead = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddThemeConstantOverride("separation", 4);
-        captionPanel.AddChild(masthead);
+        _stageCaption.AddChild(masthead);
         var eyebrow = new Label { Text = "阅  读  场  景", MouseFilter = MouseFilterEnum.Ignore };
         eyebrow.AddThemeFontSizeOverride("font_size", 13);
-        eyebrow.AddThemeColorOverride("font_color", ScenePaper);
+        _frameTextLabels.Add(eyebrow);
         masthead.AddChild(eyebrow);
         _stageTitle = new Label { Text = "暮色试场", MouseFilter = MouseFilterEnum.Ignore };
-        _stageTitle.AddThemeColorOverride("font_color", ScenePaper);
+        _frameTextLabels.Add(_stageTitle);
         _stageTitle.AddThemeFontOverride("font", new SystemFont
         {
             FontNames = ["Noto Serif CJK SC", "Songti SC", "SimSun", "serif"],
@@ -194,10 +153,10 @@ public partial class NextWorkbench
         masthead.AddChild(_stageTitle);
         _backdropNotice = new Label { Visible = false, Name = "SceneBackgroundNotice",
             MouseFilter = MouseFilterEnum.Ignore };
-        _backdropNotice.AddThemeColorOverride("font_color", ScenePaper);
+        _frameTextLabels.Add(_backdropNotice);
         _backdropNotice.AddThemeFontSizeOverride("font_size", 13);
         masthead.AddChild(_backdropNotice);
-        _sceneAccent = new ColorRect { Color = SceneCopper, CustomMinimumSize = new Vector2(46, 2),
+        _sceneAccent = new ColorRect { Color = CurrentPalette.FrameAccent, CustomMinimumSize = new Vector2(46, 2),
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddChild(_sceneAccent);
 
@@ -209,7 +168,7 @@ public partial class NextWorkbench
         _readingRail.AddChild(column);
         var title = new Label { Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
-        title.AddThemeColorOverride("font_color", ReadCopper);
+        _railAccentLabels.Add(title);
         column.AddChild(title);
         column.AddChild(new HSeparator());
         _transcript = new RichTextLabel
@@ -225,11 +184,11 @@ public partial class NextWorkbench
             Name = "InlineNativeNotice", Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
             Text = "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。"
         };
-        _inlineNativeNotice.AddThemeColorOverride("font_color", ReadCopper);
+        _railAccentLabels.Add(_inlineNativeNotice);
         column.AddChild(_inlineNativeNotice);
 
         _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All };
-        _actionHeading.AddThemeColorOverride("font_color", ReadCopper);
+        _railAccentLabels.Add(_actionHeading);
         _actionHeading.AddThemeFontSizeOverride("font_size", 14);
         column.AddChild(_actionHeading);
         _choiceScroll = new ScrollContainer
@@ -280,6 +239,7 @@ public partial class NextWorkbench
         SetReadingType(NormalType);
         _modern.Resized += ReflowReadingScene;
         ReflowReadingScene();
+        ApplyPalette();
         RenderChoices();
         RenderInput();
     }
@@ -296,7 +256,7 @@ public partial class NextWorkbench
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
         _readingRail.CustomMinimumSize = narrow ? Vector2.Zero : new Vector2(475, 0);
-        _readingRail.AddThemeStyleboxOverride("panel", Surface(ScenePaper, narrow ? 22 : 34, narrow ? 14 : 26));
+        PaintReadingRail();
         _stageTitle.AddThemeFontSizeOverride("font_size", narrow ? 25 : 36);
         _choiceScroll.CustomMinimumSize = new Vector2(0, narrow ? 112 : 152);
     }
@@ -332,7 +292,7 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || EditingPalette || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

@@ -292,6 +292,83 @@ public partial class NextWorkbench
         throw new InvalidOperationException("Stage background did not match the current native observation.");
     }
 
+    private async Task TestThemePreviewAsync(NativeFrame waiting)
+    {
+        var opener = FindChild("PaletteOpen", true, false) as Button;
+        AssertNative(opener is not null, "Reading frontend lacks the appearance preview entry.");
+        var paper = (Button)FindChild("PalettePaper", true, false)!;
+        var night = (Button)FindChild("PaletteNight", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        Color Rail() => ((StyleBoxFlat)_readingRail.GetThemeStylebox("panel")).BgColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            // Godot propagates inherited theme cache invalidation deferred.
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        static double Luminance(Color c)
+        {
+            static double Linear(double v) => v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
+            return .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
+        }
+        static double Contrast(Color a, Color b)
+        {
+            double x = Luminance(a), y = Luminance(b);
+            return (Math.Max(x, y) + .05) / (Math.Min(x, y) + .05);
+        }
+        void AssertPaletteContrast()
+        {
+            var body = _transcript.GetThemeColor("default_color");
+            var focus = ((StyleBoxFlat)paper.GetThemeStylebox("focus")).BorderColor;
+            var normal = ((StyleBoxFlat)paper.GetThemeStylebox("normal")).BgColor;
+            var hover = ((StyleBoxFlat)paper.GetThemeStylebox("hover")).BgColor;
+            var pressed = ((StyleBoxFlat)paper.GetThemeStylebox("pressed")).BgColor;
+            AssertNative(Contrast(body, Rail()) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_color"), normal) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_hover_color"), hover) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_pressed_color"), pressed) >= 4.5 &&
+                Contrast(focus, normal) >= 3 && Contrast(focus, Rail()) >= 3,
+                $"Palette contrast floor failed: body={Contrast(body, Rail()):F2} " +
+                $"hover={Contrast(paper.GetThemeColor("font_hover_color"), hover):F2} " +
+                $"press={Contrast(paper.GetThemeColor("font_pressed_color"), pressed):F2} " +
+                $"focus={Contrast(focus, normal):F2}/{Contrast(focus, Rail()):F2}.");
+        }
+
+        var initial = Rail();
+        AssertPaletteContrast();
+        var font = _transcript.GetThemeFont("normal_font");
+        var stageTexture = _localBackdrop.Texture;
+        SetReadingType(23);
+        await Press(opener!);
+        AssertNative(_choiceButtons.Where(button => button.Visible).All(button => button.Disabled) &&
+            !_input.Editable, "Appearance preview left modern game input enabled.");
+        await Press(night);
+        AssertPaletteContrast();
+        var dark = Rail();
+        AssertNative(dark != initial && _transcript.GetThemeFontSize("normal_font_size") == 23 &&
+            ReferenceEquals(font, _transcript.GetThemeFont("normal_font")) &&
+            ReferenceEquals(stageTexture, _localBackdrop.Texture), "Palette preview changed typography or scene assets.");
+        await Press(cancel);
+        AssertNative(Rail() == initial && opener!.HasFocus(), "Cancel failed to restore palette and opener focus.");
+        await Press(opener!); await Press(night);
+        using (var escape = new InputEventKey { Keycode = Key.Escape, Pressed = true })
+            GetWindow().PushInput(escape, true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(Rail() == initial && opener!.HasFocus(), "Escape did not cancel the preview.");
+        await Press(opener!); await Press(night); await Press(apply);
+        AssertNative(Rail() == dark && opener!.HasFocus(), "Apply failed to commit the session palette.");
+        await Press(opener!); await Press(paper); await Press(cancel);
+        AssertNative(Rail() == dark, "Cancel reverted to default instead of the last applied palette.");
+        await Press(opener!); await Press(paper); await Press(apply);
+        AssertNative(Rail() == initial && NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Theme changes advanced or replaced the game session.");
+        SetReadingType(18);
+        GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -301,6 +378,8 @@ public partial class NextWorkbench
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
+            await WaitForPresentationAsync(frame);
+            await TestThemePreviewAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);

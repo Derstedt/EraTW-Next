@@ -181,7 +181,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible;
+        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         _viewport.GuiDisableInput = !allowed;
@@ -278,8 +278,9 @@ public partial class NextWorkbench : Control
                 break;
             case "background":
                 uint argb = uint.Parse(entry.Text, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                _sceneAccent.Color = new Color(((argb >> 16) & 255) / 255f,
-                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f).Lerp(SceneCopper, .75f);
+                _legacySceneColor = new Color(((argb >> 16) & 255) / 255f,
+                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f);
+                PaintStageAccent();
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
@@ -316,7 +317,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = !EditingPalette && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
@@ -344,7 +345,7 @@ public partial class NextWorkbench : Control
                 button.AccessibilityName = choice.Label;
                 MeasureChoice(i);
             }
-            button.Disabled = NativeSurfaceActive || _transitioning || frame.Ended || frame.RequestId < 0 ||
+            button.Disabled = EditingPalette || NativeSurfaceActive || _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
         _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
@@ -356,7 +357,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (EditingPalette || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

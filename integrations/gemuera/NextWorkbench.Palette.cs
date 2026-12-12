@@ -1,0 +1,170 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private sealed record ReadingPalette(string Name, Color Frame, Color FrameText, Color FrameAccent,
+        Color Rail, Color Text, Color Accent, Color Button, Color Hover, Color Pressed, Color Disabled, Color Muted);
+
+    private static readonly ReadingPalette WarmPaper = new("暖纸",
+        new("#202623"), new("#F3EDE0"), new("#D28E6C"),
+        new("#F3EDE0"), new("#252521"), new("#874833"), new("#E8DECA"),
+        new("#DCCCB0"), new("#D3B999"), new("#E2D9C9"), new("#625343"));
+    private static readonly ReadingPalette BlueHour = new("夜蓝",
+        new("#131C24"), new("#E5EDF5"), new("#A8D2EA"),
+        new("#222F3D"), new("#E7EFF5"), new("#B6E2F7"), new("#303F4F"),
+        new("#3C4D5E"), new("#486174"), new("#293746"), new("#A3B4C2"));
+    private ReadingPalette _appliedPalette = WarmPaper;
+    private ReadingPalette? _previewPalette;
+    private ReadingPalette CurrentPalette => _previewPalette ?? _appliedPalette;
+    private Theme _readingTheme = null!;
+    private PanelContainer _toolbarShell = null!, _stageCaption = null!, _themeDrawer = null!;
+    private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!;
+    private Label _themeStatus = null!, _wordmark = null!;
+    private Color? _legacySceneColor;
+    private readonly List<Label> _frameTextLabels = new(), _railAccentLabels = new();
+    private bool EditingPalette => _themeDrawer is not null && _themeDrawer.Visible;
+
+    private Theme CreateReadingTheme()
+    {
+        return new Theme
+        {
+            DefaultFont = new SystemFont
+            {
+                FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"],
+                AllowSystemFallback = true
+            },
+            DefaultFontSize = NormalType
+        };
+    }
+
+    private static void SetThemeRoles(Theme theme, ReadingPalette palette)
+    {
+        theme.SetColor("font_color", "Label", palette.Text);
+        theme.SetColor("default_color", "RichTextLabel", palette.Text);
+        theme.SetConstant("line_separation", "RichTextLabel", 8);
+        foreach (string state in new[] {"font_color", "font_hover_color", "font_focus_color",
+            "font_pressed_color", "font_hover_pressed_color"})
+            theme.SetColor(state, "Button", palette.Text);
+        theme.SetColor("font_disabled_color", "Button", palette.Muted);
+        theme.SetColor("font_color", "LineEdit", palette.Text);
+        theme.SetColor("caret_color", "LineEdit", palette.Text);
+        theme.SetColor("font_placeholder_color", "LineEdit", palette.Accent);
+        theme.SetStylebox("normal", "LineEdit", Surface(palette.Button, 10, 6));
+        theme.SetStylebox("normal", "Button", Surface(palette.Button, 10, 5));
+        theme.SetStylebox("hover", "Button", Surface(palette.Hover, 10, 5));
+        theme.SetStylebox("pressed", "Button", Surface(palette.Pressed, 10, 5));
+        theme.SetStylebox("hover_pressed", "Button", Surface(palette.Pressed, 10, 5));
+        theme.SetStylebox("disabled", "Button", Surface(palette.Disabled, 10, 5));
+        var focus = Surface(Colors.Transparent);
+        focus.BorderColor = palette.Accent;
+        focus.SetBorderWidthAll(3);
+        theme.SetStylebox("focus", "Button", focus);
+        theme.SetStylebox("focus", "LineEdit", focus);
+    }
+
+    private void BuildPaletteDrawer(VBoxContainer layout, HBoxContainer toolbar)
+    {
+        _themeOpen = new Button { Name = "PaletteOpen", Text = "外观" };
+        _themeOpen.Pressed += () =>
+        {
+            if (EditingPalette) ClosePalette(false);
+            else
+            {
+                _previewPalette = _appliedPalette;
+                _themeDrawer.Show();
+                Array.Clear(_pressedChoices);
+                ApplyPalette();
+                RefreshPaletteInput();
+                (_previewPalette == BlueHour ? _themeNight : _themePaper).GrabFocus();
+            }
+        };
+        toolbar.AddChild(_themeOpen);
+        _themeDrawer = new PanelContainer { Name = "PaletteDrawer", Visible = false, Theme = _readingTheme };
+        layout.AddChild(_themeDrawer);
+        var column = new VBoxContainer();
+        _themeDrawer.AddChild(column);
+        _themeStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        column.AddChild(_themeStatus);
+        var row = new HBoxContainer();
+        column.AddChild(row);
+        _themePaper = new Button { Name = "PalettePaper", Text = WarmPaper.Name, ToggleMode = true };
+        _themeNight = new Button { Name = "PaletteNight", Text = BlueHour.Name, ToggleMode = true };
+        _themePaper.Pressed += () => PreviewPalette(WarmPaper);
+        _themeNight.Pressed += () => PreviewPalette(BlueHour);
+        row.AddChild(_themePaper);
+        row.AddChild(_themeNight);
+        var apply = new Button { Name = "PaletteApply", Text = "应用本次" };
+        var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
+        apply.Pressed += () => ClosePalette(true);
+        cancel.Pressed += () => ClosePalette(false);
+        row.AddChild(apply);
+        row.AddChild(cancel);
+    }
+
+    private void PreviewPalette(ReadingPalette palette)
+    {
+        if (!EditingPalette) return;
+        _previewPalette = palette;
+        ApplyPalette();
+    }
+
+    private void ClosePalette(bool apply)
+    {
+        if (!EditingPalette) return;
+        if (apply && _previewPalette is { } palette) _appliedPalette = palette;
+        _previewPalette = null;
+        _themeDrawer.Hide();
+        ApplyPalette();
+        RefreshPaletteInput();
+        _themeOpen.GrabFocus();
+    }
+
+    private void RefreshPaletteInput()
+    {
+        ApplyNativeInputOwner();
+        RenderChoices();
+        RenderInput();
+    }
+
+    private void ApplyPalette()
+    {
+        var p = CurrentPalette;
+        SetThemeRoles(_readingTheme, p);
+        _toolbarShell.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 7));
+        _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
+        _stageCaption.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 8));
+        _themeDrawer.AddThemeStyleboxOverride("panel", Surface(p.Rail, 14, 8));
+        _wordmark.AddThemeColorOverride("font_color", p.FrameAccent);
+        foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
+        foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", p.Accent);
+        _themeStatus.Text = $"外观预览 · {p.Name} · 仅本次窗口";
+        _themePaper.SetPressedNoSignal(p == WarmPaper);
+        _themeNight.SetPressedNoSignal(p == BlueHour);
+        _themeOpen.Text = EditingPalette ? "收起外观" : "外观";
+        PaintReadingRail();
+        PaintStageAccent();
+    }
+
+    private void PaintReadingRail()
+    {
+        bool narrow = _sceneLayout.Vertical;
+        _readingRail.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail,
+            narrow ? 22 : 34, narrow ? 14 : 26));
+    }
+
+    private void PaintStageAccent()
+    {
+        var accent = CurrentPalette.FrameAccent;
+        _sceneAccent.Color = _legacySceneColor?.Lerp(accent, .75f) ?? accent;
+    }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (!EditingPalette || !@event.IsActionPressed("ui_cancel")) return;
+        ClosePalette(false);
+        GetViewport().SetInputAsHandled();
+    }
+}
