@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare a local-only native validation kit from trusted CI build inputs.
 
-Never includes a game directory, downloaded fonts, credentials, saves or images.
+Includes tracked upstream UI styles/icons; never includes game directories, fonts, credentials or saves.
 Not a licensed game/runtime release: inspect upstream licensing before distribution.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ def main():
     upstream = a.upstream.resolve()
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=upstream).decode().split("\0")
     allowed = {".cs", ".csproj", ".props", ".targets", ".gd", ".tscn", ".godot",
-               ".gdshader", ".cfg", ".toml", ".json", ".xml", ".md"}
+               ".gdshader", ".cfg", ".toml", ".json", ".xml", ".md", ".tres", ".svg", ".png"}
     with zipfile.ZipFile(a.output / "native-source.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for name in tracked:
             if not name:
