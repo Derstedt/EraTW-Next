@@ -403,6 +403,17 @@ public partial class NextWorkbench
         var night = (Button)FindChild("PaletteNight", true, false)!;
         var cancel = (Button)FindChild("PaletteCancel", true, false)!;
         var apply = (Button)FindChild("PaletteApply", true, false)!;
+        var serif = (Button)FindChild("PaletteFontSerif", true, false)!;
+        var sans = (Button)FindChild("PaletteFontSans", true, false)!;
+        var reset = (Button)FindChild("PaletteAccentReset", true, false)!;
+        var edit = (LineEdit)FindChild("PaletteAccentInput", true, false)!;
+        var swatch = (ColorRect)FindChild("PaletteAccentSwatch", true, false)!;
+        var hint = (Label)FindChild("PaletteFontHint", true, false)!;
+        void EnterAccent(string value)
+        {
+            edit.Text = value;
+            edit.EmitSignal(LineEdit.SignalName.TextChanged, value);
+        }
         Color Rail() => ((StyleBoxFlat)_readingRail.GetThemeStylebox("panel")).BgColor;
         async Task Press(Button button)
         {
@@ -417,24 +428,49 @@ public partial class NextWorkbench
         {
             case "write":
                 AssertNative(prior is null && Rail() == new Color("#F3EDE0"), "Clean startup did not use warm paper.");
-                await Press(opener); await Press(night); await Press(cancel);
+                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif); await Press(cancel);
                 AssertNative(Before() is null, "Cancel wrote a preference.");
-                await Press(opener); await Press(night); await Press(apply);
+                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif); await Press(apply);
                 AssertNative(Before() is null && Rail() == new Color("#222F3D"),
                     "Session Apply wrote a durable preference or did not apply night.");
-                await Press(opener); await Press(save!);
-                AssertNative(Before()?.Contains("blue-hour", StringComparison.Ordinal) == true &&
-                    opener.HasFocus(), "Explicit save did not publish the default and return focus.");
+                await Press(opener);
+                EnterAccent("#222");
+                AssertNative(save!.Disabled && Before() is null, "Invalid draft became a durable preference.");
+                EnterAccent("#222F3D");
+                AssertNative(!save.Disabled, "Valid accent and requested serif cannot be saved together.");
+                await Press(save);
+                AssertNative(Before()?.Contains("#222F3D", StringComparison.Ordinal) == true &&
+                    opener.HasFocus(), "Explicit save did not publish the complete default and return focus.");
                 break;
             case "read":
                 AssertNative(prior?.Contains("blue-hour", StringComparison.Ordinal) == true &&
                     Rail() == new Color("#222F3D"), "Fresh process did not restore the saved default.");
-                await Press(opener); await Press(paper); await Press(cancel);
+                AssertNative(ReferenceEquals(_serifTypeface.Font, _transcript.GetThemeFont("normal_font")) &&
+                    swatch.Color.IsEqualApprox(new Color("#222F3D")) &&
+                    _actionHeading.GetThemeColor("font_color") == BlueHour.Accent &&
+                    ((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor == BlueHour.Accent,
+                    "Restart lost custom appearance or let a low-contrast color reach text/focus.");
+                await Press(opener);
+                AssertNative(serif.ButtonPressed && edit.Text == "#222F3D" &&
+                    (!_serifTypeface.UsesFallback || hint.Text.Contains("回退", StringComparison.Ordinal)),
+                    "Restart lost requested font identity or did not expose fallback.");
+                await Press(paper); await Press(sans); await Press(reset); await Press(cancel);
                 AssertNative(Before() == prior && Rail() == new Color("#222F3D"),
                     "Cancelling a preview modified a previously saved default.");
                 break;
+            case "legacy":
+                AssertNative(prior?.Contains("blue-hour", StringComparison.Ordinal) == true &&
+                    Rail() == new Color("#222F3D"), "v1 did not load before an explicit migration.");
+                await Press(opener);
+                AssertNative(sans.ButtonPressed && edit.Text == "" && Before() == prior,
+                    "v1 was rewritten on startup or received unexpected overrides.");
+                await Press(serif); EnterAccent("#222F3D"); await Press(save!);
+                AssertNative(Before() != prior && Before()?.Contains("#222F3D", StringComparison.Ordinal) == true,
+                    "Explicit save did not migrate the old default.");
+                break;
             case "unknown":
-                AssertNative(prior?.Contains("future", StringComparison.Ordinal) == true &&
+            case "malformed":
+                AssertNative(prior is not null &&
                     Rail() == new Color("#F3EDE0"), "Unknown format was not preserved on startup.");
                 await Press(opener); await Press(night); await Press(save!);
                 AssertNative(Before() == prior && _themeDrawer.Visible,
@@ -444,7 +480,7 @@ public partial class NextWorkbench
             default: throw new InvalidOperationException("Unexpected appearance fixture mode.");
         }
         string? saved = Before();
-        await Press(opener); await Press(paper); await Press(apply);
+        await Press(opener); await Press(paper); await Press(sans); await Press(reset); await Press(apply);
         AssertNative(Rail() == new Color("#F3EDE0") && Before() == saved &&
             NextBridge.Latest?.SessionId == waiting.SessionId &&
             NextBridge.Latest?.RequestId == waiting.RequestId &&
@@ -495,14 +531,14 @@ public partial class NextWorkbench
         await Press(opener);
         await Type("#305A68");
         AssertNative(swatch.Color.IsEqualApprox(chosen) && ResolvedText().IsEqualApprox(chosen) &&
-            !apply.Disabled && save.Disabled, "Safe custom accent did not reach the actual presentation role.");
+            !apply.Disabled && save.Disabled == (_appearancePath is null), "Safe custom accent did not reach the actual presentation role.");
         await Type("#30");
-        AssertNative(apply.Disabled && hint.Text.Contains("#RRGGBB", StringComparison.Ordinal),
+        AssertNative(apply.Disabled && save.Disabled && hint.Text.Contains("#RRGGBB", StringComparison.Ordinal),
             "An incomplete accent was eligible to apply.");
         await Type("#F3EDE0");
         AssertNative(swatch.Color.IsEqualApprox(new Color("#F3EDE0")) && ResolvedText() == baseText &&
             ResolvedFocus() == baseFocus && hint.Text.Contains("对比不足", StringComparison.Ordinal) &&
-            !apply.Disabled && save.Disabled, "Low contrast was hidden or reached the text/focus role.");
+            !apply.Disabled && save.Disabled == (_appearancePath is null), "Low contrast was hidden or reached the text/focus role.");
         await Type("#305A68"); await Press(apply);
         await Press(opener); await Type("#F3EDE0"); await Press(cancel);
         AssertNative(ResolvedText().IsEqualApprox(chosen) && opener.HasFocus(),
@@ -543,7 +579,7 @@ public partial class NextWorkbench
         SetReadingType(23);
         await Press(opener); await Press(serif!);
         var selected = Body();
-        AssertNative(serif!.ButtonPressed && !sans.ButtonPressed && save.Disabled &&
+        AssertNative(serif!.ButtonPressed && !sans.ButtonPressed && save.Disabled == (_appearancePath is null) &&
             hint.Text.Contains("宋体", StringComparison.Ordinal) &&
             hint.Text.Contains(_serifTypeface.EffectiveName, StringComparison.Ordinal) &&
             (!_serifTypeface.UsesFallback || hint.Text.Contains("回退", StringComparison.Ordinal)) &&

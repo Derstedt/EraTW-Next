@@ -72,22 +72,32 @@ public partial class NextWorkbench
         column.AddChild(_accentHint);
     }
 
+    private static string FormatAccent(Color color) => "#" + color.ToHtml(false).ToUpperInvariant();
+
+    private static bool TryParseAccent(string? text, out Color color)
+    {
+        color = default;
+        if (text is not { Length: 7 } || text[0] != '#' || !uint.TryParse(text.AsSpan(1),
+            NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _)) return false;
+        color = new Color(text);
+        return true;
+    }
+
     private void ResetAccentField()
     {
         _accentValid = true;
         _typingAccentProgrammatically = true;
-        _accentInput.Text = _draftAccent is { } c ? "#" + c.ToHtml(false).ToUpperInvariant() : "";
+        _accentInput.Text = _draftAccent is { } c ? FormatAccent(c) : "";
         _typingAccentProgrammatically = false;
     }
 
     private void OnAccentTextChanged(string text)
     {
         if (!EditingPalette || _typingAccentProgrammatically) return;
-        _accentValid = text.Length == 7 && text[0] == '#' && uint.TryParse(text.AsSpan(1),
-            NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _);
+        _accentValid = TryParseAccent(text, out Color accent);
         if (_accentValid)
         {
-            _draftAccent = new Color(text);
+            _draftAccent = accent;
             ApplyPalette();
         }
         else RefreshAccentFeedback();
@@ -98,8 +108,7 @@ public partial class NextWorkbench
         var p = CurrentPalette;
         _accentSwatch.Color = ChosenAccent ?? p.Accent;
         _paletteApply.Disabled = !_accentValid;
-        _paletteSave.Disabled = _appearancePath is null || !_accentValid ||
-            _draftAccent is not null || _draftTypeface != BodyTypeface.Sans;
+        _paletteSave.Disabled = _appearancePath is null || !_accentValid;
         if (!_accentValid)
         {
             _accentHint.Text = "请输入完整的 #RRGGBB，或点「预设色」恢复。";
@@ -107,7 +116,7 @@ public partial class NextWorkbench
         }
         if (ChosenAccent is not { } c)
         {
-            _accentHint.Text = "使用预设强调色；可输入 #RRGGBB 自订本次窗口。";
+            _accentHint.Text = "使用预设强调色；可输入 #RRGGBB 自订。";
             return;
         }
         double ratio = RailAccentContrast(c, p);
@@ -115,6 +124,6 @@ public partial class NextWorkbench
         string explanation = ratio < 4.5 || FocusAccentContrast(c, p) < 3
             ? "对比不足；文字或焦点保留易读预设色。"
             : "文字及焦点均达到对比要求。";
-        _accentHint.Text = $"强调色对比 {measured}:1 · {explanation} 自订色仅应用本次。";
+        _accentHint.Text = $"强调色对比 {measured}:1 · {explanation}";
     }
 }

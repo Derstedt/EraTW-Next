@@ -100,10 +100,11 @@ public partial class NextWorkbench
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
-        _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null };
+        _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
+            TooltipText = "保存配色、强调色和阅读字体，下次打开时使用" };
         var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
         _paletteApply.Pressed += () => ClosePalette(true);
-        _paletteSave.Pressed += SaveDefaultPalette;
+        _paletteSave.Pressed += SaveDefaultAppearance;
         cancel.Pressed += () => ClosePalette(false);
         row.AddChild(_paletteApply);
         row.AddChild(_paletteSave);

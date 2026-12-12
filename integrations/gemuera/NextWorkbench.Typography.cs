@@ -82,10 +82,9 @@ public partial class NextWorkbench
         bool serif = CurrentTypeface == BodyTypeface.Serif;
         var resolved = serif ? _serifTypeface : _sansTypeface;
         string requested = serif ? "宋体" : "黑体";
-        string tail = serif ? " · 仅应用本次窗口" : "";
         _fontHint.Text = resolved.UsesFallback
-            ? $"所需{requested}不可用，已回退：{resolved.EffectiveName}{tail}"
-            : $"{requested} · 主字体：{resolved.EffectiveName}{tail}";
+            ? $"所需{requested}不可用，已回退：{resolved.EffectiveName}"
+            : $"{requested} · 主字体：{resolved.EffectiveName}";
         _fontSans.SetPressedNoSignal(!serif);
         _fontSerif.SetPressedNoSignal(serif);
         if (ReferenceEquals(_displayedBodyFont, resolved.Font)) return;

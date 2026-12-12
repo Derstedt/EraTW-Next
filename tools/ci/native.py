@@ -88,7 +88,11 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
-    return validate_run(result)
+    smoke = validate_run(result)
+    marker = f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true'
+    if result.stdout.splitlines().count(marker) != 1:
+        raise RuntimeError(f'Missing appearance acceptance evidence for {appearance_mode}.')
+    return smoke
 
 
 def run(project: Path) -> None:
@@ -148,6 +152,13 @@ def run(project: Path) -> None:
         unsupported = Path(temporary) / 'unknown-appearance.json'
         unsupported.write_text('{"version":99,"palette":"future"}', encoding='utf-8')
         results.append(execute(executable, project, edited, replacement, unsupported, 'unknown'))
+        legacy = Path(temporary) / 'legacy-appearance.json'
+        legacy.write_text('{"version":1,"palette":"blue-hour"}', encoding='utf-8')
+        results.append(execute(executable, project, edited, replacement, legacy, 'legacy'))
+        malformed = Path(temporary) / 'malformed-appearance.json'
+        malformed.write_text('{"version":2,"palette":"blue-hour","typeface":"cjk-serif",'
+                             '"accent":null,"accent":"#222F3D"}', encoding='utf-8')
+        results.append(execute(executable, project, edited, replacement, malformed, 'malformed'))
         displaced = materials[record['displaced']]
         author(edited, {'operation': 'recover', 'path': relative,
                        'expected_revision': recovered['revision'], 'recovery_id': record['recovery_id'],
