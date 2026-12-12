@@ -288,6 +288,7 @@ public partial class NextWorkbench : Control
                 if (!SameVisibleDecision(_shown, frame))
                 {
                     _choiceOffset = 0;
+                    _choiceScroll.ScrollVertical = 0;
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
@@ -331,6 +332,12 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
+        bool canChoose = !EditingPalette && !NativeSurfaceActive && !_transitioning && !_closing &&
+            _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
+            _submittedRevision != frame.Revision;
+        int count = frame?.Choices.Length ?? 0;
+        // A redraw of the same decision may revise the number of visible choices.
+        _choiceOffset = Math.Min(_choiceOffset, Math.Max(0, (count - 1) / ChoicePageSize * ChoicePageSize));
         for (int i = 0; i < _choiceButtons.Length; i++)
         {
             var button = _choiceButtons[i];
@@ -346,14 +353,15 @@ public partial class NextWorkbench : Control
                 button.AccessibilityName = choice.Label;
                 MeasureChoice(i);
             }
-            button.Disabled = EditingPalette || NativeSurfaceActive || _transitioning || frame.Ended || frame.RequestId < 0 ||
-                _submittedRevision == frame.Revision || _presentationFailure is not null;
+            button.Disabled = !canChoose;
         }
         _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
         _actionHeading.Visible = _choiceScroll.Visible;
-        _pager.Visible = frame is not null && frame.Choices.Length > ChoicePageSize;
-        _page.Text = frame is null || frame.Choices.Length == 0 ? "" :
-            $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, frame.Choices.Length)} / {frame.Choices.Length}";
+        _pager.Visible = count > ChoicePageSize;
+        _previousChoices.Disabled = !canChoose || _choiceOffset == 0;
+        _nextChoices.Disabled = !canChoose || _choiceOffset + ChoicePageSize >= count;
+        _page.Text = count == 0 ? "" :
+            $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, count)} / {count}";
     }
 
     private bool Submit(NativeFrame frame, string value)

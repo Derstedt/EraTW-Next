@@ -18,6 +18,7 @@ public partial class NextWorkbench
     private VBoxContainer _diagnostics = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
     private HBoxContainer _pager = null!;
+    private Button _previousChoices = null!, _nextChoices = null!;
     private ScrollContainer _choiceScroll = null!;
     private readonly Label[] _choiceLabels = new Label[ChoicePageSize];
     private readonly ChoiceIntent?[] _visibleChoices = new ChoiceIntent?[ChoicePageSize];
@@ -224,17 +225,12 @@ public partial class NextWorkbench
         }
         _pager = new HBoxContainer();
         column.AddChild(_pager);
-        var previous = new Button { Text = "上一页" };
-        var next = new Button { Text = "下一页" };
+        _previousChoices = new Button { Text = "上一页", AccessibilityName = "上一页行动" };
+        _nextChoices = new Button { Text = "下一页", AccessibilityName = "下一页行动" };
         _page = new Label();
-        _pager.AddChild(previous); _pager.AddChild(_page); _pager.AddChild(next);
-        previous.Pressed += () => { _choiceOffset = Math.Max(0, _choiceOffset - ChoicePageSize); RenderChoices(); };
-        next.Pressed += () =>
-        {
-            if (_shown is { } current && _choiceOffset + ChoicePageSize < current.Choices.Length)
-                _choiceOffset += ChoicePageSize;
-            RenderChoices();
-        };
+        _pager.AddChild(_previousChoices); _pager.AddChild(_page); _pager.AddChild(_nextChoices);
+        _previousChoices.Pressed += () => PageChoices(backwards: true);
+        _nextChoices.Pressed += () => PageChoices(backwards: false);
         var entry = new HBoxContainer();
         column.AddChild(entry);
         _input = new LineEdit { PlaceholderText = "输入文本或编号", SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -269,6 +265,20 @@ public partial class NextWorkbench
         _readingColumn.AddThemeConstantOverride("separation", shortReading ? 6 : 8);
         _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : 152);
         PaintStageCaption();
+    }
+
+    private void PageChoices(bool backwards)
+    {
+        var source = backwards ? _previousChoices : _nextChoices;
+        if (!_pager.IsVisibleInTree() || source.Disabled) return;
+        _choiceOffset += backwards ? -ChoicePageSize : ChoicePageSize;
+        // A physical press can outlive a page. Recycled buttons must never
+        // dispatch the choice recorded for the same slot on the previous page.
+        Array.Clear(_pressedChoices);
+        RenderChoices();
+        _choiceScroll.ScrollVertical = 0;
+        if (_choiceButtons[0].Visible && !_choiceButtons[0].Disabled)
+            _choiceButtons[0].GrabFocus();
     }
 
     private void SetReadingType(int size)

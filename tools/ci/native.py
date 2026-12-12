@@ -101,6 +101,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_SHORT_APPEARANCE:PASS sample=true actions=true theme=true sameVM=true') != 1:
         raise RuntimeError('Missing short-window appearance preview acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117') != 1:
+        raise RuntimeError('Missing paged action keyboard acceptance evidence.')
     return smoke
 
 
