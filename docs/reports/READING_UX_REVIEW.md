@@ -39,3 +39,7 @@ The comparison card is based on available room for actual editors, gutters, and 
 ## Background status without diagnostic copy in the scene
 
 A fallback badge now says “默认背景” when a scene has no assigned art and distinguishes loading from failure. The full reason is available in its tooltip and accessibility metadata. At 640×420 the unmapped badge occupies at most 100 px instead of the previous 217 px and does not overlap the scene title. The tests also retain the explicit missing-image reason and check that a stale mapped image cannot overwrite the fallback.
+
+## Controller return from reading overlays
+
+History and Appearance accept the mapped controller Cancel action, with B scoped to those panels when the project has no button binding. Appearance cancels the draft, and both restore focus without advancing the original VM. Five native runs use injected Godot joypad events. This is not a physical-controller result and does not imply general controller support. Keyboard Escape, focus traversal and IME cancel stay on their original paths.

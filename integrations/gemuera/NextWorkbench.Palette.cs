@@ -281,18 +281,32 @@ public partial class NextWorkbench
         _sceneAccent.Color = _legacySceneColor?.Lerp(accent, .75f) ?? accent;
     }
 
+    private static bool IsReadingPanelCancel(InputEvent input)
+    {
+        if (input is InputEventKey { Pressed: true })
+            return input.IsActionPressed("ui_cancel", true, true);
+        if (input is not InputEventJoypadButton { Pressed: true } button) return false;
+        if (button.IsActionPressed("ui_cancel", true, true)) return true;
+        if (button.ButtonIndex != JoyButton.B) return false;
+        // Prefer the project's mapping. Only frontend overlays provide this
+        // local B fallback; do not modify the upstream VM's action map.
+        foreach (var binding in InputMap.ActionGetEvents("ui_cancel"))
+            if (binding is InputEventJoypadButton) return false;
+        return true;
+    }
+
     public override void _Input(InputEvent @event)
     {
-        if (ReadingHistory) { RouteHistoryKey(@event); return; }
-        if (!EditingPalette || @event is not InputEventKey { Pressed: true } key) return;
+        if (ReadingHistory) { RouteHistoryInput(@event); return; }
+        if (!EditingPalette) return;
         var viewport = GetViewport();
         var focused = viewport.GuiGetFocusOwner();
         bool composing = focused == _accentInput && _accentInput.HasImeText();
         // Keep both the engine's text controls and the VM out of this focus
         // traversal. An active text composition gets Escape before the drawer.
-        if (key.IsActionPressed("ui_cancel", true, true))
+        if (IsReadingPanelCancel(@event))
         {
-            if (!key.Echo)
+            if (!@event.IsEcho())
             {
                 if (composing) _accentInput.CancelIme();
                 else ClosePalette(false);
@@ -301,6 +315,7 @@ public partial class NextWorkbench
             return;
         }
 
+        if (@event is not InputEventKey { Pressed: true } key) return;
         bool backwards = key.IsActionPressed("ui_focus_prev", true, true);
         if (!backwards && !key.IsActionPressed("ui_focus_next", true, true)) return;
         if (composing) return;

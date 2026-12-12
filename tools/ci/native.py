@@ -130,6 +130,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true') != 1:
         raise RuntimeError('Missing compact history acceptance evidence.')
     if result.stdout.splitlines().count(
+            'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true') != 1:
+        raise RuntimeError('Missing controller return from reading panels.')
+    if result.stdout.splitlines().count(
             'ERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true') != 1:
         raise RuntimeError('Missing history view acceptance evidence.')
     if result.stdout.splitlines().count(

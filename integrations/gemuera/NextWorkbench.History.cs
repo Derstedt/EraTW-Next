@@ -151,16 +151,16 @@ public partial class NextWorkbench
         RenderInput();
     }
 
-    private void RouteHistoryKey(InputEvent @event)
+    private void RouteHistoryInput(InputEvent @event)
     {
-        if (@event is not InputEventKey { Pressed: true } key) return;
         var viewport = GetViewport();
-        if (key.IsActionPressed("ui_cancel", true, true))
+        if (IsReadingPanelCancel(@event))
         {
-            if (!key.Echo) CloseHistory();
+            if (!@event.IsEcho()) CloseHistory();
             viewport.SetInputAsHandled();
             return;
         }
+        if (@event is not InputEventKey { Pressed: true } key) return;
         bool backwards = key.IsActionPressed("ui_focus_prev", true, true);
         if (!backwards && !key.IsActionPressed("ui_focus_next", true, true)) return;
         int index = Array.IndexOf(_historyTabs, viewport.GuiGetFocusOwner());

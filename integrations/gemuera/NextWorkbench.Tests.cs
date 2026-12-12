@@ -314,6 +314,7 @@ public partial class NextWorkbench
             await TestReadingToolOrderAsync(frame);
             await TestShortAppearancePreviewAsync(frame);
             await TestCompactHistoryAsync(frame);
+            await TestControllerPanelReturnAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);
