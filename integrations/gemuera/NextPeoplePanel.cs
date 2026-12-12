@@ -1,0 +1,177 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+// Private, read-only view models. Identity is supplied by the observation producer.
+internal sealed record SeenPerson(string Id, string Name, string? Role, string? VisibleState);
+
+public partial class NextPeoplePanel : VBoxContainer
+{
+    private static readonly Color Night = new("#152327"), Paper = new("#f2e6d0");
+    private static readonly Color Mist = new("#b4c6c0"), Copper = new("#e4b982"), Line = new("#3c5659");
+    private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
+    private Dictionary<string, SeenPerson> _visible = new(StringComparer.Ordinal);
+    private Guid _session;
+    private StyleBoxFlat _rowNormal = null!, _rowSelected = null!, _rowFocus = null!;
+    private string? _nativeTarget;
+    private BoxContainer _columns = null!;
+    private VBoxContainer _roster = null!;
+    private Label _heading = null!, _name = null!, _context = null!, _state = null!, _target = null!;
+
+    internal string? InspectedId { get; private set; }
+    internal bool IsStacked => _columns.Vertical;
+    internal Control FocusAnchor => _heading;
+    internal string InspectedName => _name.Text;
+    internal string VisibleStateText => _state.Text;
+    internal string TargetText => _target.Text;
+    internal Button Entry(string id) => _buttons[id];
+
+    internal void Build()
+    {
+        _rowNormal = Surface(Night, Line);
+        _rowSelected = Surface(Night, Copper);
+        _rowFocus = Surface(new Color(0,0,0,0), Copper);
+        AddThemeConstantOverride("separation", 14);
+        var stamp = LabelFor("闻雨渡   /   人物手记", 15, Copper);
+        AddChild(stamp);
+        _columns = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+        _columns.AddThemeConstantOverride("separation", 18);
+        AddChild(_columns);
+
+        var shelf = new PanelContainer { CustomMinimumSize = new Vector2(235, 0) };
+        shelf.AddThemeStyleboxOverride("panel", Surface(Night, Line));
+        _columns.AddChild(shelf);
+        var side = new VBoxContainer();
+        side.AddThemeConstantOverride("separation", 9);
+        shelf.AddChild(side);
+        _heading = LabelFor("同场人物", 24, Paper);
+        _heading.FocusMode = FocusModeEnum.All;
+        _heading.AccessibilityName = "同场人物列表";
+        side.AddChild(_heading);
+        var list = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, 116) };
+        side.AddChild(list);
+        _roster = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _roster.AddThemeConstantOverride("separation", 6);
+        list.AddChild(_roster);
+
+        var frame = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill };
+        frame.AddThemeStyleboxOverride("panel", Surface(Night, Line));
+        _columns.AddChild(frame);
+        var body = new VBoxContainer();
+        body.AddThemeConstantOverride("separation", 9);
+        frame.AddChild(body);
+        var art = new TextureRect { Texture = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg"),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+            CustomMinimumSize = new Vector2(0, 108), MouseFilter = MouseFilterEnum.Ignore };
+        body.AddChild(art);
+        _context = LabelFor("", 16, Copper);
+        body.AddChild(_context);
+        _name = LabelFor("", 31, Paper);
+        body.AddChild(_name);
+        _target = LabelFor("", 16, Mist);
+        body.AddChild(_target);
+        body.AddChild(new HSeparator());
+        body.AddChild(LabelFor("可见状态", 15, Copper));
+        _state = LabelFor("", 18, Paper);
+        body.AddChild(_state);
+        body.AddChild(LabelFor("这里只查看人物；互动仍由原生游戏确认。", 15, Mist));
+        if (GetParent() is Control host) host.Resized += Reflow;
+        GetWindow().SizeChanged += Reflow;
+        Resized += Reflow;
+        Reflow();
+        RefreshDetails();
+    }
+
+    internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget)
+    {
+        if (_session != session)
+        {
+            _session = session;
+            InspectedId = null;
+            if (GetViewport().GuiGetFocusOwner() is { } owner && _roster.IsAncestorOf(owner)) _heading.GrabFocus();
+            foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
+            _buttons.Clear();
+        }
+        var ordered = people.Where(person => !string.IsNullOrWhiteSpace(person.Id))
+            .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
+            .Select(group => group.Single()).ToArray();
+        _visible = ordered.ToDictionary(person => person.Id, StringComparer.Ordinal);
+        _nativeTarget = nativeTarget;
+        if (InspectedId is not null && !_visible.ContainsKey(InspectedId)) InspectedId = null;
+        foreach (var id in _buttons.Keys.Where(id => !_visible.ContainsKey(id)).ToArray())
+        {
+            var row = _buttons[id];
+            if (row.HasFocus()) _heading.GrabFocus();
+            _roster.RemoveChild(row);
+            row.QueueFree();
+            _buttons.Remove(id);
+        }
+        int index = 0;
+        foreach (var person in ordered)
+        {
+            if (!_buttons.TryGetValue(person.Id, out var row))
+            {
+                string id = person.Id;
+                row = new Button { Alignment = HorizontalAlignment.Left,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+                row.AddThemeStyleboxOverride("focus", _rowFocus);
+                row.Pressed += () =>
+                {
+                    if (!_buttons.TryGetValue(id, out var active) || active != row) return;
+                    InspectedId = id;
+                    RefreshDetails();
+                };
+                _buttons.Add(id, row);
+                _roster.AddChild(row);
+            }
+            if (row.GetIndex() != index) _roster.MoveChild(row, index);
+            index++;
+            row.Text = person.Role is { Length: > 0 } context ? $"{person.Name}  ·  {context}" : person.Name;
+            row.AccessibilityName = "查看 " + row.Text;
+        }
+        RefreshDetails();
+    }
+
+    private void RefreshDetails()
+    {
+        var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
+        var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
+        _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
+        _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
+        _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
+        _target.Text = target is null ? "当前互动目标：未确认" :
+            $"当前互动目标：{target.Name}{(target.Role is null ? "" : $"（{target.Role}）")}";
+        foreach (var entry in _buttons)
+        {
+            var appearance = entry.Key == InspectedId ? _rowSelected : _rowNormal;
+            if (entry.Value.GetThemeStylebox("normal") != appearance)
+                entry.Value.AddThemeStyleboxOverride("normal", appearance);
+        }
+    }
+
+    private void Reflow() => _columns.Vertical =
+        Math.Min(GetParent() is Control host ? host.Size.X : Size.X, GetViewportRect().Size.X) < 780;
+
+    private static Label LabelFor(string caption, int px, Color color)
+    {
+        var label = new Label { Text = caption, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        label.AddThemeColorOverride("font_color", color);
+        label.AddThemeFontSizeOverride("font_size", px);
+        return label;
+    }
+
+    private static StyleBoxFlat Surface(Color fill, Color edge)
+    {
+        var box = new StyleBoxFlat { BgColor = fill, BorderColor = edge,
+            ContentMarginLeft = 13, ContentMarginRight = 13, ContentMarginTop = 9, ContentMarginBottom = 9 };
+        box.SetBorderWidthAll(1);
+        box.SetCornerRadiusAll(8);
+        return box;
+    }
+}
