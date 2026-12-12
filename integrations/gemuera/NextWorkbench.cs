@@ -157,6 +157,7 @@ public partial class NextWorkbench : Control
         bool full = _surfaceMode == SurfaceMode.FullNative;
         GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
         _modern.Visible = !full;
+        _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
         _inlineToggle.Text = _surfaceMode == SurfaceMode.InlineNative ? "返回阅读" : "局部原生";
         _viewToggle.Text = full ? "返回阅读" : "原生全视图";
         ReflowReadingScene();

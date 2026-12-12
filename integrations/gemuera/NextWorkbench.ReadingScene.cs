@@ -16,7 +16,7 @@ public partial class NextWorkbench
     private BoxContainer _sceneLayout = null!;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
-    private Label _stageTitle = null!, _actionHeading = null!;
+    private Label _stageTitle = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
     private HBoxContainer _pager = null!;
@@ -205,6 +205,14 @@ public partial class NextWorkbench
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         column.AddChild(_transcript);
+
+        _inlineNativeNotice = new Label
+        {
+            Name = "InlineNativeNotice", Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。"
+        };
+        _inlineNativeNotice.AddThemeColorOverride("font_color", ReadCopper);
+        column.AddChild(_inlineNativeNotice);
 
         _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All };
         _actionHeading.AddThemeColorOverride("font_color", ReadCopper);

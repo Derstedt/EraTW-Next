@@ -178,6 +178,34 @@ public partial class NextWorkbench
         return advanced;
     }
 
+    private async Task<NativeFrame> TestAutomaticNativeAsync(NativeFrame frame)
+    {
+        AssertNative(FindChild("InlineNativeNotice", true, false) is Label,
+            "Inline native is missing a visible input-ownership cue.");
+        var notice = (Label)FindChild("InlineNativeNotice", true, false)!;
+        AssertNative(!notice.IsVisibleInTree(), "Native cue appeared in reading mode.");
+        var blocked = await Act(frame, "83", "NEXT_PRIMITIVE_WAIT");
+        await WaitForPresentationAsync(blocked);
+        AssertNative(blocked.InputType == "PrimitiveMouseKey" && blocked.RequiresLegacy &&
+            _modern.IsVisibleInTree() && _native.IsVisibleInTree() && notice.IsVisibleInTree() &&
+            Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
+            "A native-only request did not open the embedded surface with a current ownership cue.");
+        _historyWindow.Show();
+        AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend the native input surface.");
+        _historyWindow.Hide();
+        AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore input eligibility.");
+        var resumed = await WaitFor(f => f.SessionId == frame.SessionId &&
+            f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
+        await WaitForPresentationAsync(resumed);
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        toggle.GrabFocus();
+        PushEnter();
+        AssertNative(!notice.IsVisibleInTree() && _modern.IsVisibleInTree() && !_native.IsVisibleInTree(),
+            "Native ownership cue did not clear on return to reading.");
+        GD.Print("ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true");
+        return resumed;
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -273,6 +301,7 @@ public partial class NextWorkbench
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             frame = await TestInlineNativeAsync(frame);
+            frame = await TestAutomaticNativeAsync(frame);
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
             SetLegacy(false);
