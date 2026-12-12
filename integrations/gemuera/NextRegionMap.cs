@@ -25,6 +25,7 @@ public partial class NextRegionMap : VBoxContainer
     private Label _detail = null!;
     private IReadOnlyList<MapExit> _exits = Array.Empty<MapExit>();
     internal MapPlace? Selection { get; private set; }
+    internal bool IsStacked => _layout.Vertical;
 
     internal void Build(MapView view)
     {
@@ -122,7 +123,8 @@ public partial class NextRegionMap : VBoxContainer
     private void Reflow()
     {
         _layout.Vertical = Size.X < 760;
-        _scroll.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 116 : 0);
+        _chart.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 144 : 220);
+        _scroll.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 96 : 0);
         PlaceMarkers();
     }
 
