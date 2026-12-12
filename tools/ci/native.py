@@ -92,6 +92,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     marker = f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true'
     if result.stdout.splitlines().count(marker) != 1:
         raise RuntimeError(f'Missing appearance acceptance evidence for {appearance_mode}.')
+    if result.stdout.splitlines().count(
+            'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true') != 1:
+        raise RuntimeError('Missing keyboard-only appearance acceptance evidence.')
     return smoke
 
 

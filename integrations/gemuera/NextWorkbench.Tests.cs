@@ -389,6 +389,65 @@ public partial class NextWorkbench
         GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true compactRoles=true");
     }
 
+    private async Task TestAppearanceKeyboardAsync(NativeFrame waiting)
+    {
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var edit = (LineEdit)FindChild("PaletteAccentInput", true, false)!;
+        var save = (Button)FindChild("PaletteSave", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        string Focused() => GetWindow().GuiGetFocusOwner()?.Name.ToString() ?? "<none>";
+        async Task Keypress(Key key, bool shift = false, uint unicode = 0)
+        {
+            using var down = new InputEventKey { Keycode = key, Pressed = true, Unicode = unicode, ShiftPressed = shift };
+            using var up = new InputEventKey { Keycode = key, Pressed = false, Unicode = unicode, ShiftPressed = shift };
+            GetWindow().PushInput(down, true);
+            GetWindow().PushInput(up, true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        async Task TabTo(string expected, bool backwards = false)
+        {
+            await Keypress(Key.Tab, backwards);
+            AssertNative(Focused() == expected, $"Appearance Tab expected {expected}, got {Focused()}.");
+        }
+
+        opener.GrabFocus();
+        await Keypress(Key.Enter);
+        AssertNative(EditingPalette && Focused() == "PalettePaper", "Appearance keyboard opening lost the selected preset.");
+        await TabTo("PaletteCancel", backwards: true);
+        await TabTo("PalettePaper");
+        await TabTo("PaletteNight");
+        await TabTo("PaletteAccentInput");
+        await Keypress(Key.Numbersign, unicode: '#');
+        AssertNative(edit.Text == "#" && save.Disabled && apply.Disabled,
+            "Incomplete hex was not entered through the actual field or left an action enabled.");
+        await TabTo("PaletteAccentReset");
+        await TabTo("PaletteFontSans");
+        await TabTo("PaletteFontSerif");
+        await TabTo("PaletteCancel");
+        await TabTo("PaletteFontSerif", backwards: true);
+        await TabTo("PaletteCancel");
+        await TabTo("PalettePaper");
+        await TabTo("PaletteNight");
+        await TabTo("PaletteAccentInput");
+        await Keypress(Key.Escape);
+        AssertNative(!EditingPalette && opener.HasFocus(), "Escape from the accent editor did not restore the opener.");
+        await Keypress(Key.Enter);
+        await TabTo("PaletteCancel", backwards: true);
+        if (_appearancePath is not null) await TabTo("PaletteSave", backwards: true);
+        await TabTo("PaletteApply", backwards: true);
+        await Keypress(Key.Enter);
+        AssertNative(!EditingPalette && opener.HasFocus() &&
+            NextBridge.Latest?.SessionId == waiting.SessionId && NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Keyboard Apply left the drawer open, lost focus, or advanced the VM.");
+        await Keypress(Key.Tab);
+        AssertNative(GetWindow().GuiGetFocusOwner() is { } outside && !_themeDrawer.IsAncestorOf(outside) &&
+            !opener.HasFocus(), "Keyboard focus remained trapped after closing appearance.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true");
+    }
+
     private async Task TestAppearancePersistenceAsync(NativeFrame waiting)
     {
         const string testFile = "--next-appearance-test-file=";
@@ -631,6 +690,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);
+            await TestAppearanceKeyboardAsync(frame);
             await TestAccentPreviewAsync(frame);
             await TestReadingFontAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))

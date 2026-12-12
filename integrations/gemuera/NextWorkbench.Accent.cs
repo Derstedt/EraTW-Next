@@ -10,7 +10,7 @@ public partial class NextWorkbench
     private LineEdit _accentInput = null!;
     private Label _accentHint = null!;
     private ColorRect _accentSwatch = null!;
-    private Button _paletteApply = null!, _paletteSave = null!;
+    private Button _paletteApply = null!, _paletteSave = null!, _accentReset = null!;
     private Color? ChosenAccent => EditingPalette ? _draftAccent : _appliedAccent;
 
     private static double AccentLuminance(Color color)
@@ -62,9 +62,9 @@ public partial class NextWorkbench
         };
         _accentInput.TextChanged += OnAccentTextChanged;
         row.AddChild(_accentInput);
-        var reset = new Button { Name = "PaletteAccentReset", Text = "预设色" };
-        reset.Pressed += () => { _draftAccent = null; ResetAccentField(); ApplyPalette(); };
-        row.AddChild(reset);
+        _accentReset = new Button { Name = "PaletteAccentReset", Text = "预设色" };
+        _accentReset.Pressed += () => { _draftAccent = null; ResetAccentField(); ApplyPalette(); };
+        row.AddChild(_accentReset);
         _accentHint = new Label
         {
             Name = "PaletteAccentHint", AutowrapMode = TextServer.AutowrapMode.WordSmart

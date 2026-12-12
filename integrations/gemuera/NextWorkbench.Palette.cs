@@ -22,6 +22,7 @@ public partial class NextWorkbench
     private Theme _readingTheme = null!;
     private PanelContainer _toolbarShell = null!, _stageCaption = null!, _themeDrawer = null!;
     private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!;
+    private Control[] _paletteTabOrder = [];
     private Label _themeStatus = null!, _wordmark = null!;
     private Color? _legacySceneColor;
     private readonly List<Label> _frameTextLabels = new(), _railAccentLabels = new();
@@ -99,6 +100,10 @@ public partial class NextWorkbench
         _themeNight.Pressed += () => PreviewPalette(BlueHour);
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
+        BuildAccentEditor(column);
+        BuildReadingFontEditor(column);
+        var actions = new HBoxContainer();
+        column.AddChild(actions);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
         _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
             TooltipText = "保存配色、强调色和阅读字体，下次打开时使用" };
@@ -106,11 +111,11 @@ public partial class NextWorkbench
         _paletteApply.Pressed += () => ClosePalette(true);
         _paletteSave.Pressed += SaveDefaultAppearance;
         cancel.Pressed += () => ClosePalette(false);
-        row.AddChild(_paletteApply);
-        row.AddChild(_paletteSave);
-        row.AddChild(cancel);
-        BuildAccentEditor(column);
-        BuildReadingFontEditor(column);
+        actions.AddChild(_paletteApply);
+        actions.AddChild(_paletteSave);
+        actions.AddChild(cancel);
+        _paletteTabOrder = [_themePaper, _themeNight, _accentInput, _accentReset,
+            _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
     }
 
     private void PreviewPalette(ReadingPalette palette)
@@ -179,10 +184,40 @@ public partial class NextWorkbench
         _sceneAccent.Color = _legacySceneColor?.Lerp(accent, .75f) ?? accent;
     }
 
-    public override void _UnhandledKeyInput(InputEvent @event)
+    public override void _Input(InputEvent @event)
     {
-        if (!EditingPalette || !@event.IsActionPressed("ui_cancel")) return;
-        ClosePalette(false);
-        GetViewport().SetInputAsHandled();
+        if (!EditingPalette || @event is not InputEventKey { Pressed: true } key) return;
+        var viewport = GetViewport();
+        var focused = viewport.GuiGetFocusOwner();
+        bool composing = focused == _accentInput && _accentInput.HasImeText();
+        // Keep both the engine's text controls and the VM out of this focus
+        // traversal. An active text composition gets Escape before the drawer.
+        if (key.IsActionPressed("ui_cancel", true, true))
+        {
+            if (!key.Echo)
+            {
+                if (composing) _accentInput.CancelIme();
+                else ClosePalette(false);
+            }
+            viewport.SetInputAsHandled();
+            return;
+        }
+
+        bool backwards = key.IsActionPressed("ui_focus_prev", true, true);
+        if (!backwards && !key.IsActionPressed("ui_focus_next", true, true)) return;
+        if (composing) return;
+        int count = _paletteTabOrder.Length;
+        int index = Array.IndexOf(_paletteTabOrder, focused);
+        if (backwards && index < 0) index = 0;
+        for (int i = 0; i < count; i++)
+        {
+            index = (index + count + (backwards ? -1 : 1)) % count;
+            var candidate = _paletteTabOrder[index];
+            if (!candidate.IsVisibleInTree() || candidate.FocusMode != FocusModeEnum.All ||
+                candidate is BaseButton { Disabled: true }) continue;
+            candidate.GrabFocus();
+            break;
+        }
+        viewport.SetInputAsHandled();
     }
 }
