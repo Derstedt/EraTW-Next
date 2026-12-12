@@ -35,3 +35,7 @@ A narrow, 720×62 stage now has its own quiet dusk panorama instead of center-cr
 ## Appearance comparison in a shorter, narrower window
 
 The comparison card is based on available room for actual editors, gutters, and comparison content instead of a fixed 660 px cutoff. At 640×420 the in-session appearance sheet now shows both the reading font sample and the representative choice beside the controls; actions stay available and cancel still reverts. At 720×600 the existing inline sample returns. This is desktop window geometry, not a mobile support claim.
+
+## Background status without diagnostic copy in the scene
+
+A fallback badge now says “默认背景” when a scene has no assigned art and distinguishes loading from failure. The full reason is available in its tooltip and accessibility metadata. At 640×420 the unmapped badge occupies at most 100 px instead of the previous 217 px and does not overlap the scene title. The tests also retain the explicit missing-image reason and check that a stale mapped image cannot overwrite the fallback.

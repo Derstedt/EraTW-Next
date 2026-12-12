@@ -416,14 +416,16 @@ public partial class NextWorkbench
             {
                 ApplyBackdropResult(lateA);
                 AssertNative(_localBackdrop.Texture is null && _fallbackBackdrop.Visible &&
-                    _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal),
+                    _backdropNotice.Text == "默认背景" && _stageStatus.TooltipText.Contains("未配置", StringComparison.Ordinal),
                     "A stale read replaced the unmapped fallback.");
                 frame = await Act(frame, "10", "NEXT_STATE:30:");
                 await AssertBackdropAsync(frame, null);
                 var timeout = System.Diagnostics.Stopwatch.StartNew();
-                while (!_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) && timeout.Elapsed.TotalSeconds < 4)
+                while (_backdropNotice.Text != "背景载入失败" && timeout.Elapsed.TotalSeconds < 4)
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                AssertNative(_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) &&
+                AssertNative(_backdropNotice.Text == "背景载入失败" &&
+                    _stageStatus.TooltipText.Contains("缺失", StringComparison.Ordinal) &&
+                    _backdropNotice.AccessibilityName == _stageStatus.TooltipText &&
                     _localBackdrop.Texture is null && frame.SessionId == initial.SessionId,
                     "Missing file did not leave usable same-session fallback.");
                 GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true");

@@ -19,7 +19,7 @@ public partial class NextWorkbench
         var status = _backdropNotice.GetGlobalRect();
         var titleAfter = _stageCaption.GetGlobalRect();
         AssertNative(_backdropNotice.IsVisibleInTree() &&
-            _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal) &&
+            _stageStatus.TooltipText.Contains("未配置", StringComparison.Ordinal) &&
             !titleAfter.Intersects(status) && titleBefore.IsEqualApprox(titleAfter) &&
             _sceneStage.GetGlobalRect().Grow(1).Encloses(status),
             $"Backdrop status pushed or covered the short stage title: titleBefore={titleBefore} " +
@@ -40,6 +40,15 @@ public partial class NextWorkbench
         }
 
         CheckFallback("reading-scene-strip.svg", .55f);
+        await ResizeReadingFixtureAsync(new Vector2I(640, 420));
+        var badge = _stageStatus.GetGlobalRect();
+        AssertNative(_backdropNotice.IsVisibleInTree() && _backdropNotice.Text == "默认背景" &&
+            badge.Size.X <= 100 && _stageCaption.GetGlobalRect().Grow(1).Encloses(_stageTitle.GetGlobalRect()) &&
+            _sceneStage.GetGlobalRect().Grow(1).Encloses(badge) &&
+            !_stageCaption.GetGlobalRect().Intersects(badge) &&
+            _stageStatus.TooltipText.Contains("未配置", StringComparison.Ordinal) &&
+            _backdropNotice.AccessibilityName == _stageStatus.TooltipText,
+            $"Narrow stage did not separate its short status from its detailed reason: {_backdropNotice.Text} at {badge.Size.X:0}px.");
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
         CheckFallback("reading-scene-strip.svg", .55f);
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
@@ -48,6 +57,7 @@ public partial class NextWorkbench
             NextBridge.Latest?.RequestId == next.RequestId && NextBridge.Latest?.Receipt == next.Receipt,
             "Responsive fallback artwork changed native ownership.");
         GD.Print("ERATW_FALLBACK_ART:PASS compact=true ordinary=true sameVM=true");
+        GD.Print("ERATW_BACKDROP_STATUS:PASS short=true detail=true sameVM=true");
         AssertNative(_sceneStage.GetGlobalRect().Grow(1).Encloses(_backdropNotice.GetGlobalRect()) &&
             !_stageCaption.GetGlobalRect().Intersects(_backdropNotice.GetGlobalRect()),
             "Wide backdrop status was not independently readable.");

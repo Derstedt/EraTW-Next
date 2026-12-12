@@ -66,11 +66,11 @@ public partial class NextWorkbench
                 throw new InvalidDataException("A named observation and scene mappings are required.");
             _backdropProfile = new(Path.GetDirectoryName(fullPath)!, watch, scenes);
             _stageTitle.Text = "场景";
-            SetBackdropNotice("等待场景观察");
+            SetBackdropNotice("默认背景", "正在等待游戏提供场景信息，暂用默认背景。");
         }
         catch (Exception error) when (IsExpectedBackdropFailure(error) || error is JsonException)
         {
-            SetBackdropNotice("背景配置无效 · 使用默认场景");
+            SetBackdropNotice("背景设置无效", "背景配置无效，正在使用默认背景。");
         }
     }
 
@@ -133,10 +133,11 @@ public partial class NextWorkbench
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
             _pendingBackdrop = new(_backdropGeneration, Path.Combine(profile.Folder, file));
-            SetBackdropNotice("正在读取背景 · 暂用默认场景");
+            SetBackdropNotice("载入背景中", "正在读取场景背景，暂用默认背景。");
         }
-        else SetBackdropNotice(value is null
-            ? "场景观察不可用 · 使用默认场景" : "未配置此场景背景 · 使用默认场景");
+        else SetBackdropNotice("默认背景", value is null
+            ? "无法取得当前场景信息，正在使用默认背景。"
+            : "未配置此场景背景，正在使用默认背景。");
     }
 
     private static BackdropResult ReadBackdrop(BackdropJob job)
@@ -175,12 +176,13 @@ public partial class NextWorkbench
         }
     }
 
-    private void SetBackdropNotice(string? text)
+    private void SetBackdropNotice(string? text, string? detail = null)
     {
+        string explanation = detail ?? text ?? "";
         _backdropNotice.Text = text ?? "";
-        _backdropNotice.AccessibilityName = _backdropNotice.Text;
+        _backdropNotice.AccessibilityName = explanation;
         _backdropNotice.Visible = text is not null;
-        _stageStatus.TooltipText = _backdropNotice.Text;
+        _stageStatus.TooltipText = explanation;
         LayoutBackdropNotice();
     }
 
@@ -262,6 +264,6 @@ public partial class NextWorkbench
                 return;
             }
         }
-        SetBackdropNotice("背景缺失或不受支持 · 使用默认场景");
+        SetBackdropNotice("背景载入失败", "背景图片缺失或格式不受支持，正在使用默认背景。");
     }
 }
