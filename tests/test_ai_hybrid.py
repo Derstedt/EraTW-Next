@@ -92,7 +92,7 @@ def http_reply(payload, status=200, headers=None, before=None):
             self.end_headers()
             try:
                 self.wfile.write(raw)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # Test intentionally closes a timed-out/redirected connection.
         def log_message(self, *args):
             pass
@@ -142,7 +142,7 @@ class HybridTests(unittest.TestCase):
         (game / "CSV").mkdir()
         (game / "CSV/GameBase.csv").write_text("コード,1\n", encoding="utf-8")
         self.source = game / "ERB/MAIN.ERB"
-        self.source.write_text(SOURCE, encoding="utf-8")
+        self.source.write_bytes(SOURCE.encode("utf-8"))
         self.database = self.folder / "catalog.sqlite"
         build(game, self.database, {})
         self.catalog = Catalog(self.database)
@@ -524,20 +524,21 @@ class HybridTests(unittest.TestCase):
         ctx = self.ctx(slot)
         draft = make_draft(ctx, {"text": "Tea is ready.\nFLAG:0 = 9000\n@NOT_A_FUNCTION",
                                 "cues": []}, model="unit", wire="chat", baked=True)
-        start = len("@SCENE\n".encode())
-        end = start+len("PRINTL Original neutral greeting.\n".encode())
+        original = self.source.read_bytes()
+        start, end = original.index(b"PRINTL "), original.index(b"INPUT")
+        newline = b"\r\n" if original[start:end].endswith(b"\r\n") else b"\n"
         ws = Workspace(self.source.parents[1], writable=True)
         result = propose_literal(ws, draft, draft["draft_id"], start=start, end=end)
         self.assertEqual(result["effects"], "proposal-only")
-        self.assertEqual(self.source.read_text(encoding="utf-8"), SOURCE)
+        self.assertEqual(self.source.read_bytes(), original)
         request = result["apply_request"]
         applied = ws.apply(request["path"], request["expected_revision"],
                            [Edit(**e) for e in request["edits"]])
-        edited = self.source.read_text(encoding="utf-8")
-        self.assertIn("PRINTL FLAG:0 = 9000\nPRINTL @NOT_A_FUNCTION", edited)
-        self.assertTrue(edited.endswith("INPUT\nRETURN\n@OTHER\nRETURN\n"))
+        replacement = newline.join([b"PRINTL Tea is ready.", b"PRINTL FLAG:0 = 9000",
+                                    b"PRINTL @NOT_A_FUNCTION", b""])
+        self.assertEqual(self.source.read_bytes(), original[:start] + replacement + original[end:])
         ws.restore(request["path"], applied["revision"], self.slot.revision)
-        self.assertEqual(self.source.read_text(encoding="utf-8"), SOURCE)
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_kojo_proposal_rejects_control_flow_or_incomplete_lines(self):
         slot = replace(self.slot, bake=True)
@@ -568,15 +569,38 @@ class HybridTests(unittest.TestCase):
         context = self.ctx()
         self.assertNotIn("PRINTL", context.stable)
         self.assertIn("Original neutral greeting.", context.dynamic)
-        start, end = len("@SCENE\n".encode()), len(SOURCE[:SOURCE.index("INPUT")].encode())
+        original = self.source.read_bytes()
+        start, end = original.index(b"PRINTL "), original.index(b"INPUT")
         slot = replace(self.slot, references=((start, end),))
         context = self.ctx(slot)
         refs = parse_json(context.stable)["references"]
-        self.assertEqual(refs, [{"start": start, "end": end, "text": "PRINTL Original neutral greeting.\n"}])
+        self.assertEqual(refs, [{"start": start, "end": end,
+                                "text": original[start:end].decode("utf-8")}])
         self.assertNotIn("@OTHER", context.stable)
         with self.assertRaises(Exception) as error:
-            self.ctx(replace(self.slot, references=((0, len(SOURCE.encode())),)))
+            self.ctx(replace(self.slot, references=((0, len(original)),)))
         self.assertEqual(error.exception.code, "scope")
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_crlf_source_uses_raw_ranges_and_preserves_wrong_range_rejection(self):
+        # Exercise the two original failures on every OS, not only Windows.
+        original = SOURCE.replace("\n", "\r\n").encode("utf-8")
+        self.source.write_bytes(original)
+        self.catalog.close()
+        self.database = self.folder / "crlf.sqlite"
+        build(self.source.parents[1], self.database, {})
+        self.catalog = Catalog(self.database)
+        self.addCleanup(self.catalog.close)
+        self.slot = replace(self.slot, revision=hashlib.sha256(original).hexdigest())
+        self.test_baked_text_proposes_real_kojo_using_existing_author_service()
+        self.test_raw_unexecuted_branches_not_sent_unless_explicitly_referenced()
+        draft = make_draft(self.ctx(replace(self.slot, bake=True)), OUTPUT,
+                           model="unit", wire="chat", baked=True)
+        with self.assertRaises(Exception) as error:
+            propose_literal(Workspace(self.source.parents[1]), draft, draft["draft_id"],
+                            start=len("@SCENE\n"), end=len(SOURCE[:SOURCE.index("INPUT")]))
+        self.assertEqual(error.exception.code, "range")
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_reference_shape_and_overlap_rejected(self):
         for ranges in ((("0", 1),), ((1, 2), (1, 3)), ((4, 3),), ((True, 2),)):
