@@ -127,6 +127,394 @@ public partial class NextWorkbench
             $"Reading surface width {_modern.Size.X} did not follow actual window width {size.X}.");
     }
 
+    private void PushEnter()
+    {
+        using var down = new InputEventKey { Keycode = Key.Enter, Pressed = true };
+        using var up = new InputEventKey { Keycode = Key.Enter, Pressed = false };
+        GetWindow().PushInput(down, true);
+        GetWindow().PushInput(up, true);
+    }
+
+    private async Task<NativeFrame> TestInlineNativeAsync(NativeFrame frame)
+    {
+        AssertNative(FindChild("InlineNativeToggle", true, false) is Button,
+            "Reading shell lacks inline native interaction.");
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        var sizeControl = (Button)FindChild("ReadingSize", true, false)!;
+        frame = await Act(frame, "82", "NEXT_INLINE_WAIT");
+        AssertNative(frame.InputType == "EnterKey", "Fixture did not enter native keyboard wait.");
+        await WaitForPresentationAsync(frame);
+        toggle.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_native.Visible && _modern.Visible && _readingRail.IsVisibleInTree() &&
+            !_viewport.GuiDisableInput && _send.Disabled, "Inline native did not isolate modern game controls.");
+        AssertNative(NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Opening the inline surface leaked Enter to the VM.");
+        sizeControl.GrabFocus();
+        PushEnter();
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(sizeControl.HasFocus() && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Modern toolbar Enter leaked to the embedded surface.");
+        AssertNative(_native.GetGlobalRect().IsEqualApprox(_sceneStage.GetGlobalRect()),
+            $"Native surface did not follow the resized stage: {_native.GetGlobalRect()} / {_sceneStage.GetGlobalRect()}");
+        AssertNative(_native.GetChildCount() == 1 && ReferenceEquals(_viewport.GetChild(0), _nativeMain),
+            "Inline mode replaced the native view or host.");
+        _native.GrabFocus();
+        PushEnter();
+        var advanced = await WaitFor(f => Transcript(f).Contains("NEXT_INLINE_DONE") && f.InputType == "IntValue");
+        AssertNative(advanced.SessionId == frame.SessionId &&
+            advanced.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
+            usedRequest == frame.RequestId, "Native keyboard did not consume exactly the displayed wait.");
+        await WaitForPresentationAsync(advanced);
+        toggle.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(toggle.HasFocus() && _modern.Visible && !_native.Visible &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.Receipt == advanced.Receipt,
+            "Returning to reading lost focus or sent an extra game action.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_INLINE_NATIVE:PASS sameVM=true inputOwner=exclusive resized=true focusReturned=true");
+        return advanced;
+    }
+
+    private async Task<NativeFrame> TestAutomaticNativeAsync(NativeFrame frame)
+    {
+        AssertNative(FindChild("InlineNativeNotice", true, false) is Label,
+            "Inline native is missing a visible input-ownership cue.");
+        var notice = (Label)FindChild("InlineNativeNotice", true, false)!;
+        AssertNative(!notice.IsVisibleInTree(), "Native cue appeared in reading mode.");
+        var blocked = await Act(frame, "83", "NEXT_PRIMITIVE_WAIT");
+        await WaitForPresentationAsync(blocked);
+        AssertNative(blocked.InputType == "PrimitiveMouseKey" && blocked.RequiresLegacy &&
+            _modern.IsVisibleInTree() && _native.IsVisibleInTree() && notice.IsVisibleInTree() &&
+            Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
+            "A native-only request did not open the embedded surface with a current ownership cue.");
+        _historyWindow.Show();
+        AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend the native input surface.");
+        _historyWindow.Hide();
+        AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore input eligibility.");
+        var resumed = await WaitFor(f => f.SessionId == frame.SessionId &&
+            f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
+        await WaitForPresentationAsync(resumed);
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        toggle.GrabFocus();
+        PushEnter();
+        AssertNative(!notice.IsVisibleInTree() && _modern.IsVisibleInTree() && !_native.IsVisibleInTree(),
+            "Native ownership cue did not clear on return to reading.");
+        GD.Print("ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true");
+        return resumed;
+    }
+
+    private void PushClick(Vector2 point)
+    {
+        GetWindow().NotifyMouseEntered();
+        using var motion = new InputEventMouseMotion { Position = point, GlobalPosition = point };
+        using var down = new InputEventMouseButton
+        {
+            Position = point, GlobalPosition = point, ButtonIndex = MouseButton.Left,
+            ButtonMask = MouseButtonMask.Left, Pressed = true
+        };
+        using var up = new InputEventMouseButton
+        {
+            Position = point, GlobalPosition = point, ButtonIndex = MouseButton.Left, Pressed = false
+        };
+        GetWindow().PushInput(motion, true);
+        GetWindow().PushInput(down, true);
+        GetWindow().PushInput(up, true);
+    }
+
+    private async Task<NativeFrame> TestNativePointerAsync(NativeFrame frame)
+    {
+        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
+        var type = (Button)FindChild("ReadingSize", true, false)!;
+        await WaitForPresentationAsync(frame);
+        PushClick(toggle.GetGlobalRect().GetCenter());
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
+            "A routed click did not open inline native mode.");
+        bool sizeBefore = type.ButtonPressed;
+        PushClick(type.GetGlobalRect().GetCenter());
+        AssertNative(type.ButtonPressed != sizeBefore && NextBridge.Latest?.Receipt == frame.Receipt,
+            "A toolbar mouse click reached the VM or missed its own target.");
+        // Ask the existing native renderer for the hit geometry. This works for
+        // both its canvas-backed buttons and the optional control backend.
+        // Only the ensuing root mouse event is allowed to submit the choice.
+        Vector2? point = null;
+        string backend = "";
+        for (int attempt = 0; attempt < 16 && point is null; attempt++)
+        {
+            var layout = EmueraContent.instance.CaptureLegacyDisplayObservation("");
+            var generation = MinorShift.Emuera.GlobalStatic.Console.LastButtonGeneration;
+            var hit = layout.Hits.LastOrDefault(h => h.Matched && h.Value == "10" &&
+                h.Generation == generation && h.Probe.Point.X >= 0 && h.Probe.Point.Y >= 0 &&
+                h.Probe.Point.X < _native.Size.X && h.Probe.Point.Y < _native.Size.Y);
+            if (hit is not null)
+            {
+                point = new Vector2(hit.Probe.Point.X, hit.Probe.Point.Y) + _native.GlobalPosition;
+                backend = layout.EffectiveBackend;
+            }
+            else await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        AssertNative(point.HasValue, "The native Walk action did not produce a visible hit rectangle.");
+        PushClick(point!.Value);
+        var walked = await WaitFor(f => f.RequestId != frame.RequestId && f.InputType == "IntValue" &&
+            f.Lines.LastOrDefault(line => line.StartsWith("NEXT_STATE:", StringComparison.Ordinal)) == "NEXT_STATE:20:访客🙂");
+        AssertNative(walked.SessionId == frame.SessionId &&
+            walked.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
+            usedRequest == frame.RequestId, "Native click did not consume the displayed choice in the existing VM.");
+        PushClick(toggle.GetGlobalRect().GetCenter());
+        AssertNative(toggle.HasFocus() && !_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
+            "Returning from the mouse-operated native surface lost modern focus.");
+        var restored = await Act(walked, "40", "NEXT_LOADED:10:访客🙂");
+        GD.Print($"ERATW_INLINE_POINTER:PASS route=godot_scene_tree backend={backend} embeddedWidth=720 receipt=one");
+        return restored;
+    }
+
+    private async Task AssertBackdropAsync(NativeFrame frame, Color? expected)
+    {
+        if (!OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--next-background-map="))) return;
+        AssertNative(FindChild("SceneBackgroundImage", true, false) is TextureRect,
+            "Configured background has no stage texture target.");
+        var image = (TextureRect)FindChild("SceneBackgroundImage", true, false)!;
+        await WaitForPresentationAsync(frame);
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            if (expected is null && image.Texture is null) return;
+            if (expected is not null && image.Texture is { } texture && !texture.GetSize().IsEqualApprox(Vector2.Zero))
+            {
+                using var pixels = texture.GetImage();
+                if (pixels is not null && pixels.GetPixel(0, 0).IsEqualApprox(expected.Value)) return;
+            }
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        } while (timeout.Elapsed.TotalSeconds < 4);
+        throw new InvalidOperationException("Stage background did not match the current native observation.");
+    }
+
+    private async Task TestThemePreviewAsync(NativeFrame waiting)
+    {
+        var opener = FindChild("PaletteOpen", true, false) as Button;
+        AssertNative(opener is not null, "Reading frontend lacks the appearance preview entry.");
+        var paper = (Button)FindChild("PalettePaper", true, false)!;
+        var night = (Button)FindChild("PaletteNight", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        Color Rail() => ((StyleBoxFlat)_readingRail.GetThemeStylebox("panel")).BgColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            // Godot propagates inherited theme cache invalidation deferred.
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        static double Luminance(Color c)
+        {
+            static double Linear(double v) => v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
+            return .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
+        }
+        static double Contrast(Color a, Color b)
+        {
+            double x = Luminance(a), y = Luminance(b);
+            return (Math.Max(x, y) + .05) / (Math.Min(x, y) + .05);
+        }
+        void AssertPaletteContrast()
+        {
+            var body = _transcript.GetThemeColor("default_color");
+            var focus = ((StyleBoxFlat)paper.GetThemeStylebox("focus")).BorderColor;
+            var normal = ((StyleBoxFlat)paper.GetThemeStylebox("normal")).BgColor;
+            var hover = ((StyleBoxFlat)paper.GetThemeStylebox("hover")).BgColor;
+            var pressed = ((StyleBoxFlat)paper.GetThemeStylebox("pressed")).BgColor;
+            AssertNative(Contrast(body, Rail()) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_color"), normal) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_hover_color"), hover) >= 4.5 &&
+                Contrast(paper.GetThemeColor("font_pressed_color"), pressed) >= 4.5 &&
+                Contrast(focus, normal) >= 3 && Contrast(focus, Rail()) >= 3,
+                $"Palette contrast floor failed: body={Contrast(body, Rail()):F2} " +
+                $"hover={Contrast(paper.GetThemeColor("font_hover_color"), hover):F2} " +
+                $"press={Contrast(paper.GetThemeColor("font_pressed_color"), pressed):F2} " +
+                $"focus={Contrast(focus, normal):F2}/{Contrast(focus, Rail()):F2}.");
+        }
+
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        var notice = (Label)FindChild("SceneBackgroundNotice", true, false)!;
+        Color ToolbarText() => opener!.GetThemeColor("font_color");
+        Color ToolbarFocus() => ((StyleBoxFlat)opener!.GetThemeStylebox("focus")).BorderColor;
+        var initial = Rail();
+        var initialToolbar = ToolbarText();
+        var initialFocus = ToolbarFocus();
+        var initialNotice = notice.GetThemeColor("font_color");
+        AssertPaletteContrast();
+        var font = _transcript.GetThemeFont("normal_font");
+        var stageTexture = _localBackdrop.Texture;
+        SetReadingType(23);
+        await Press(opener!);
+        AssertNative(_choiceButtons.Where(button => button.Visible).All(button => button.Disabled) &&
+            !_input.Editable, "Appearance preview left modern game input enabled.");
+        await Press(night);
+        AssertPaletteContrast();
+        var dark = Rail();
+        var darkToolbar = ToolbarText();
+        var darkFocus = ToolbarFocus();
+        var darkNotice = notice.GetThemeColor("font_color");
+        AssertNative(dark != initial && darkToolbar != initialToolbar && darkFocus != initialFocus &&
+            darkNotice != initialNotice, "Preview did not reach both contrast surfaces and their focus/notice roles.");
+        await ResizeReadingFixtureAsync(new Vector2I(720, 600));
+        AssertNative(_sceneLayout.Vertical && Rail() == dark && ToolbarText() == darkToolbar &&
+            ToolbarFocus() == darkFocus && notice.GetThemeColor("font_color") == darkNotice,
+            "Dark preview reverted or became inconsistent at the compact breakpoint.");
+        AssertPaletteContrast();
+        AssertNative(dark != initial && _transcript.GetThemeFontSize("normal_font_size") == 23 &&
+            ReferenceEquals(font, _transcript.GetThemeFont("normal_font")) &&
+            ReferenceEquals(stageTexture, _localBackdrop.Texture), "Palette preview changed typography or scene assets.");
+        await Press(cancel);
+        AssertNative(Rail() == initial && ToolbarText() == initialToolbar && ToolbarFocus() == initialFocus &&
+            notice.GetThemeColor("font_color") == initialNotice && opener!.HasFocus(),
+            "Compact cancel failed to restore all palette roles and opener focus.");
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        await Press(opener!); await Press(night);
+        using (var escape = new InputEventKey { Keycode = Key.Escape, Pressed = true })
+            GetWindow().PushInput(escape, true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(Rail() == initial && opener!.HasFocus(), "Escape did not cancel the preview.");
+        await Press(opener!); await Press(night); await Press(apply);
+        AssertNative(Rail() == dark && opener!.HasFocus(), "Apply failed to commit the session palette.");
+        await Press(opener!); await Press(paper); await Press(cancel);
+        AssertNative(Rail() == dark, "Cancel reverted to default instead of the last applied palette.");
+        await Press(opener!); await Press(paper); await Press(apply);
+        AssertNative(Rail() == initial && NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Theme changes advanced or replaced the game session.");
+        SetReadingType(18);
+        GD.Print("ERATW_THEME_PREVIEW:PASS contrastPresets=2 draftCancel=true fontsStable=true sameVM=true compactRoles=true");
+    }
+
+    private async Task TestAppearancePersistenceAsync(NativeFrame waiting)
+    {
+        const string testFile = "--next-appearance-test-file=";
+        const string testMode = "--next-appearance-test-mode=";
+        string? file = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(testFile, StringComparison.Ordinal))?[testFile.Length..];
+        if (file is null) return;
+        string? mode = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(testMode, StringComparison.Ordinal))?[testMode.Length..];
+        var save = FindChild("PaletteSave", true, false) as Button;
+        AssertNative(save is not null, "Reading frontend lacks an explicit Save default action.");
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var paper = (Button)FindChild("PalettePaper", true, false)!;
+        var night = (Button)FindChild("PaletteNight", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        Color Rail() => ((StyleBoxFlat)_readingRail.GetThemeStylebox("panel")).BgColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        string? Before() => System.IO.File.Exists(file) ? System.IO.File.ReadAllText(file) : null;
+
+        string? prior = Before();
+        switch (mode)
+        {
+            case "write":
+                AssertNative(prior is null && Rail() == new Color("#F3EDE0"), "Clean startup did not use warm paper.");
+                await Press(opener); await Press(night); await Press(cancel);
+                AssertNative(Before() is null, "Cancel wrote a preference.");
+                await Press(opener); await Press(night); await Press(apply);
+                AssertNative(Before() is null && Rail() == new Color("#222F3D"),
+                    "Session Apply wrote a durable preference or did not apply night.");
+                await Press(opener); await Press(save!);
+                AssertNative(Before()?.Contains("blue-hour", StringComparison.Ordinal) == true &&
+                    opener.HasFocus(), "Explicit save did not publish the default and return focus.");
+                break;
+            case "read":
+                AssertNative(prior?.Contains("blue-hour", StringComparison.Ordinal) == true &&
+                    Rail() == new Color("#222F3D"), "Fresh process did not restore the saved default.");
+                await Press(opener); await Press(paper); await Press(cancel);
+                AssertNative(Before() == prior && Rail() == new Color("#222F3D"),
+                    "Cancelling a preview modified a previously saved default.");
+                break;
+            case "unknown":
+                AssertNative(prior?.Contains("future", StringComparison.Ordinal) == true &&
+                    Rail() == new Color("#F3EDE0"), "Unknown format was not preserved on startup.");
+                await Press(opener); await Press(night); await Press(save!);
+                AssertNative(Before() == prior && _themeDrawer.Visible,
+                    "Unknown preference was overwritten or save failure was hidden.");
+                await Press(cancel);
+                break;
+            default: throw new InvalidOperationException("Unexpected appearance fixture mode.");
+        }
+        string? saved = Before();
+        await Press(opener); await Press(paper); await Press(apply);
+        AssertNative(Rail() == new Color("#F3EDE0") && Before() == saved &&
+            NextBridge.Latest?.SessionId == waiting.SessionId &&
+            NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt, "Appearance changed the wrong lifetime or advanced the VM.");
+        GD.Print($"ERATW_APPEARANCE_DEFAULT:PASS mode={mode} sameVM=true");
+    }
+
+    private async Task TestAccentPreviewAsync(NativeFrame waiting)
+    {
+        var edit = FindChild("PaletteAccentInput", true, false) as LineEdit;
+        AssertNative(edit is not null, "Reading frontend lacks an editable accent.");
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var reset = (Button)FindChild("PaletteAccentReset", true, false)!;
+        var save = (Button)FindChild("PaletteSave", true, false)!;
+        var swatch = (ColorRect)FindChild("PaletteAccentSwatch", true, false)!;
+        var hint = (Label)FindChild("PaletteAccentHint", true, false)!;
+        Color ResolvedText() => _actionHeading.GetThemeColor("font_color");
+        Color ResolvedFocus() => ((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        void Keypress(Key code, uint unicode = 0)
+        {
+            using var down = new InputEventKey { Keycode = code, Unicode = unicode, Pressed = true };
+            using var up = new InputEventKey { Keycode = code, Unicode = unicode, Pressed = false };
+            GetWindow().PushInput(down, true);
+            GetWindow().PushInput(up, true);
+        }
+        async Task Type(string value)
+        {
+            edit!.GrabFocus();
+            edit.SelectAll();
+            Keypress(Key.Backspace);
+            foreach (char c in value) Keypress((Key)char.ToUpperInvariant(c), c);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(edit.Text == value, "Accent hex keys did not reach the real field.");
+        }
+
+        var nativeFont = _transcript.GetThemeFont("normal_font");
+        var baseText = ResolvedText();
+        var baseFocus = ResolvedFocus();
+        var chosen = new Color("#305A68");
+        await Press(opener);
+        await Type("#305A68");
+        AssertNative(swatch.Color.IsEqualApprox(chosen) && ResolvedText().IsEqualApprox(chosen) &&
+            !apply.Disabled && save.Disabled, "Safe custom accent did not reach the actual presentation role.");
+        await Type("#30");
+        AssertNative(apply.Disabled && hint.Text.Contains("#RRGGBB", StringComparison.Ordinal),
+            "An incomplete accent was eligible to apply.");
+        await Type("#F3EDE0");
+        AssertNative(swatch.Color.IsEqualApprox(new Color("#F3EDE0")) && ResolvedText() == baseText &&
+            ResolvedFocus() == baseFocus && hint.Text.Contains("对比不足", StringComparison.Ordinal) &&
+            !apply.Disabled && save.Disabled, "Low contrast was hidden or reached the text/focus role.");
+        await Type("#305A68"); await Press(apply);
+        await Press(opener); await Type("#F3EDE0"); await Press(cancel);
+        AssertNative(ResolvedText().IsEqualApprox(chosen) && opener.HasFocus(),
+            "Cancel discarded the already applied custom accent.");
+        await Press(opener); await Press(reset); await Press(apply);
+        AssertNative(ResolvedText() == baseText && ResolvedFocus() == baseFocus &&
+            ReferenceEquals(nativeFont, _transcript.GetThemeFont("normal_font")) &&
+            NextBridge.Latest?.SessionId == waiting.SessionId && NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt, "Accent changes modified typography or advanced gameplay.");
+        GD.Print("ERATW_ACCENT_PREVIEW:PASS routedHex=true contrastFallback=true cancel=true sameVM=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -135,6 +523,11 @@ public partial class NextWorkbench
             string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
+            await AssertBackdropAsync(frame, new Color("#c0382c"));
+            await WaitForPresentationAsync(frame);
+            await TestAppearancePersistenceAsync(frame);
+            await TestThemePreviewAsync(frame);
+            await TestAccentPreviewAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);
@@ -200,7 +593,19 @@ public partial class NextWorkbench
             frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome) &&
                 f.SessionId != nextMenu.SessionId);
             var initial = frame;
+            await AssertBackdropAsync(frame, new Color("#c0382c"));
+            var lateA = _backdropProfile is { } profile
+                ? ReadBackdrop(new BackdropJob(_backdropGeneration, System.IO.Path.Combine(profile.Folder, "a.png")))
+                : null;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
+            await AssertBackdropAsync(frame, new Color("#245ca0"));
+            if (lateA is not null)
+            {
+                AssertNative(lateA.Bytes is not null, "Stale result test has no actual A pixels.");
+                var current = _localBackdrop.Texture;
+                ApplyBackdropResult(lateA);
+                AssertNative(ReferenceEquals(current, _localBackdrop.Texture), "Late A replaced current B.");
+            }
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, initial.Revision, "10"),
                 "Stale request accepted after the interpreter advanced.");
             var beforeInvalid = frame;
@@ -217,10 +622,29 @@ public partial class NextWorkbench
             frame = await Act(frame, "访客🙂", "NEXT_NAMED:访客🙂");
             frame = await Act(frame, "30", "NEXT_SAVED:");
             frame = await Act(frame, "10", "NEXT_STATE:20:");
+            await AssertBackdropAsync(frame, null);
+            if (lateA is not null)
+            {
+                ApplyBackdropResult(lateA);
+                AssertNative(_localBackdrop.Texture is null && _backdropNotice.Text.Contains("未配置", StringComparison.Ordinal),
+                    "A stale read replaced the unmapped fallback.");
+                frame = await Act(frame, "10", "NEXT_STATE:30:");
+                await AssertBackdropAsync(frame, null);
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) && timeout.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(_backdropNotice.Text.Contains("缺失", StringComparison.Ordinal) &&
+                    _localBackdrop.Texture is null && frame.SessionId == initial.SessionId,
+                    "Missing file did not leave usable same-session fallback.");
+                GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true");
+            }
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
+            frame = await TestInlineNativeAsync(frame);
+            frame = await TestAutomaticNativeAsync(frame);
+            frame = await TestNativePointerAsync(frame);
             SetLegacy(true);
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
             SetLegacy(false);

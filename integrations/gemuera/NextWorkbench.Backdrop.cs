@@ -1,0 +1,202 @@
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private const int MaxBackdropProfile = 32 * 1024;
+    private const int MaxBackdropBytes = 12 * 1024 * 1024;
+    private const int MaxBackdropPixels = 8_400_000;
+    private TextureRect _localBackdrop = null!;
+    private Label _backdropNotice = null!;
+    private BackdropProfile? _backdropProfile;
+    private Guid _backdropSession;
+    private string? _backdropValue;
+    private long _backdropGeneration;
+    private BackdropJob? _pendingBackdrop;
+    private Task<BackdropResult>? _runningBackdrop;
+
+    private sealed record BackdropProfile(string Folder, string Observation, Dictionary<string, string> Scenes);
+    private sealed record BackdropJob(long Generation, string Path);
+    private sealed record BackdropResult(long Generation, byte[]? Bytes);
+
+    private void ConfigureBackdrop(string? path)
+    {
+        if (path is null) return;
+        try
+        {
+            string fullPath = Path.GetFullPath(path);
+            using var document = JsonDocument.Parse(ReadBackdropFile(fullPath, MaxBackdropProfile));
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Expected a backdrop profile object.");
+            string? watch = null;
+            Dictionary<string, string>? scenes = null;
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (property.NameEquals("observation") && watch is null && property.Value.ValueKind == JsonValueKind.String)
+                    watch = property.Value.GetString();
+                else if (property.NameEquals("scenes") && scenes is null && property.Value.ValueKind == JsonValueKind.Object)
+                {
+                    scenes = new(StringComparer.Ordinal);
+                    foreach (var scene in property.Value.EnumerateObject())
+                    {
+                        if (scene.Value.ValueKind != JsonValueKind.String || scene.Name.Length is < 1 or > 80 ||
+                            scene.Name.Any(char.IsControl) || scenes.Count >= 128 ||
+                            scene.Value.GetString() is not string filename || !IsBackdropFilename(filename) ||
+                            !scenes.TryAdd(scene.Name, filename))
+                            throw new InvalidDataException("Invalid, duplicated or excessive scene mappings.");
+                    }
+                }
+                else throw new InvalidDataException("Unexpected or duplicated backdrop profile field.");
+            }
+            if (watch is null || watch.Length is < 1 or > 64 ||
+                !watch.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
+                scenes is null || scenes.Count == 0)
+                throw new InvalidDataException("A named observation and scene mappings are required.");
+            _backdropProfile = new(Path.GetDirectoryName(fullPath)!, watch, scenes);
+            _stageTitle.Text = "场景";
+            _backdropNotice.Text = "等待场景观察";
+            _backdropNotice.Show();
+        }
+        catch (Exception error) when (IsExpectedBackdropFailure(error) || error is JsonException)
+        {
+            _backdropNotice.Text = "背景配置无效 · 使用默认场景";
+            _backdropNotice.Show();
+        }
+    }
+
+    private static bool IsBackdropFilename(string filename)
+    {
+        if (filename.Length is < 5 or > 120 || !char.IsLetterOrDigit(filename[0]) ||
+            !filename.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+            filename.Any(c => !char.IsLetterOrDigit(c) && c is not ('.' or '-' or '_' or ' ')))
+            return false;
+        // DOS aliases are special even with extensions; reject them on all platforms.
+        string stem = filename.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return stem is not ("CON" or "PRN" or "AUX" or "NUL") &&
+            !(stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) ||
+                stem.StartsWith("LPT", StringComparison.Ordinal)) && char.IsDigit(stem[3]));
+    }
+
+    private static bool IsExpectedBackdropFailure(Exception error) =>
+        error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+
+    private static byte[] ReadBackdropFile(string path, int limit)
+    {
+        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            throw new InvalidDataException("Backdrop files must be regular local files.");
+        using var stream = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read);
+        if (stream.Length < 1 || stream.Length > limit)
+            throw new InvalidDataException("Backdrop file size is outside the limit.");
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new InvalidDataException("Backdrop file changed while reading.");
+        return bytes;
+    }
+
+    private static string? BackdropScalar(object? value) => value switch
+    {
+        string s when s.Length is > 0 and <= 80 => s,
+        int n => n.ToString(CultureInfo.InvariantCulture),
+        long n => n.ToString(CultureInfo.InvariantCulture),
+        JsonElement j when j.ValueKind == JsonValueKind.Number && j.TryGetInt64(out long n) =>
+            n.ToString(CultureInfo.InvariantCulture),
+        JsonElement j when j.ValueKind == JsonValueKind.String && j.GetString() is { Length: > 0 and <= 80 } s => s,
+        _ => null
+    };
+
+    private static string? ReadBackdropValue(NativeFrame? frame, BackdropProfile profile) =>
+        BackdropScalar(frame?.World?.Values.FirstOrDefault(v =>
+            v.Key == profile.Observation && v.Available)?.Value);
+
+    private void ObserveBackdrop(NativeFrame? frame)
+    {
+        if (_backdropProfile is not { } profile) return;
+        string? value = ReadBackdropValue(frame, profile);
+        var session = frame?.SessionId ?? Guid.Empty;
+        if (_backdropSession == session && _backdropValue == value) return;
+        _backdropSession = session;
+        _backdropValue = value;
+        _backdropGeneration++;
+        _pendingBackdrop = null;
+        _localBackdrop.Texture = null;
+        _backdropNotice.Show();
+        if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
+        {
+            _pendingBackdrop = new(_backdropGeneration, Path.Combine(profile.Folder, file));
+            _backdropNotice.Text = "正在读取背景 · 暂用默认场景";
+        }
+        else _backdropNotice.Text = value is null
+            ? "场景观察不可用 · 使用默认场景" : "未配置此场景背景 · 使用默认场景";
+    }
+
+    private static BackdropResult ReadBackdrop(BackdropJob job)
+    {
+        try
+        {
+            byte[] bytes = ReadBackdropFile(job.Path, MaxBackdropBytes);
+            ReadOnlySpan<byte> png = bytes;
+            if (png.Length < 33 || !png[..8].SequenceEqual(new byte[] {137, 80, 78, 71, 13, 10, 26, 10}) ||
+                BinaryPrimitives.ReadUInt32BigEndian(png[8..]) != 13 || !png[12..16].SequenceEqual("IHDR"u8))
+                return new(job.Generation, null);
+            uint width = BinaryPrimitives.ReadUInt32BigEndian(png[16..]);
+            uint height = BinaryPrimitives.ReadUInt32BigEndian(png[20..]);
+            if (width is 0 or > 4096 || height is 0 or > 4096 || (ulong)width * height > MaxBackdropPixels)
+                return new(job.Generation, null);
+            return new(job.Generation, bytes);
+        }
+        catch (Exception error) when (IsExpectedBackdropFailure(error))
+        {
+            return new(job.Generation, null);
+        }
+    }
+
+    private void PumpBackdrop()
+    {
+        if (_closing) return;
+        if (_runningBackdrop is { IsCompleted: true } finished)
+        {
+            _runningBackdrop = null;
+            ApplyBackdropResult(finished.GetAwaiter().GetResult());
+        }
+        if (_runningBackdrop is null && _pendingBackdrop is { } job)
+        {
+            _pendingBackdrop = null;
+            _runningBackdrop = Task.Run(() => ReadBackdrop(job));
+        }
+    }
+
+    private void ApplyBackdropResult(BackdropResult result)
+    {
+        // A read can outlive a resize, a newer location, an unmapped location,
+        // or a VM restart. No stale result can decode or replace the stage.
+        if (result.Generation != _backdropGeneration || _closing || _backdropProfile is not { } profile)
+            return;
+        // The VM can already have published its newer frame while the UI
+        // journal is still processing earlier events within its frame budget.
+        var latest = NextBridge.Latest;
+        if (latest?.SessionId != _backdropSession || ReadBackdropValue(latest, profile) != _backdropValue)
+            return;
+        if (result.Bytes is { } bytes)
+        {
+            using var image = new Image();
+            if (image.LoadPngFromBuffer(bytes) == Error.Ok &&
+                image.GetWidth() > 0 && image.GetHeight() > 0)
+            {
+                _localBackdrop.Texture = ImageTexture.CreateFromImage(image);
+                _backdropNotice.Hide();
+                return;
+            }
+        }
+        _backdropNotice.Text = "背景缺失或不受支持 · 使用默认场景";
+        _backdropNotice.Show();
+    }
+}

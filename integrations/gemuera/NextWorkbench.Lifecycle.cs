@@ -15,7 +15,7 @@ public partial class NextWorkbench
         if (_transitioning || _closing) return false;
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        SetLegacy(_legacy);
+        ApplyNativeInputOwner();
         RenderChoices(); RenderInput();
         try
         {
@@ -33,7 +33,7 @@ public partial class NextWorkbench
         finally
         {
             _transitioning = false;
-            SetLegacy(_legacy);
+            ApplyNativeInputOwner();
             RenderChoices(); RenderInput();
             _lifecycle.Release();
         }
@@ -53,7 +53,7 @@ public partial class NextWorkbench
         _closing = true;
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        SetLegacy(_legacy);
+        ApplyNativeInputOwner();
         try
         {
             await _nativeMain.NextStopAsync();

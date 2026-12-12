@@ -9,7 +9,8 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench : Control
 {
-    private SubViewportContainer _native = null!;
+    private NextNativeSurface _native = null!;
+    private Control _hostArea = null!;
     private SubViewport _viewport = null!;
     private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
@@ -28,7 +29,10 @@ public partial class NextWorkbench : Control
     private readonly LinkedList<string> _screen = new();
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
-    private bool _test, _legacy;
+    private bool _test;
+    private enum SurfaceMode { Reading, InlineNative, FullNative }
+    private SurfaceMode _surfaceMode;
+    private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
     private Window.ContentScaleModeEnum _legacyScaleMode;
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private int _renderedFrames, _choiceOffset;
@@ -62,23 +66,35 @@ public partial class NextWorkbench : Control
         var layout = new VBoxContainer();
         layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(layout);
+        ConfigureAppearance();
         BuildSceneToolbar(layout);
 
-        var area = new Control { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(area);
-        _native = new SubViewportContainer { Stretch = true };
-        _native.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        area.AddChild(_native);
+        _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
+        layout.AddChild(_hostArea);
+        _native = new NextNativeSurface
+        {
+            Name = "NativeSurface", Stretch = true, Visible = false, FocusMode = FocusModeEnum.All,
+            AccessibilityName = "原生游戏交互"
+        };
         _viewport = new SubViewport
         {
             Size = new Vector2I(1280, 720), HandleInputLocally = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
         };
         _native.AddChild(_viewport);
-        BuildReadingScene(area);
+        BuildReadingScene(_hostArea);
+        const string backgroundArg = "--next-background-map=";
+        ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
+            ?[backgroundArg.Length..]);
+        // Keep the same parent and same subtree for the lifespan of the VM.
+        // Later sibling order also makes the native overlay receive the hit.
+        _hostArea.AddChild(_native);
+        _hostArea.Resized += SyncNativeRect;
+        _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
+        _historyWindow.VisibilityChanged += ApplyNativeInputOwner;
         _legacyScaleMode = GetWindow().ContentScaleMode;
-        SetLegacy(false);
+        ApplyNativeSurface();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -121,17 +137,55 @@ public partial class NextWorkbench : Control
         _reader?.Dispose();
     }
 
-    private void SetLegacy(bool enabled)
+    private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false)
     {
-        _legacy = enabled;
-        // The reading layout uses window-pixel constraints; the compatibility
-        // surface retains the upstream scale policy.
-        GetWindow().ContentScaleMode = enabled ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
-        _viewToggle.Text = enabled ? "阅读" : "原生";
-        _modern.Visible = !enabled;
-        _native.Visible = enabled;
-        _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        _viewport.GuiDisableInput = !enabled || _transitioning;
+        if (_surfaceMode == mode) return;
+        bool hadNativeFocus = _native.HasFocus();
+        _surfaceMode = mode;
+        Array.Clear(_pressedChoices);
+        ApplyNativeSurface();
+        RenderChoices();
+        RenderInput();
+        if (focusNative && NativeSurfaceActive && !_native.InputSuspended)
+            _native.GrabFocus();
+        else if (hadNativeFocus && !NativeSurfaceActive)
+            _inlineToggle.GrabFocus();
+    }
+
+    // Tests and explicit full-native toggle keep the full-view escape hatch.
+    private void SetLegacy(bool enabled) =>
+        SetSurfaceMode(enabled ? SurfaceMode.FullNative : SurfaceMode.Reading);
+
+    private void ApplyNativeSurface()
+    {
+        bool full = _surfaceMode == SurfaceMode.FullNative;
+        GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
+        _modern.Visible = !full;
+        _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
+        _inlineToggle.Text = _surfaceMode == SurfaceMode.InlineNative ? "返回阅读" : "局部原生";
+        _viewToggle.Text = full ? "返回阅读" : "原生全视图";
+        ReflowReadingScene();
+        SyncNativeRect();
+        _native.Visible = NativeSurfaceActive;
+        ApplyNativeInputOwner();
+    }
+
+    private void SyncNativeRect()
+    {
+        if (!NativeSurfaceActive || !_native.IsInsideTree()) return;
+        Rect2 target = _surfaceMode == SurfaceMode.InlineNative
+            ? _sceneStage.GetGlobalRect()
+            : _hostArea.GetGlobalRect();
+        _native.GlobalPosition = target.Position;
+        _native.Size = target.Size;
+    }
+
+    private void ApplyNativeInputOwner()
+    {
+        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette;
+        _native.InputSuspended = !allowed;
+        _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        _viewport.GuiDisableInput = !allowed;
     }
 
     public override void _Process(double delta)
@@ -158,6 +212,7 @@ public partial class NextWorkbench : Control
                 _reader = new PresentationCursor(journal);
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
+                ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
             }
@@ -180,6 +235,7 @@ public partial class NextWorkbench : Control
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
+            PumpBackdrop();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
@@ -223,8 +279,9 @@ public partial class NextWorkbench : Control
                 break;
             case "background":
                 uint argb = uint.Parse(entry.Text, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                _sceneAccent.Color = new Color(((argb >> 16) & 255) / 255f,
-                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f).Lerp(SceneCopper, .75f);
+                _legacySceneColor = new Color(((argb >> 16) & 255) / 255f,
+                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f);
+                PaintStageAccent();
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
@@ -234,11 +291,13 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
                 RenderInput();
-                if (frame.RequiresLegacy) SetLegacy(true);
+                if (frame.RequiresLegacy && _surfaceMode == SurfaceMode.Reading)
+                    SetSurfaceMode(SurfaceMode.InlineNative);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;
@@ -259,7 +318,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = !EditingPalette && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
@@ -287,7 +346,7 @@ public partial class NextWorkbench : Control
                 button.AccessibilityName = choice.Label;
                 MeasureChoice(i);
             }
-            button.Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
+            button.Disabled = EditingPalette || NativeSurfaceActive || _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
         _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
@@ -299,7 +358,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (_presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (EditingPalette || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

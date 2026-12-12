@@ -1,0 +1,6 @@
+# Frontend claim: session-only palette presets, preview/apply/cancel
+
+Draft #28, independent `feat/nova-migration-resume`, base `d42d464`. The owner assigned the Dot frontend/interaction/art; #29 is separate and not a dependency. At claim, #26's remote is still at the common baseline and #27's remote is absent. Do not recreate the old branch or reset unpublished work.
+- Add real Godot UI assertions before implementation: open the appearance drawer from a named keyboard control; preview a contrast-checked dark preset; cancel back to the last applied palette and restore trigger focus; apply persists within the workbench. Preserve font resource, large-type state, independent stage texture, current native request, and receipt.
+- Implement two semantic color palettes, one shared font family, focus styles, a single draft palette, and one applied palette. Use a compact appearance drawer; UI edits must never send gameplay input. Keep original VM and legacy surface unchanged. No disk persistence, arbitrary editing, JSON interchange, assets or backend changes in this slice.
+- Run the same real Godot/ERB fixture and Python gates, including new and existing backdrop and native input checks. Screen pixels/OS IME remain separate. Update Draft #28 and record exact SHA/test limits; no merge.
