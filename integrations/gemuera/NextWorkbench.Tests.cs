@@ -311,6 +311,7 @@ public partial class NextWorkbench
             await TestAccentPreviewAsync(frame);
             await TestReadingFontAsync(frame);
             await TestShortReadingViewportAsync(frame);
+            await TestReadingToolOrderAsync(frame);
             await TestShortAppearancePreviewAsync(frame);
             await TestCompactHistoryAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))

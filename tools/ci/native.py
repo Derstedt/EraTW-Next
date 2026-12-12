@@ -102,6 +102,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             'ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true') != 1:
         raise RuntimeError('Missing short-window reading acceptance evidence.')
     if result.stdout.splitlines().count(
+            'ERATW_READING_TOOLBAR:PASS order=true compact=true sameVM=true') != 1:
+        raise RuntimeError('Missing compact reading toolbar acceptance evidence.')
+    if result.stdout.splitlines().count(
             'ERATW_SHORT_APPEARANCE:PASS sample=true actions=true theme=true sameVM=true') != 1:
         raise RuntimeError('Missing short-window appearance preview acceptance evidence.')
     if result.stdout.splitlines().count(

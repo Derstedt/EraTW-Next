@@ -23,3 +23,7 @@ The overflowing story itself now presents the same keys on its heading while foc
 ## Reading measure on a wide display
 
 At 2560×720, the original reading column was 1,180 px wide even with 18 px type. A centered column now uses the actual width of roughly 40 representative Han glyphs in the selected font (about 720 px at 18 px or 920 px at 23 px in the test environment). This is a design reference from [Xbox XAG 101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101) and [W3C guidance on visual presentation](https://www.w3.org/WAI/WCAG22/Understanding/visual-presentation), not a hard character count or conformance claim. The stage and equal left/right gutters keep the prose left-aligned, and actions and entry remain on the same grid. The 1280×720 layout is restored on resizing; Chinese punctuation, mixed-width text, and platform font fallback can change the actual glyph count.
+
+## Reading toolbar hierarchy
+
+Large text, History, and Appearance form the first group. Inline native, full native, and Diagnostics remain one click away in a separated, visually quieter group; readable text and the existing focus outline are retained. At 720×420 the fixture verifies that Tab traverses the two groups in that order and that neither group escapes its container or sends an input to the VM.

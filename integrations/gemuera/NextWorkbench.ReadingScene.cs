@@ -64,13 +64,22 @@ public partial class NextWorkbench
         _timedInputNotice.AddThemeFontSizeOverride("font_size", 14);
         _frameTextLabels.Add(_timedInputNotice);
         toolbar.AddChild(_timedInputNotice);
+        var readingTools = new HBoxContainer { Name = "ReadingTools" };
+        readingTools.AddThemeConstantOverride("separation", 6);
+        toolbar.AddChild(readingTools);
         var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
-        toolbar.AddChild(type);
+        readingTools.AddChild(type);
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
         _historyOpen.Pressed += ShowHistory;
-        toolbar.AddChild(_historyOpen);
-        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生" };
+        readingTools.AddChild(_historyOpen);
+        BuildPaletteDrawer(layout, readingTools);
+
+        toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
+        var compatibility = new HBoxContainer { Name = "CompatibilityTools" };
+        compatibility.AddThemeConstantOverride("separation", 6);
+        toolbar.AddChild(compatibility);
+        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生", Flat = true };
         _inlineToggle.Pressed += () =>
         {
             if (_surfaceMode == SurfaceMode.InlineNative)
@@ -78,8 +87,8 @@ public partial class NextWorkbench
             else
                 SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
         };
-        toolbar.AddChild(_inlineToggle);
-        _viewToggle = new Button { Text = "原生全视图" };
+        compatibility.AddChild(_inlineToggle);
+        _viewToggle = new Button { Text = "原生全视图", Flat = true };
         _viewToggle.Pressed += () =>
         {
             if (_surfaceMode == SurfaceMode.FullNative)
@@ -87,12 +96,11 @@ public partial class NextWorkbench
             else
                 SetSurfaceMode(SurfaceMode.FullNative, focusNative: true);
         };
-        toolbar.AddChild(_viewToggle);
-        var details = new Button { Text = "诊断" };
+        compatibility.AddChild(_viewToggle);
+        var details = new Button { Text = "诊断", Flat = true };
         details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
-        toolbar.AddChild(details);
+        compatibility.AddChild(details);
 
-        BuildPaletteDrawer(layout, toolbar);
         _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
         layout.AddChild(_diagnostics);
         var row = new HBoxContainer();
