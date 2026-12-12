@@ -191,7 +191,12 @@ class ContentTests(unittest.TestCase):
         for member in ("../evil", "/evil", "x\\evil"):
             archive = self.root / "unsafe.zip"
             with zipfile.ZipFile(archive, "w") as z:
-                z.writestr(member, "data")
+                # ZipInfo's constructor normalizes backslashes on Windows.
+                # Set the actual directory name after construction so this is
+                # truly an unsafe ZIP on every host.
+                info = zipfile.ZipInfo("unsafe")
+                info.filename = member
+                z.writestr(info, "data")
                 z.writestr("ERB/a.erb", "@A")
                 z.writestr("CSV/Train.csv", "300,Talk")
             with self.assertRaises(AuthoringError):
@@ -345,8 +350,17 @@ class ContentTests(unittest.TestCase):
             self.assertIn("erb/a.erb", bundle.names)
 
     def test_ambiguous_case_not_selected(self):
-        (self.game / "resources/portrait.PNG").write_bytes(b"other")
-        build(self.game, self.root / "case.sqlite")
+        # ZIP names are case sensitive even when the host filesystem is not.
+        archive = self.root / "ambiguous.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            for file in sorted(self.game.rglob("*")):
+                if file.is_file():
+                    z.write(file, file.relative_to(self.game).as_posix())
+            z.writestr("resources/portrait.PNG", b"other")
+        with zipfile.ZipFile(archive) as z:
+            self.assertIn("resources/portrait.png", z.namelist())
+            self.assertIn("resources/portrait.PNG", z.namelist())
+        build(archive, self.root / "case.sqlite")
         c = Catalog(self.root / "case.sqlite")
         try:
             row = c.resources(name="大小写")["items"][0]

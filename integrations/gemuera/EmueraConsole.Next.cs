@@ -51,7 +51,8 @@ internal sealed partial class EmueraConsole
             foreach (var button in line.Buttons)
             {
                 if (button.StrArray.Any(p => p is not ConsoleStyledString)) legacy = true;
-                if (!button.IsButton || button.Generation != LastButtonGeneration) continue;
+                if (identity.RequestId < 0 || InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
+                    !button.IsButton || button.Generation != LastButtonGeneration) continue;
                 string value = button.IsInteger
                     ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
                 choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value));
@@ -61,6 +62,8 @@ internal sealed partial class EmueraConsole
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
-            code?.ParentLabelLine?.LabelName ?? "");
+            code?.ParentLabelLine?.LabelName ?? "",
+            Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
+            World: NativeObservation.Capture());
     }
 }

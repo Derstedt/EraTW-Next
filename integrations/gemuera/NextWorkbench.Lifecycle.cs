@@ -61,7 +61,7 @@ public partial class NextWorkbench
             SetProcess(false);
             _reader?.Dispose();
             _reader = null;
-            if (_test && code == 0)
+            if ((_test || _control is not null) && code == 0)
             {
                 // Exercise the real scene tree after disposal, not just Stop().
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

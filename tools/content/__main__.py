@@ -24,6 +24,10 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--database", required=True, type=Path)
         p.add_argument("--source", type=Path, help="Relocated source with the same bytes")
+        if name in ("call", "mcp"):
+            p.add_argument("--native-endpoint", type=Path, help="Explicit local player endpoint; no cloud calls")
+            p.add_argument("--allow-native-input", action="store_true",
+                           help="Expose mutation tools in addition to live read-only observation")
         if name == "audit":
             p.add_argument("--decode-images", action="store_true")
             p.add_argument("--private-report", type=Path, help="Contains private filenames; never commit or upload")
@@ -38,7 +42,13 @@ def main():
             result = build(args.source, args.database, codecs)
         else:
             catalog = Catalog(args.database, args.source)
-            tools = ContentTools(catalog)
+            native = None
+            if getattr(args, "allow_native_input", False) and not getattr(args, "native_endpoint", None):
+                raise AuthoringError("request", "--allow-native-input requires --native-endpoint.")
+            if getattr(args, "native_endpoint", None):
+                from tools.native_client import NativeClient
+                native = NativeClient(args.native_endpoint)
+            tools = ContentTools(catalog, native, allow_native_input=getattr(args, "allow_native_input", False))
             if args.command == "mcp":
                 StdioServer(tools).serve(sys.stdin, sys.stdout)
                 return 0

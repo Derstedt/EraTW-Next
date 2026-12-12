@@ -1,0 +1,8 @@
+; Original neutral lazy-resource collision regression.
+NEXT_STATIC,probe.png,0,0,2,2
+NEXT_STATIC,ANIME,2,2
+NEXT_STATIC,probe.png,0,0,1,1,0,0,7
+NEXT_ANIMATION,ANIME,2,2
+NEXT_ANIMATION,probe.png,0,0,2,2,0,0,40
+NEXT_ANIMATION,ANIME,1,1
+NEXT_ANIMATION,probe.png,0,0,1,1,0,0,17

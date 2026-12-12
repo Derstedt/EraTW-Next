@@ -20,6 +20,8 @@ def main() -> int:
     parser.add_argument("--upstream", type=Path, required=True)
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
+    parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
+    parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     args = parser.parse_args()
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
@@ -38,8 +40,13 @@ def main() -> int:
     subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, check=True)
     subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
                    cwd=project, check=True)
+    options = ["--game-root=" + str(game)]
+    if args.control is not None:
+        options.append("--next-control=" + str(args.control.resolve()))
+    if args.watch is not None:
+        options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
-                            "--", "--game-root=" + str(game)], cwd=project)
+                            "--", *options], cwd=project)
 
 
 if __name__ == "__main__":

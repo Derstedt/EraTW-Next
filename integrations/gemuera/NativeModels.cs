@@ -10,8 +10,16 @@ internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
     bool RequiresLegacy, string SourceFile, int SourceLine, string FunctionName,
-    bool Ended = false, string? Error = null);
+    bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null);
 internal sealed record NativeSource(string File, int Line, string Function);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
     NativeSource? Source = null, NativeFrame? State = null);
+
+internal sealed record NativeInputReceipt(Guid SessionId, long RequestId, long Revision,
+    string Outcome, long ObservedRevision, string Origin = "external");
+
+internal sealed record NativeWatch(string Key, string Variable, long[] Indices, string? Character = null);
+internal sealed record NativeWatchedValue(string Key, string Variable, ImmutableArray<long> Indices,
+    bool Available, object? Value, string? Error);
+internal sealed record NativeWorld(int? CharacterCount, ImmutableArray<NativeWatchedValue> Values);

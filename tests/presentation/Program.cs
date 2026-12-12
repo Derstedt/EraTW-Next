@@ -21,6 +21,83 @@ void Test(string name, Action action)
 PresentationJournal New() => new(Path.Combine(root, Guid.NewGuid() + ".etnlog"), Guid.NewGuid());
 try
 {
+    NativeFrame ChoiceFrame() => new(Guid.NewGuid(), 1, 2, "IntValue", 80, "WaitInput",
+        ["Choose a path"], [new NativeChoice("East", "10")], false, "MAP.ERB", 8, "MAP");
+    Test("decision_refresh_excludes_transport_identity_only", () =>
+    {
+        var first = ChoiceFrame();
+        Check(NativeDecision.Fingerprint(first) == NativeDecision.Fingerprint(first with { Revision = 9, RequestId = 20 }),
+            "Transport-only refresh should preserve the choice guard.");
+    });
+    Test("decision_visible_and_world_changes_expire_intent", () =>
+    {
+        var first = ChoiceFrame();
+        foreach (var changed in new[] {
+            first with { Lines = ["Changed prompt"] },
+            first with { Choices = [new NativeChoice("West", "10")] },
+            first with { SourceLine = 9 },
+            first with { FunctionName = "OTHER" },
+            first with { InputType = "StrValue" },
+            first with { SessionId = Guid.NewGuid() },
+            first with { TimeoutMs = 50 },
+            first with { World = new NativeWorld(1, [
+                new NativeWatchedValue("location", "CFLAG", [0,300], true, 22L, null)]) },
+        })
+            Check(NativeDecision.Fingerprint(first) != NativeDecision.Fingerprint(changed), "Changed context reused guard.");
+    });
+    Test("decision_consumed_input_invalidates_identical_menu", () =>
+    {
+        var first = ChoiceFrame();
+        foreach (string origin in new[] { "external", "native-ui" })
+        {
+            var consumed = first with { Receipt = new NativeInputReceipt(
+                first.SessionId, first.RequestId, first.Revision, "handled", 3, origin) };
+            Check(NativeDecision.Fingerprint(first) != NativeDecision.Fingerprint(consumed),
+                "Same visible outcome allowed repeated effect.");
+        }
+    });
+    Test("decision_selection_requires_advertised_live_button", () =>
+    {
+        var first = ChoiceFrame();
+        first = first with { DecisionId = NativeDecision.Fingerprint(first) };
+        Check(NativeDecision.Allows(first, first.DecisionId!, "10"), "Live choice rejected.");
+        Check(!NativeDecision.Allows(first, first.DecisionId!, "11"), "Invented choice accepted.");
+        Check(!NativeDecision.Allows(first, "old", "10"), "Old context accepted.");
+        Check(!NativeDecision.Allows(first with { Ended = true }, first.DecisionId!, "10"), "Ended context accepted.");
+        Check(!NativeDecision.Allows(first with { Error = "fault" }, first.DecisionId!, "10"), "Error context accepted.");
+        Check(!NativeDecision.Allows(first with { InputType = "EnterKey" }, first.DecisionId!, "10"), "Enter gate became a menu.");
+        Check(!NativeDecision.Allows(null, "", "10"), "Missing frame accepted.");
+    });
+    Test("legacy_paths_exact_case_and_missing_are_observable", () =>
+    {
+        string folder = Path.Combine(root, "Csv"); Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "Flag.csv"); File.WriteAllText(file, "1,neutral");
+        Check(NativePaths.Resolve(file) == file, "Exact case path was changed.");
+        Check(NativePaths.Resolve(Path.Combine(root, "csv", "FLAG.CSV")) == file ||
+            OperatingSystem.IsWindows(), "Unique legacy file was not resolved.");
+        Check(File.ReadAllText(NativePaths.Resolve(Path.Combine(root, "csv", "FLAG.CSV"))) == "1,neutral",
+            "Resolution did not return the real file.");
+        Check(Directory.Exists(NativePaths.Resolve(Path.Combine(root, "CSV"), true)), "Directory was not resolved.");
+        string resolvedRoot = NativePaths.Resolve(Path.Combine(root, "csv") + Path.DirectorySeparatorChar, true);
+        Check(Path.EndsInDirectorySeparator(resolvedRoot) && File.Exists(resolvedRoot + "Flag.csv"),
+            "Resolving a directory lost the trailing separator used by legacy concatenation.");
+        string missing = Path.Combine(root, "csv", "missing.csv");
+        Check(NativePaths.Resolve(missing) == missing, "Missing reference silently redirected.");
+        Check(NativePaths.Resolve(Path.Combine(file, "missing")) == Path.Combine(file, "missing"),
+            "File treated as directory.");
+    });
+    Test("legacy_path_ambiguity_is_not_arbitrary_selection", () =>
+    {
+        // Case-sensitive hosts can represent the ambiguity; Windows aliases
+        // cannot. The archive ambiguity is separately tested on both systems.
+        string folder = Path.Combine(root, "ambiguous"); Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "Item.png"), "a");
+        File.WriteAllText(Path.Combine(folder, "item.png"), "b");
+        if (Directory.GetFiles(folder).Length == 2)
+            Throws<IOException>(() => NativePaths.Resolve(Path.Combine(folder, "ITEM.png")));
+        Check(NativePaths.Resolve(Path.Combine(folder, "Item.png")) == Path.Combine(folder, "Item.png"),
+            "Exact match should remain usable.");
+    });
     Test("intermediate_output_survives_clear", () =>
     {
         using var log = New();

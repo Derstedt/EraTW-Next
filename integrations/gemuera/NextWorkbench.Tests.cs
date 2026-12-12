@@ -31,7 +31,7 @@ public partial class NextWorkbench
 
     private async Task<NativeFrame> Act(NativeFrame frame, string value, string expected)
     {
-        AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, value), "Native command not queued.");
+        AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value), "Native command not queued.");
         return await WaitFor(f => f.SessionId == frame.SessionId &&
             f.RequestId != frame.RequestId && Transcript(f).Contains(expected));
     }
@@ -95,12 +95,12 @@ public partial class NextWorkbench
         var old = frame;
         AssertNative(await StopAsync(), "Actual native stop failed.");
         AssertNative(!EmueraThread.instance.IsSessionActive, "Stopped worker still alive.");
-        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, "10"), "Stopped input accepted.");
+        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Stopped input accepted.");
         AssertNative(await RestartAsync(), "Actual native restart failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));
         AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "World state leaked across restart.");
-        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, "10"), "Prior-generation input accepted.");
+        AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Prior-generation input accepted.");
         AssertNative(ReadEvents(archive).Any(e => e.Text.Contains("NEXT_TRANSIENT_A")),
             "Previous session history became unreadable after restart.");
 
@@ -129,14 +129,36 @@ public partial class NextWorkbench
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);
+            AssertNative(Transcript(frame).Contains("NEXT_LEGACY_SEMANTICS_OK"), "Legacy semantics fixture did not execute.");
+            AssertNative(Transcript(frame).Contains("NEXT_RESOURCE_SEMANTICS_OK"), "Resource fixture did not execute.");
+            AssertNative(MinorShift.Emuera.Content.AppContents.GetSprite("NEXT_ANIMATION") is
+                MinorShift.Emuera.Content.SpriteAnime { totaltime: 40 },
+                "Duplicate animation frames polluted the retained first resource.");
+            AssertNative(frame.World is not null && frame.World.Values.Any(v => v.Key == "master" && v.Available),
+                "Native world observation missing at safe point.");
+            frame = await Act(frame, "80", "NEXT_REFRESH");
+            var redisplay = frame;
+            await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
+            frame = await WaitFor(f => f.RequestId != redisplay.RequestId && f.FunctionName == "NEXT_REFRESH_MENU");
+            AssertNative(frame.DecisionId == redisplay.DecisionId, "Display-only refresh changed choice meaning.");
+            AssertNative(!NextBridge.Submit(redisplay.SessionId, redisplay.RequestId, redisplay.Revision, "81"),
+                "An expired raw request was accepted.");
+            AssertNative(NextBridge.Choose(redisplay.DecisionId!, "81"), "Guarded current choice was not queued.");
+            frame = await WaitFor(f => f.FunctionName == "NEXT_MENU" && Transcript(f).Contains("NEXT_REFRESH_DONE"));
+            AssertNative(!NextBridge.Choose(redisplay.DecisionId!, "81"), "Consumed choice context was reused.");
             var initial = frame;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
-            AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, "10"),
+            AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, initial.Revision, "10"),
                 "Stale request accepted after the interpreter advanced.");
+            var beforeInvalid = frame;
             var revision = frame.Revision;
-            AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, "not-integer"), "Not queued.");
+            AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, "not-integer"), "Not queued.");
             frame = await WaitFor(f => f.Revision > revision);
-            AssertNative(frame.RequestId >= 0 && frame.InputType == "IntValue", "Invalid input advanced.");
+            AssertNative(frame.RequestId == beforeInvalid.RequestId && frame.InputType == "IntValue", "Invalid input advanced.");
+            AssertNative(!NextBridge.Submit(beforeInvalid.SessionId, beforeInvalid.RequestId, beforeInvalid.Revision, "10"),
+                "Stale revision of the same request was accepted.");
+            AssertNative(frame.Receipt is { Outcome: "handled" } && frame.Receipt.Revision == beforeInvalid.Revision,
+                "Native consumption receipt is missing.");
             frame = await Act(frame, "20", "NEXT_NAME");
             AssertNative(frame.InputType == "StrValue", "INPUTS is not a string wait.");
             frame = await Act(frame, "访客🙂", "NEXT_NAMED:访客🙂");
@@ -150,7 +172,7 @@ public partial class NextWorkbench
             AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
             SetLegacy(false);
             AssertNative(_modern.Visible && !_native.Visible, "Return to modern projection failed.");
-            AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, "90"), "Final command not queued.");
+            AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, "90"), "Final command not queued.");
             var finished = await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
             await WaitForPresentationAsync(finished);
             var timings = _projectionSamples.OrderBy(x => x).ToArray();

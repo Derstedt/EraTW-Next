@@ -20,6 +20,8 @@ public partial class NextWorkbench : Control
     private LineEdit _input = null!;
     private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
+    private NativeControl? _control;
+    private bool _controlFailureShown;
     private PresentationJournal? _stream;
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
@@ -43,6 +45,16 @@ public partial class NextWorkbench : Control
         if (!FirstWindow.ConfigureLegacyRunnerSession(_gameRoot, "snake", out string error))
         {
             GD.PushError(error); GetTree().Quit(2); return;
+        }
+        var watchArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-watch="));
+        if (watchArg is not null)
+        {
+            try { NativeObservation.Configure(watchArg["--next-watch=".Length..]); }
+            catch (Exception failure) when (failure is IOException or ArgumentException or System.Text.Json.JsonException)
+            {
+                GD.PushError("Invalid read-only observation profile: " + failure.Message);
+                GetTree().Quit(2); return;
+            }
         }
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
         NextBridge.Enabled = true;
@@ -130,13 +142,46 @@ public partial class NextWorkbench : Control
         BuildHistory();
         SetLegacy(false);
         GetTree().AutoAcceptQuit = false;
+        var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
+        try
+        {
+            if (controlArg is not null)
+                _control = new NativeControl(controlArg["--next-control=".Length..], operation =>
+                {
+                    var completion = new System.Threading.Tasks.TaskCompletionSource<bool>(
+                        System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+                    Callable.From((Action)(async () =>
+                    {
+                        try
+                        {
+                            if (operation == "close")
+                            {
+                                completion.SetResult(true);
+                                _ = CloseAsync(0);
+                            }
+                            else completion.SetResult(await TransitionAsync(operation == "restart"));
+                        }
+                        catch (Exception failure) { completion.SetException(failure); }
+                    })).CallDeferred();
+                    return completion.Task;
+                });
+        }
+        catch (Exception failure) when (failure is IOException or ArgumentException or System.Net.Sockets.SocketException)
+        {
+            GD.PushError("Local control could not start: " + failure.Message);
+            GetTree().Quit(2); return;
+        }
         _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
         _viewport.AddChild(_nativeMain);
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
     }
 
-    public override void _ExitTree() => _reader?.Dispose();
+    public override void _ExitTree()
+    {
+        _control?.Dispose(); _control = null;
+        _reader?.Dispose();
+    }
 
     private void SetLegacy(bool enabled)
     {
@@ -149,6 +194,11 @@ public partial class NextWorkbench : Control
 
     public override void _Process(double delta)
     {
+        if (!_controlFailureShown && _control?.Failure is { } controlFailure)
+        {
+            _controlFailureShown = true;
+            GD.PushError("Local native control stopped: " + controlFailure);
+        }
         var journal = NextBridge.Journal;
         if (journal is null) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -290,7 +340,7 @@ public partial class NextWorkbench : Control
     private bool Submit(NativeFrame frame, string value)
     {
         if (_presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
-        bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, value);
+        bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {
             _submittedRevision = frame.Revision;
