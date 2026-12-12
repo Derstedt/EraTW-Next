@@ -10,14 +10,36 @@ internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
     bool RequiresLegacy, string SourceFile, int SourceLine, string FunctionName,
-    bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null);
+    bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
+{
+    public long ButtonGeneration { get; init; }
+    public NativeInputActor InputActor { get; init; } = new("player");
+    public NativeInputAccess? InputControl { get; init; }
+}
 internal sealed record NativeSource(string File, int Line, string Function);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
     NativeSource? Source = null, NativeFrame? State = null);
 
 internal sealed record NativeInputReceipt(Guid SessionId, long RequestId, long Revision,
-    string Outcome, long ObservedRevision, string Origin = "external");
+    string Outcome, long ObservedRevision, string Origin = "external")
+{
+    public Guid? IntentId { get; init; }
+    public string? DecisionId { get; init; }
+    public string? Value { get; init; }
+    public NativeSource? SubmittedAt { get; init; }
+    public NativeWorld? Before { get; init; }
+    public NativeWorld? After { get; init; }
+    public long? FollowingRequestId { get; init; }
+    // Transport progress, never a claim that a movement/event fully settled.
+    public string Progress { get; init; } = "unconfirmed";
+}
+
+internal sealed record NativeInputActor(string Kind, string? Key = null, string? Identity = null, string? Error = null);
+internal sealed record NativeAgentPermit(Guid Id, long Epoch, Guid SessionId, string DecisionId,
+    NativeInputActor Actor, bool Submitted = false, bool Started = false);
+internal sealed record NativeInputAccess(NativeInputActor Actor, string Owner, long Epoch,
+    NativeAgentPermit? Permit, bool Pending);
 
 internal sealed record NativeWatch(string Key, string Variable, long[] Indices, string? Character = null);
 internal sealed record NativeWatchedValue(string Key, string Variable, ImmutableArray<long> Indices,

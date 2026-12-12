@@ -45,8 +45,18 @@ class NativeStub:
                 {"Key": "npc", "Available": True, "Value": 7},
                 {"Key": "branch", "Available": True, "Value": 2},
                 {"Key": "time", "Available": True, "Value": 100}]}}
+        self.grant()
         self.sent = []
         self.reply = {"ok": True, "queued": True, "execution": "pending"}
+
+    def grant(self, role="npc"):
+        actor = {"Kind": role, "Key": "npc" if role == "npc" else None,
+                 "Identity": "7" if role == "npc" else None, "Error": None}
+        self.frame["InputActor"] = actor
+        self.frame["InputControl"] = {"Actor": actor, "Owner": "agent", "Epoch": 1,
+            "Pending": False, "Permit": {"Id": "permit-1", "Epoch": 1,
+                "SessionId": self.frame["SessionId"], "DecisionId": self.frame["DecisionId"],
+                "Actor": actor, "Submitted": False, "Started": False}}
 
     def observe(self):
         return {"ok": True, "frame": copy.deepcopy(self.frame)}
@@ -268,6 +278,7 @@ class HybridTests(unittest.TestCase):
         self.assertFalse(self.native.sent)
 
     def test_player_control_requires_permission_and_manual_request(self):
+        self.native.grant("player")
         self.generator.value = {"choice": "1"}
         runtime = self.runtime(player_choices=True)
         slot = replace(self.slot, actor="player")
@@ -283,7 +294,7 @@ class HybridTests(unittest.TestCase):
         self.assertEqual((result["status"], result["effects"]), ("queued", "pending"))
         self.assertIsNone(result["overlay"])
         self.assertEqual(before, self.native.frame["World"])
-        self.assertEqual(self.native.sent, [("choose", {"context": "decision-1", "value": "1"})])
+        self.assertEqual(self.native.sent, [("agent_choose", {"context": "decision-1", "value": "1", "permit": "permit-1"})])
         self.assertEqual(self.step(runtime, slot, action=True)["status"], "already_attempted")
         self.assertEqual(len(self.generator.calls), 1)
 
@@ -601,6 +612,22 @@ class HybridTests(unittest.TestCase):
                             start=len("@SCENE\n"), end=len(SOURCE[:SOURCE.index("INPUT")]))
         self.assertEqual(error.exception.code, "range")
         self.assertEqual(self.source.read_bytes(), original)
+
+    def test_native_owner_and_revocation_cannot_be_overridden_by_ai_policy(self):
+        slot = replace(self.slot, actor="npc", actor_key="npc")
+        self.generator.value = {"choice": "1"}
+        for role in ("player", "npc"):
+            with self.subTest(role=role):
+                self.native.grant(role)
+                if role == "npc":
+                    self.native.frame["InputControl"]["Permit"] = None
+                result = self.step(self.runtime(npc_choices=True), slot, action=True)
+                self.assertEqual(result["status"], "control_not_authorized")
+        self.assertFalse(self.generator.calls)
+        self.native.grant()
+        self.generator.during = lambda: self.native.frame["InputControl"].update(Permit=None, Epoch=2)
+        self.assertEqual(self.step(self.runtime(npc_choices=True), slot, action=True)["status"], "stale")
+        self.assertFalse(self.native.sent)
 
     def test_reference_shape_and_overlap_rejected(self):
         for ranges in ((("0", 1),), ((1, 2), (1, 3)), ((4, 3),), ((True, 2),)):

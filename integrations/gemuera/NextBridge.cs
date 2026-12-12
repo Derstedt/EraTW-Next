@@ -24,6 +24,8 @@ internal static class NextBridge
     private static string _lastState = "";
     private static int _stopping, _recording, _ownerThread;
     public static NativeFrame? Latest => Volatile.Read(ref _latest);
+    // Publication and authority invalidation share the existing mailbox lock.
+    internal static void StoreLatest(NativeFrame? frame) => Volatile.Write(ref _latest, frame);
     public static PresentationJournal? Journal => Volatile.Read(ref _journal);
     public static Guid SessionId => Latest?.SessionId ?? Guid.Empty;
     public static bool IsRecording => Enabled && Volatile.Read(ref _recording) != 0;
@@ -34,6 +36,7 @@ internal static class NextBridge
         if (!Enabled) return;
         Directory.CreateDirectory(HistoryDirectory);
         _session = Guid.NewGuid();
+        global::EmueraThread.instance.ResetNextAuthority();
         Volatile.Write(ref _ownerThread, Environment.CurrentManagedThreadId);
         var journal = new PresentationJournal(
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
@@ -41,7 +44,7 @@ internal static class NextBridge
         _revision = 0;
         _lastRequest = long.MinValue;
         _lastState = "";
-        Volatile.Write(ref _latest, null);
+        global::EmueraThread.instance.PublishNextInput(null);
         Volatile.Write(ref _lastInput, null);
         Volatile.Write(ref _journal, journal);
         Volatile.Write(ref _stopping, 0);
@@ -60,17 +63,38 @@ internal static class NextBridge
         if (!Enabled || console is null || Volatile.Read(ref _recording) == 0) return;
         var identity = console.NextIdentity();
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
-        var frame = console.NextCapture(_session, ++_revision) with { Receipt = LastInput };
+        var frame = console.NextCapture(_session, ++_revision);
+        var receipt = LastInput;
+        if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
+        {
+            receipt = receipt with { After = frame.World, FollowingRequestId = frame.RequestId,
+                ObservedRevision = frame.Revision, Progress = receipt.Outcome != "handled" ? "rejected-or-failed" :
+                    frame.RequestId < 0 ? "not-waiting" : frame.RequestId == receipt.RequestId ? "same-wait" : "next-wait" };
+            Volatile.Write(ref _lastInput, receipt);
+        }
+        frame = frame with { Receipt = receipt, InputActor = NativeInputRoles.Capture(frame) };
         frame = frame with { DecisionId = NativeDecision.Fingerprint(frame) };
         _lastRequest = identity.RequestId;
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
         Record("state", state: frame with { Lines = ImmutableArray<string>.Empty });
-        Volatile.Write(ref _latest, frame);
+        global::EmueraThread.instance.PublishNextInput(frame);
     }
 
-    public static void SuspendInput() => Volatile.Write(ref _stopping, 1);
+    public static void SuspendInput()
+    {
+        Volatile.Write(ref _stopping, 1);
+        global::EmueraThread.instance.ResetNextAuthority();
+    }
+
+    public static NativeFrame? Observe() => global::EmueraThread.instance.ObserveNextInput();
+    public static NativeAgentPermit? GrantAgent(string context, string role) =>
+        global::EmueraThread.instance.GrantNextAgent(context, role);
+    public static bool RevokeAgent(Guid session, Guid permit) =>
+        global::EmueraThread.instance.RevokeNextAgent(session, permit);
+    public static bool ChooseAgent(string context, string value, Guid permit) =>
+        global::EmueraThread.instance.TrySubmitNextAgent(context, value, permit);
 
     public static bool Submit(Guid session, long request, long revision, string value)
     {
@@ -94,9 +118,13 @@ internal static class NextBridge
         Enabled && Volatile.Read(ref _stopping) == 0 && Latest is { Ended: false } frame &&
         frame.RequestId >= 0 && frame.SessionId == session && frame.RequestId == request && frame.Revision == revision;
 
-    internal static void InputCompleted(Guid session, long request, long revision, string outcome, string origin = "external")
+    internal static void InputCompleted(NativeFrame before, Guid intent, string value, string origin, string outcome)
     {
-        var receipt = new NativeInputReceipt(session, request, revision, outcome, _revision + 1, origin);
+        var receipt = new NativeInputReceipt(before.SessionId, before.RequestId, before.Revision,
+            outcome, _revision + 1, origin) {
+            IntentId = intent, DecisionId = before.DecisionId, Value = value, Before = before.World,
+            SubmittedAt = new(before.SourceFile, before.SourceLine, before.FunctionName)
+        };
         Volatile.Write(ref _lastInput, receipt);
     }
 
@@ -121,7 +149,7 @@ internal static class NextBridge
             try { Journal?.Dispose(); }
             catch (Exception closeError) { terminal = terminal with { Error = terminal.Error + "\n" + closeError }; }
             // Terminal failure remains observable even when the disk itself failed.
-            Volatile.Write(ref _latest, terminal);
+            global::EmueraThread.instance.PublishNextInput(terminal);
         }
     }
 }

@@ -68,6 +68,60 @@ try
         Check(!NativeDecision.Allows(first with { InputType = "EnterKey" }, first.DecisionId!, "10"), "Enter gate became a menu.");
         Check(!NativeDecision.Allows(null, "", "10"), "Missing frame accepted.");
     });
+    Test("native_authority_owner_redraw_and_exactly_once", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var frame = ChoiceFrame() with { DecisionId = "first" };
+        Check(authority.PlayerMaySubmit(frame), "Default player was disabled.");
+        Check(authority.Grant(frame, "first", "npc") is null, "NPC took player ownership.");
+        var permit = authority.Grant(frame, "first", "player")!;
+        Check(permit is not null && !authority.PlayerMaySubmit(frame), "Grant did not transfer ownership.");
+        var refreshed = frame with { RequestId = 999, Revision = 999 };
+        Check(authority.Grant(refreshed, "first", "player") == permit, "Redraw replaced a live permit.");
+        Check(authority.Submit(refreshed, permit!.Id) is { Submitted: true }, "First submit rejected.");
+        Check(authority.Submit(refreshed, permit.Id) is null && authority.Grant(refreshed, "first", "player") is null,
+            "Redraw or duplicate grant unlocked a submitted intent.");
+        Check(authority.BeginConsume(refreshed, permit.Id, permit.Epoch), "Owner consumption failed.");
+        Check(!authority.BeginConsume(refreshed, permit.Id, permit.Epoch) && !authority.Revoke(frame.SessionId, permit.Id),
+            "Started action was replayed or retroactively revoked.");
+        authority.Observe(frame with { DecisionId = "following-wait" });
+        Check(authority.PlayerMaySubmit(frame with { DecisionId = "following-wait" }), "Next native wait stayed locked.");
+    });
+    Test("native_authority_revoke_and_restart_do_not_revive_pending_input", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var frame = ChoiceFrame() with { DecisionId = "npc-wait", InputActor = new("npc", "npc", "7") };
+        Check(!authority.PlayerMaySubmit(frame), "Player stole native NPC wait.");
+        var permit = authority.Grant(frame, "npc-wait", "npc")!;
+        authority.Submit(frame, permit.Id);
+        Check(authority.Revoke(frame.SessionId, permit.Id), "Queued intent could not be revoked.");
+        Check(!authority.BeginConsume(frame, permit.Id, permit.Epoch), "Queued revoked intent reached handler.");
+        var second = authority.Grant(frame, "npc-wait", "npc")!;
+        Check(second.Id != permit.Id && second.Epoch > permit.Epoch, "New explicit grant reused an old token.");
+        authority.Submit(frame, second.Id);
+        authority.Observe(frame with { SessionId = Guid.NewGuid() });
+        Check(!authority.BeginConsume(frame, second.Id, second.Epoch), "Old session token revived.");
+        authority.Reset();
+        Check(!authority.BeginConsume(frame, second.Id, second.Epoch), "Restart revived a submitted token.");
+    });
+    Test("native_role_is_bound_to_actual_source_and_actor", () =>
+    {
+        string game = Path.Combine(root, "npc-game"); Directory.CreateDirectory(Path.Combine(game, "ERB"));
+        string source = Path.Combine(game, "ERB", "NPC.ERB"); File.WriteAllText(source, "@NPC\nINPUT\n");
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source))).ToLowerInvariant();
+        string profile = Path.Combine(root, "npc-points.json");
+        File.WriteAllText(profile, JsonSerializer.Serialize(new[] { new { File = "ERB/NPC.ERB", Function = "NPC", Revision = hash, ActorKey = "npc" } }));
+        NativeInputRoles.Configure(profile, game);
+        var frame = ChoiceFrame() with { SourceFile = "NPC.ERB", FunctionName = "NPC", World = new(1, [
+            new NativeWatchedValue("npc", "FLAG", [0], true, 7L, null)]) };
+        frame = frame with { InputActor = NativeInputRoles.Capture(frame) };
+        Check(frame.InputActor == new NativeInputActor("npc", "npc", "7") && NativeInputRoles.IsCurrent(frame), "Actual actor missing.");
+        Check(NativeInputRoles.Capture(frame with { FunctionName = "OTHER" }).Kind == "player", "Other wait became NPC.");
+        File.WriteAllText(source, "@NPC\nWAIT \n");
+        Check(!NativeInputRoles.IsCurrent(frame), "Source replacement retained authority.");
+        NativeInputRoles.Configure(null, game);
+        Check(NativeInputRoles.Capture(frame).Kind == "player", "Optional profile could not be disabled.");
+    });
     Test("legacy_paths_exact_case_and_missing_are_observable", () =>
     {
         string folder = Path.Combine(root, "Csv"); Directory.CreateDirectory(folder);

@@ -88,6 +88,9 @@ def run(project: Path):
         watch.write_text(canonical([
             {"Key": key, "Variable": "FLAG", "Indices": [index]}
             for index, key in enumerate(("reward", "stamina", "npc", "branch"))]), encoding="utf-8")
+        points = folder / "npc-points.json"
+        points.write_text(canonical([{"File": "ERB/MAIN.ERB", "Function": "AI_NPC_DECISION",
+                                      "Revision": revision, "ActorKey": "npc"}]), encoding="utf-8")
         provider_file, profile_file, library = folder / "provider.json", folder / "profile.json", folder / "library"
         slot = Slot("ERB/MAIN.ERB", "AI_NPC_DECISION", revision, "authored", "npc", "npc")
         profile_file.write_text(canonical({"namespace": "original-ci", "slot": asdict(slot)}), encoding="utf-8")
@@ -97,7 +100,8 @@ def run(project: Path):
             host = subprocess.Popen([
                 os.environ["GODOT_BIN"], "--headless", "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
-                "--next-control=" + str(endpoint), "--next-watch=" + str(watch)],
+                "--next-control=" + str(endpoint), "--next-watch=" + str(watch),
+                "--next-npc-points=" + str(points)],
                 cwd=project, stdout=output, stderr=subprocess.STDOUT)
         native, sidecar = None, None
         evidence = {"actualVm": True, "model": "local HTTP fixture, not a cloud LLM",
@@ -126,9 +130,18 @@ def run(project: Path):
                     check(native.request("stop")["completed"], "Stop before restart failed.")
                     check(native.request("restart")["completed"], "Restart failed.")
                 frame = wait("AI_SETUP")
+                check(not native.request("grant_agent", context=frame["DecisionId"], role="npc")["granted"],
+                      "NPC permission took over a player setup wait.")
                 check(native.request("choose", context=frame["DecisionId"], value="11" if tired else "10")["queued"],
                       "Native setup choice failed.")
                 return wait("AI_NPC_DECISION")
+            def grant():
+                frame = native.observe()["frame"]
+                reply = native.request("grant_agent", context=frame["DecisionId"], role="npc")
+                check(reply["granted"], "Trusted controller could not grant this NPC decision.")
+                check(not native.request("choose", context=frame["DecisionId"], value="0")["queued"],
+                      "Unowned manual input stole a delegated NPC decision.")
+                return frame, reply["permit"]
             def settled(expected):
                 frame = wait("AI_SETTLED")
                 values = {v["Key"]: v["Value"] for v in frame["World"]["Values"] if v["Available"]}
@@ -160,10 +173,21 @@ def run(project: Path):
                 sidecar = Sidecar(endpoint, options=[*base_options, "--mode", "manual",
                                                      "--network", "--allow-npc-choices"])
                 reply = sidecar.ask(operation="decide")
+                check(reply["status"] == "control_not_authorized" and not requests,
+                      "AI policy granted itself native ownership or billed without permission.")
+                before_frame, permission = grant()
+                reply = sidecar.ask(operation="decide")
                 check(reply["status"] == "queued" and reply["effects"] == "pending",
                       "AI did not submit a guarded pending choice: " + canonical(reply))
                 frame = settled((5, 7))
-                check(frame["Receipt"]["Outcome"] == "handled", "Native consumption receipt missing.")
+                receipt = frame["Receipt"]
+                check(receipt["Outcome"] == "handled" and receipt["Origin"] == "agent-npc" and
+                      receipt["IntentId"] == permission["Id"] and receipt["DecisionId"] == before_frame["DecisionId"] and
+                      receipt["Before"] == before_frame["World"] and receipt["After"] == frame["World"] and
+                      receipt["FollowingRequestId"] == frame["RequestId"] and receipt["Progress"] == "next-wait",
+                      "Native receipt lost origin, intent or authoritative before/after observations.")
+                check(not native.request("agent_choose", context=before_frame["DecisionId"], value="1",
+                                         permit=permission["Id"])["queued"], "Consumed permit replayed.")
                 repeated = sidecar.ask(operation="decide")
                 check(repeated["status"] == "fallback" and len(requests) == 1, "Old slot replayed.")
                 sidecar.close()
@@ -172,6 +196,7 @@ def run(project: Path):
 
             # Tired native actor never advertises Work. The model cannot invent it.
             start(tired=True)
+            grant()
             with http_reply(ProviderTests.reply("chat", '{"choice":"1"}')) as (url, requests):
                 provider_file.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture"}), encoding="utf-8")
                 sidecar = Sidecar(endpoint, options=[*base_options, "--mode", "manual",
@@ -184,6 +209,7 @@ def run(project: Path):
 
             # An API reply arriving after the original timer must not alter the next event.
             start()
+            grant()
             with http_reply(ProviderTests.reply("chat", '{"choice":"1"}'),
                             before=lambda: time.sleep(3.3)) as (url, requests):
                 provider_file.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture",
@@ -195,6 +221,23 @@ def run(project: Path):
                 sidecar = None
                 settled((0, 11))
             evidence["scenarios"].append({"name": "late-model-original-timer", "reward": 0, "stamina": 11})
+
+            # Revoke while the provider is computing. The worker's stale response
+            # must not take the default ERB path away from the original timer.
+            start()
+            permission_frame, permission = grant()
+            def revoke():
+                reply = native.request("revoke_agent", session=permission_frame["SessionId"], permit=permission["Id"])
+                check(reply["revoked"], "Revoke before submission failed.")
+            with http_reply(ProviderTests.reply("chat", '{"choice":"1"}'), before=revoke) as (url, requests):
+                provider_file.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture"}), encoding="utf-8")
+                sidecar = Sidecar(endpoint, options=[*base_options, "--mode", "manual", "--network", "--allow-npc-choices"])
+                check(sidecar.ask(operation="decide")["status"] == "stale", "Revoked output was submitted.")
+                sidecar.close()
+                sidecar = None
+                settled((0, 11))
+                check(len(requests) == 1, "Revocation retried a billable generation.")
+            evidence["scenarios"].append({"name": "revoked-model-original-timer", "reward": 0, "stamina": 11})
 
             # Bake only after real settlement; approval persists across separate processes.
             marker = b"PRINTL The gardener pauses beside the garden gate.\n"

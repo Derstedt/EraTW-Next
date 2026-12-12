@@ -17,6 +17,7 @@ PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
 HOST = "Scripts/EmueraMain.cs"
+SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
@@ -42,6 +43,9 @@ def replace_between(text: str, start: str, end: str, replacement: str) -> str:
 def patch_thread(text: str) -> str:
     text = replace_once(text, "public class EmueraThread", "public partial class EmueraThread")
     text = replace_once(text, "sealed class PendingInput", "sealed partial class PendingInput")
+    text = replace_once(text, "if (pendingInput == null)", "if (pendingInput == null && NextPlayerMaySubmit())")
+    text = replace_once(text, "pendingInput = new PendingInput(c, skip, mouseButton, from_button);",
+        "pendingInput = new PendingInput(c, skip, mouseButton, from_button);\n                NextBindPlayerInput(pendingInput);")
     text = replace_once(text, "void Work()\n\t{", """void Work()
 \t{
         System.Exception nextError = null;
@@ -100,6 +104,13 @@ def patch_thread(text: str) -> str:
 \t}
 """)
     return text
+
+
+def patch_surface(text: str) -> str:
+    marker = ("void OnButtonPressed(string input, long generation, bool skip = false, int mouseVk = 0x01)\n"
+              "\t{\n\t\tRememberCurrentContentScroll();")
+    return replace_once(text, marker, marker +
+        "\n        if (NextTrySubmitButton(input, generation, skip, mouseVk)) return;")
 
 
 def patch_print(text: str) -> str:
@@ -182,7 +193,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -191,6 +202,8 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_thread(text)
         elif path == PRINT:
             text = patch_print(text)
+        elif path == SURFACE:
+            text = patch_surface(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == VARIABLE:

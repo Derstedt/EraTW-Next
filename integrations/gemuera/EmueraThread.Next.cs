@@ -5,42 +5,130 @@ using EraTW.Next.GEmuera;
 
 public partial class EmueraThread
 {
-    // Reuse the real mailbox and its lifetime. No second input queue or timer.
+    private readonly NativeInputAuthority _nextAuthority = new();
+
+    internal void ResetNextAuthority() { lock (inputGate) _nextAuthority.Reset(); }
+    internal void PublishNextInput(NativeFrame? frame)
+    {
+        lock (inputGate)
+        {
+            _nextAuthority.Observe(frame);
+            NextBridge.StoreLatest(frame);
+        }
+    }
+    internal NativeFrame? ObserveNextInput()
+    {
+        lock (inputGate)
+        {
+            var frame = NextBridge.Latest;
+            return frame is null ? null : frame with { InputControl = _nextAuthority.Access(frame, pendingInput is not null) };
+        }
+    }
+    internal NativeAgentPermit? GrantNextAgent(string context, string role)
+    {
+        lock (inputGate)
+        {
+            var frame = NextBridge.Latest;
+            return pendingInput is not null || frame is null || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                !NativeInputRoles.IsCurrent(frame) ? null : _nextAuthority.Grant(frame, context, role);
+        }
+    }
+    internal bool RevokeNextAgent(Guid session, Guid permit)
+    {
+        lock (inputGate) return _nextAuthority.Revoke(session, permit);
+    }
+
+    // Reuse the real mailbox and its lifetime. Manual control remains manual;
+    // an Agent cannot acquire control by winning an arrival race.
     internal bool TrySubmitNext(Guid session, long request, long revision, string value)
     {
         lock (inputGate)
         {
-            if (pendingInput is not null || !NextBridge.Matches(session, request, revision)) return false;
-            pendingInput = new PendingInput(value, false, 0, true)
-            {
-                NextSession = session,
-                NextRequest = request,
-                NextRevision = revision
-            };
+            var frame = NextBridge.Latest;
+            if (pendingInput is not null || !NextBridge.Matches(session, request, revision) ||
+                !_nextAuthority.PlayerMaySubmit(frame)) return false;
+            pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame!, "external");
         }
         SignalInputEvent();
         return true;
     }
 
-    private static bool NextInputMatches(PendingInput input, EmueraConsole console) =>
-        input.NextRequest is null ||
-        (input.NextSession is { } session && input.NextRevision is { } revision &&
-         NextBridge.Matches(session, input.NextRequest.Value, revision) &&
-         console.NextAccepts(input.NextRequest.Value));
+    internal bool TrySubmitNextAgent(string context, string value, Guid permit)
+    {
+        lock (inputGate)
+        {
+            var frame = NextBridge.Latest;
+            if (pendingInput is not null || !NativeDecision.Allows(frame, context, value) ||
+                !NextBridge.Matches(frame!.SessionId, frame.RequestId, frame.Revision) ||
+                !NativeInputRoles.IsCurrent(frame)) return false;
+            var permission = _nextAuthority.Submit(frame, permit);
+            if (permission is null) return false;
+            pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame, "agent-" + permission.Actor.Kind);
+            pendingInput.NextIntent = permission.Id; // Reconcile even when the transport reply is lost.
+            pendingInput.NextPermit = permission.Id;
+            pendingInput.NextEpoch = permission.Epoch;
+        }
+        SignalInputEvent();
+        return true;
+    }
+
+    internal bool TrySubmitNextButton(string value, long generation, bool skip, int mouseButton)
+    {
+        lock (inputGate)
+        {
+            var frame = NextBridge.Latest;
+            if (pendingInput is not null || frame is null || generation != frame.ButtonGeneration ||
+                !NextPlayerMaySubmit()) return false;
+            pendingInput = BindNextInput(new PendingInput(value, skip, mouseButton, true), frame, "native-ui");
+        }
+        SignalInputEvent();
+        return true;
+    }
+
+    // These two hooks are called inside the existing inputGate in native Input().
+    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+    private void NextBindPlayerInput(PendingInput input)
+    {
+        if (NextBridge.Enabled && NextBridge.Latest is { } frame)
+            BindNextInput(input, frame, "native-ui");
+    }
+    private static PendingInput BindNextInput(PendingInput input, NativeFrame frame, string origin)
+    {
+        input.NextFrame = frame;
+        input.NextOrigin = origin;
+        input.NextIntent = Guid.NewGuid();
+        return input;
+    }
+
+    private bool NextInputMatches(PendingInput input, EmueraConsole console)
+    {
+        lock (inputGate)
+        {
+            if (!NextBridge.Enabled) return true;
+            if (!ReferenceEquals(pendingInput, input) || input.NextFrame is not { } frame ||
+                !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                !console.NextAccepts(frame.RequestId)) return false;
+            // This is the final authorization point, on the VM owner thread.
+            // After it returns true the operation has begun; revocation cannot
+            // retroactively roll back game rules or authorize a resend.
+            return input.NextPermit is { } permit
+                ? NativeInputRoles.IsCurrent(frame) && _nextAuthority.BeginConsume(NextBridge.Latest, permit, input.NextEpoch)
+                : _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+        }
+    }
 
     private static void NextCompleteInput(PendingInput input, string outcome)
     {
-        if (input.NextSession is { } session && input.NextRequest is { } request &&
-            input.NextRevision is { } revision)
-            NextBridge.InputCompleted(session, request, revision, outcome);
-        else if (NextBridge.Latest is { } frame)
-            NextBridge.InputCompleted(frame.SessionId, frame.RequestId, frame.Revision, outcome, "native-ui");
+        if (input.NextFrame is { } frame)
+            NextBridge.InputCompleted(frame, input.NextIntent, input.Value, input.NextOrigin, outcome);
     }
 
     sealed partial class PendingInput
     {
-        internal Guid? NextSession;
-        internal long? NextRequest;
-        internal long? NextRevision;
+        internal NativeFrame? NextFrame;
+        internal Guid NextIntent;
+        internal string NextOrigin = "native-ui";
+        internal Guid? NextPermit;
+        internal long NextEpoch;
     }
 }

@@ -202,7 +202,7 @@ class Context:
 def live_guard(frame: dict) -> str:
     return digest({k: frame.get(k) for k in (
         "SessionId", "DecisionId", "Lines", "World", "Receipt", "SourceFile",
-        "SourceLine", "FunctionName", "Ended", "Error")})
+        "SourceLine", "FunctionName", "Ended", "Error", "InputActor", "InputControl")})
 
 
 def validate_output(value: Any, task: str, context: Context) -> dict:

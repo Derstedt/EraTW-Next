@@ -22,6 +22,7 @@ def main() -> int:
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
+    parser.add_argument("--npc-points", type=Path, help="Explicit native NPC input points bound to source revisions (JSON).")
     args = parser.parse_args()
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
@@ -45,6 +46,8 @@ def main() -> int:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
+    if args.npc_points is not None:
+        options.append("--next-npc-points=" + str(args.npc_points.resolve(strict=True)))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

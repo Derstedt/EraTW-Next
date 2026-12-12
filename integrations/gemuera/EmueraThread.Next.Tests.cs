@@ -2,9 +2,32 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
 
 public partial class EmueraThread
 {
+    // Revoke an envelope in the ACTUAL mailbox before the owner worker can
+    // take it. The calling Godot test then awaits the native rejection receipt.
+    internal Guid AssertNextQueuedRevocation(NativeFrame frame)
+    {
+        lock (inputGate)
+        {
+            var permission = GrantNextAgent(frame.DecisionId!, "player")
+                ?? throw new InvalidOperationException("Could not delegate test decision.");
+            string value = frame.Choices[0].Value;
+            if (!TrySubmitNextAgent(frame.DecisionId!, value, permission.Id) || pendingInput is null)
+                throw new InvalidOperationException("Could not queue test intent.");
+            Guid intent = pendingInput.NextIntent;
+            if (TrySubmitNext(frame.SessionId, frame.RequestId, frame.Revision, value) ||
+                TrySubmitNextAgent(frame.DecisionId!, value, permission.Id))
+                throw new InvalidOperationException("Mailbox accepted a duplicate contender.");
+            Input(value, true); // Native UI is not exempt from the occupied slot.
+            if (pendingInput?.NextIntent != intent || !RevokeNextAgent(frame.SessionId, permission.Id))
+                throw new InvalidOperationException("UI replaced the intent or revocation failed.");
+            return intent;
+        }
+    }
+
     // Exercise the ACTUAL End()/SignalInputEvent() pair with a controlled worker.
     // This is a lifecycle regression, separate from the real-ERB integration.
     internal static async Task AssertNextStopDoesNotHoldLifecycleGateAsync()

@@ -18,7 +18,7 @@ internal static class NativeDecision
             frame.SessionId, frame.InputType, frame.TimeoutMs, frame.EngineState,
             frame.Lines, frame.Choices, frame.RequiresLegacy,
             frame.SourceFile, frame.SourceLine, frame.FunctionName,
-            frame.Ended, frame.Error, frame.World, frame.Receipt
+            frame.Ended, frame.Error, frame.World, frame.InputActor, frame.Receipt
         })));
 
     public static bool Allows(NativeFrame? frame, string context, string value) =>

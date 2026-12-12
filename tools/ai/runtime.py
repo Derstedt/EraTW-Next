@@ -9,7 +9,7 @@ import sqlite3
 from tools.authoring.document import AuthoringError
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
-from .context import Context, Slot, live_guard, validate_output
+from .context import Context, Slot, live_guard, parse_json, validate_output
 from .library import lookup, make_draft
 from .providers import Provider, ProviderFailure, request_body
 
@@ -74,6 +74,28 @@ class HybridRuntime:
         self.catalog.document(context.slot.path, context.slot.revision)
         return live_guard(latest) == context.guard and not latest.get("Ended"), latest
 
+    @staticmethod
+    def _permit(frame: dict, slot: Slot) -> dict | None:
+        # Installed AI policy is not native control authority. The trusted host
+        # grants one decision; this process has no grant/revoke tool.
+        access = frame.get("InputControl") or {}
+        actor = frame.get("InputActor") or {}
+        permit = access.get("Permit")
+        if (access.get("Owner") != "agent" or actor.get("Kind") != slot.actor or
+                not isinstance(permit, dict) or not isinstance(permit.get("Id"), str) or
+                permit.get("SessionId") != frame.get("SessionId") or
+                permit.get("DecisionId") != frame.get("DecisionId") or
+                permit.get("Actor") != actor):
+            return None
+        if slot.actor == "npc":
+            values = [v["Value"] for v in (frame.get("World") or {}).get("Values", [])
+                      if v.get("Key") == slot.actor_key and v.get("Available")]
+            if (actor.get("Key") != slot.actor_key or len(values) != 1 or
+                    not isinstance(actor.get("Identity"), str) or
+                    parse_json(actor["Identity"]) != values[0]):
+                return None
+        return permit
+
     def _ask(self, context: Context, task: str) -> tuple[dict, dict]:
         provider = self.provider
         if not self.policy.network or provider is None:
@@ -137,8 +159,11 @@ class HybridRuntime:
                     return self._result(frame, "offline")
                 allowed = ((slot.actor == "npc" and self.policy.npc_choices) or
                            (slot.actor == "player" and self.policy.player_choices and manual))
-                if not allowed or not frame.get("Choices"):
+                permit = self._permit(frame, slot)
+                if not allowed or not frame.get("Choices") or permit is None:
                     return self._result(frame, "control_not_authorized")
+                if permit.get("Submitted") or permit.get("Started") or frame["InputControl"].get("Pending"):
+                    return self._result(frame, "already_attempted")
             elif not bake:
                 if slot.coverage == "silent" and not manual:
                     return self._result(frame, "author_silence")
@@ -171,8 +196,8 @@ class HybridRuntime:
                     return self._result(current, "native_default", usage=usage)
                 # Marked attempted before sending. A lost reply is not permission to retry.
                 try:
-                    result = self.native.request("choose", context=frame["DecisionId"],
-                                                 value=output["choice"])
+                    result = self.native.request("agent_choose", context=frame["DecisionId"],
+                                                 value=output["choice"], permit=permit["Id"])
                 except (OSError, ValueError):
                     return self._result(current, "delivery_unknown", effects="unknown", usage=usage)
                 if not result.get("ok"):

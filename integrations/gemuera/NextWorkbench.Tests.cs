@@ -63,9 +63,31 @@ public partial class NextWorkbench
     private async Task<NativeFrame> TestJournalAndRestartAsync(NativeFrame frame, string welcome)
     {
         await EmueraThread.AssertNextStopDoesNotHoldLifecycleGateAsync();
+        var beforeRevocation = frame;
+        Guid revokedIntent = EmueraThread.instance.AssertNextQueuedRevocation(frame);
+        frame = await WaitFor(f => f.Receipt?.IntentId == revokedIntent);
+        AssertNative(frame.Receipt is { Outcome: "stale-before-consumption", Progress: "rejected-or-failed" } &&
+            frame.RequestId == beforeRevocation.RequestId &&
+            JsonSerializer.Serialize(frame.World) == JsonSerializer.Serialize(beforeRevocation.World),
+            "Queued revoked intent reached game rules or lost its rejection receipt.");
         var archive = NextBridge.Journal ?? throw new InvalidOperationException("No native journal.");
         long from = archive.Count;
-        frame = await Act(frame, "60", "NEXT_TRANSIENT_DONE");
+        var submitted = frame;
+        EmueraThread.instance.Input("60", true);
+        frame = await WaitFor(f => f.RequestId != submitted.RequestId && f.Lines.Any(l => l.Contains("NEXT_TRANSIENT_DONE")));
+        AssertNative(frame.Receipt is { Origin: "native-ui", IntentId: not null, Progress: "next-wait" } &&
+            frame.Receipt.RequestId == submitted.RequestId && frame.Receipt.Revision == submitted.Revision &&
+            frame.Receipt.FollowingRequestId == frame.RequestId,
+            "Native UI input lost its original identity or authoritative following wait.");
+        var waiting = frame;
+        EmueraContent.instance.TestNextNativeButton("60", waiting.ButtonGeneration - 1);
+        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
+            "A stale native button advanced the following WAIT.");
+        // A CURRENT native button can still advance WAIT; no blanket ban on
+        // button input or special waits is used to fix the old-generation case.
+        EmueraContent.instance.TestNextNativeButton("", waiting.ButtonGeneration);
+        frame = await WaitFor(f => f.RequestId != waiting.RequestId && Transcript(f).Contains("NEXT_TRANSIENT_CONTINUED"));
         AssertNative(!Transcript(frame).Contains("NEXT_TRANSIENT_A") &&
             !Transcript(frame).Contains("NEXT_TRANSIENT_B"), "CLEARLINE did not execute natively.");
         var transient = ReadEvents(archive, from);
