@@ -74,8 +74,9 @@ class UpstreamDiffTests(unittest.TestCase):
     def test_incomplete_csv_is_not_evidence_of_identity_changes(self):
         (self.new / 'CSV/Chara1.csv').write_text('番号,1\n番号,2', encoding='utf8')
         (self.new / 'resources/a.csv').write_bytes(b'A,\n')
+        (self.new / 'CSV/Train.csv').write_bytes(b',Walk\n')
         report = json.loads(self.cli('--details'))
-        self.assertEqual(report['review_files'], 2)
+        self.assertEqual(report['review_files'], 3)
         self.assertTrue(all(not f['records'] for f in report['changes']))
 
     def test_unresolved_is_not_silent_and_corrupt_zip_has_no_report(self):

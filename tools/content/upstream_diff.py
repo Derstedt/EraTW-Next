@@ -5,38 +5,16 @@ import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
-import os
 from pathlib import Path
 import zipfile
 import zlib
 
 from tools.authoring.document import AuthoringError, SourceDocument
 from .readers import records
-from .source import Bundle, active
-
-
-def _check_listing(bundle: Bundle):
-    # Bundle's general-purpose walk skips unreadable subtrees. A diff cannot
-    # interpret them as deletions. Verify names only, never re-read image bytes.
-    def fail(error):
-        raise error
-
-    names = set()
-    for folder, dirs, files in os.walk(bundle.location, onerror=fail):
-        root = Path(folder)
-        dirs[:] = [d for d in dirs if d not in {'.git', '.eratw-next'}
-                   and (root != bundle.location or active(d + '/'))]
-        for name in files:
-            path = (root / name).relative_to(bundle.location).as_posix()
-            if active(path):
-                names.add(path)
-    if names != bundle.entries.keys():
-        raise AuthoringError('conflict', 'Incomplete directory listing.')
+from .source import Bundle
 
 
 def _inventory(bundle: Bundle) -> tuple[dict, dict]:
-    if bundle.workspace:
-        _check_listing(bundle)
     # Match catalog.build's active fingerprint, not ZIP compression or timestamps.
     fingerprint = hashlib.sha256()
     revisions = {}
@@ -56,13 +34,16 @@ def _groups(bundle: Bundle, path: str, revision: str | None) -> dict:
         raise AuthoringError('conflict', 'Source changed during comparison.')
     groups = defaultdict(list)
     lower = path.casefold()
-    if lower.startswith('resources/') and lower.endswith('.csv'):
+    train = lower.startswith('csv/') and lower.endswith('/train.csv')
+    if train or (lower.startswith('resources/') and lower.endswith('.csv')):
         # The navigation reader skips incomplete rows. Do not infer a removal.
         for _, _, line in doc.lines():
             if line.strip() and not line.lstrip().startswith(';'):
                 fields = line.split(',', 2)
                 if len(fields) < 2 or not all(s.strip() for s in fields[:2]):
-                    raise ValueError('Incomplete resource row')
+                    raise ValueError('Incomplete CSV row')
+                if train and not fields[0].strip().isdigit():
+                    raise ValueError('Invalid command ID')
     for item in records(path, doc):
         kind, data = item['kind'], item['data']
         key = item['name']
