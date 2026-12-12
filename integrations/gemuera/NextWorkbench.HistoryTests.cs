@@ -7,6 +7,49 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestHistoryViewsAsync(PresentationJournal archive, long offset, NativeFrame working)
+    {
+        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+        _historyOpen.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _historySessions.Select(_historyPaths.IndexOf(archive.Path));
+        _historyOffset = offset;
+        await RenderHistoryAsync();
+        var page = archive.ReadPage(offset, HistoryPageSize);
+        string narrative = string.Join("\n", page.Where(e => e.Kind == "append").Select(e => e.Text));
+        AssertNative(narrative.Contains("NEXT_TRANSIENT_A", StringComparison.Ordinal) &&
+            narrative.Contains("NEXT_TRANSIENT_B", StringComparison.Ordinal) &&
+            _historyText.Text == narrative, "History default includes technical details or omits recorded narrative.");
+        var toggle = FindChild("HistoryTechnical", true, false) as Button;
+        AssertNative(toggle is not null && !toggle.ButtonPressed &&
+            GetWindow().GetVisibleRect().Grow(1).Encloses(toggle.GetGlobalRect()), "History mode toggle is not accessible.");
+        long request = _historyRequest;
+        string location = _historyLocation.Text;
+        toggle!.GrabFocus();
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var removal = page.First(e => e.Kind == "remove");
+        AssertNative(toggle.ButtonPressed && _historyText.Text.Contains($"#{removal.Sequence} remove", StringComparison.Ordinal) &&
+            _historyText.Text.Contains("MAIN.ERB", StringComparison.OrdinalIgnoreCase) &&
+            _historyText.Text.Contains("NEXT_TRANSIENT_A", StringComparison.Ordinal) &&
+            _historyRequest == request && _historyOffset == offset && _historyLocation.Text == location,
+            "Technical mode lost an event or moved/reread the page.");
+        PushEnter();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(!toggle.ButtonPressed && _historyText.Text == narrative && _historyRequest == request &&
+            toggle.HasFocus() && NextBridge.Latest?.SessionId == working.SessionId &&
+            NextBridge.Latest?.RequestId == working.RequestId &&
+            NextBridge.Latest?.Receipt == working.Receipt, "Returning to narrative changed focus, data or the game.");
+        _historyOffset = 0;
+        await RenderHistoryAsync();
+        AssertNative(_historyLocation.Text.Contains("记录", StringComparison.Ordinal),
+            "History range should be labelled in record coordinates rather than story lines.");
+        CloseHistory();
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true");
+    }
+
     private async Task TestCompactHistoryAsync(NativeFrame waiting)
     {
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
@@ -37,11 +80,15 @@ public partial class NextWorkbench
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
         await KeyInHistory(Key.Tab, shift: true);
-        AssertNative(_historySessions.HasFocus(), "Reverse history Tab escaped the dialog.");
+        AssertNative(_historyTechnical.HasFocus(), "Reverse history Tab escaped the dialog.");
+        await KeyInHistory(Key.Tab, shift: true);
+        AssertNative(_historySessions.HasFocus(), "Reverse history Tab skipped the session selector.");
         await KeyInHistory(Key.Tab, shift: true);
         AssertNative(back!.HasFocus(), "Reverse history Tab did not wrap to Return.");
         await KeyInHistory(Key.Tab);
         AssertNative(_historySessions.HasFocus(), "Forward history Tab did not wrap to sessions.");
+        await KeyInHistory(Key.Tab);
+        AssertNative(_historyTechnical.HasFocus(), "History Tab skipped the view switch.");
         await KeyInHistory(Key.Tab);
         AssertNative(_historyText.HasFocus(), "History Tab did not reach the reading area.");
         await KeyInHistory(Key.Escape);

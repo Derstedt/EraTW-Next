@@ -15,6 +15,8 @@ public partial class NextWorkbench
     private Control[] _historyTabs = [];
     private bool ReadingHistory => _historyWindow is { Visible: true };
     private OptionButton _historySessions = null!;
+    private CheckButton _historyTechnical = null!;
+    private (string Narrative, string Trace)? _historyViews;
     private RichTextLabel _historyText = null!;
     private Label _historyLocation = null!;
     private readonly List<string> _historyPaths = new();
@@ -44,10 +46,20 @@ public partial class NextWorkbench
         layout.AddChild(title);
         _historySessions = new OptionButton
         {
-            AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false
+            AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
         _historySessions.ItemSelected += index => { _historyOffset = 0; _ = RenderHistoryAsync(); };
-        layout.AddChild(_historySessions);
+        var filters = new HBoxContainer();
+        layout.AddChild(filters);
+        filters.AddChild(_historySessions);
+        _historyTechnical = new CheckButton
+        {
+            Name = "HistoryTechnical", Text = "技术记录",
+            TooltipText = "显示同一页的来源、请求和非正文事件"
+        };
+        _historyTechnical.Toggled += _ => ApplyHistoryView();
+        filters.AddChild(_historyTechnical);
         _historyLocation = new Label { Text = "尚无记录" };
         layout.AddChild(_historyLocation);
         _historyText = new RichTextLabel
@@ -66,7 +78,7 @@ public partial class NextWorkbench
         next.Pressed += () => { _historyOffset += HistoryPageSize; _ = RenderHistoryAsync(); };
         back.Pressed += CloseHistory;
         row.AddChild(previous); row.AddChild(next); row.AddChild(back);
-        _historyTabs = [_historySessions, _historyText, previous, next, back];
+        _historyTabs = [_historySessions, _historyTechnical, _historyText, previous, next, back];
         GetWindow().SizeChanged += ReflowHistory;
         ReflowHistory();
         Directory.CreateDirectory(NextBridge.HistoryDirectory);
@@ -94,6 +106,7 @@ public partial class NextWorkbench
         _historyText.AddThemeFontOverride("normal_font", _transcript.GetThemeFont("normal_font"));
         _historyText.AddThemeFontSizeOverride("normal_font_size", _readingType);
         ReflowHistory();
+        _historyTechnical.SetPressedNoSignal(false);
         _historyWindow.Show();
         _historyText.GrabFocus();
         _ = RenderHistoryAsync();
@@ -148,10 +161,24 @@ public partial class NextWorkbench
         viewport.SetInputAsHandled();
     }
 
+    private void ApplyHistoryView()
+    {
+        if (_historyViews is not { } views) return;
+        _historyText.Text = _historyTechnical.ButtonPressed ? views.Trace : views.Narrative;
+        _historyText.ScrollToLine(0);
+    }
+
     private async Task RenderHistoryAsync()
     {
         long request = ++_historyRequest;
-        if (_historySessions.Selected < 0) { _historyText.Text = "尚无记录。"; return; }
+        _historyViews = null;
+        _historyText.Text = _historySessions.Selected < 0 ? "尚无记录。" : "正在读取记录…";
+        if (_historySessions.Selected < 0)
+        {
+            _historyLocation.Text = "尚无记录";
+            _historyLocation.TooltipText = "";
+            return;
+        }
         string path = _historyPaths[_historySessions.Selected];
         var live = NextBridge.Journal;
         long first = _historyOffset;
@@ -164,17 +191,24 @@ public partial class NextWorkbench
                 long count = journal.Count;
                 long offset = first >= count ? (count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize) : first;
                 var page = journal.ReadPage(offset, HistoryPageSize);
-                string text = string.Join("\n", page.Select(e =>
-                    $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}\n{e.Text}" +
+                // The reading view shows what was printed, including text later
+                // removed. It is not a replay of the final on-screen state.
+                string narrative = string.Join("\n", page.Where(e => e.Kind == "append").Select(e => e.Text));
+                string trace = string.Join("\n", page.Select(e =>
+                    $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
+                    (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +
                     (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
-                return (Offset: offset, Count: count, Length: page.Count, Text: text);
+                return (Offset: offset, Count: count, Length: page.Count, Narrative: narrative, Trace: trace);
             });
             if (request != _historyRequest || !IsInsideTree()) return;
             _historyOffset = result.Offset;
             _historyLocation.Text = result.Length == 0 ? "尚无记录" :
-                $"第 {result.Offset + 1}–{result.Offset + result.Length} 条 / 共 {result.Count} 条";
+                $"记录 {result.Offset + 1}–{result.Offset + result.Length} / 共 {result.Count} 条";
             _historyLocation.TooltipText = path;
-            _historyText.Text = result.Text;
+            _historyViews = (
+                string.IsNullOrWhiteSpace(result.Narrative) ? "本页没有正文，可翻页或查看技术记录。" : result.Narrative,
+                result.Length == 0 ? "尚无记录。" : result.Trace);
+            ApplyHistoryView();
         }
         catch (Exception error)
         {

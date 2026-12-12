@@ -79,6 +79,7 @@ public partial class NextWorkbench
         _historyOffset = transient[a].Sequence - 1;
         await RenderHistoryAsync();
         AssertNative(_historyText.Text.Contains("NEXT_TRANSIENT_A"), "History UI discarded intermediate output.");
+        await TestHistoryViewsAsync(archive, transient[a].Sequence - 1, frame);
 
         from = archive.Count;
         frame = await Act(frame, "70", "NEXT_BURST_DONE");
