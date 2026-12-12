@@ -110,6 +110,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131') != 1:
         raise RuntimeError('Missing native choice continuation acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true') != 1:
+        raise RuntimeError('Missing wide reading measure acceptance evidence.')
     for size in (23, 36):
         marker = f'ERATW_TALL_CHOICE_KEYS:PASS px={size} scroll=true focus=true sameVM=true'
         if result.stdout.splitlines().count(marker) != 1:

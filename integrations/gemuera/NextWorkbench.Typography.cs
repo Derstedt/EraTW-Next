@@ -98,5 +98,6 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontOverride("font", resolved.Font);
             MeasureChoice(i);
         }
+        PaintReadingRail();
     }
 }

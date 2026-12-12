@@ -230,11 +230,32 @@ public partial class NextWorkbench
         PaintStageAccent();
     }
 
+    private static readonly string CjkMeasureSample = new('景', 40);
+
     private void PaintReadingRail()
     {
         bool narrow = _sceneLayout.Vertical;
-        _readingRail.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail,
-            narrow ? 22 : 34, StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 : 26));
+        int side = narrow ? 22 : 34;
+        int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 : 26;
+        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600)
+        {
+            var font = _transcript.GetThemeFont("normal_font");
+            if (font is not null)
+            {
+                // Use the current font and scale, not an assumed count for
+                // glyphs of other widths. Keep the scene and rail unchanged.
+                float textWidth = font.GetStringSize(CjkMeasureSample, HorizontalAlignment.Left,
+                    -1, _readingType).X;
+                float innerWidth = Math.Max(Mathf.Ceil(textWidth), _readingColumn.GetCombinedMinimumSize().X);
+                side = Math.Max(side, Mathf.FloorToInt((_readingRail.Size.X - innerWidth) / 2));
+            }
+        }
+
+        var color = CurrentPalette.Rail;
+        if (_readingRail.GetThemeStylebox("panel") is StyleBoxFlat current &&
+            current.BgColor == color && current.ContentMarginLeft == side && current.ContentMarginTop == vertical)
+            return;
+        _readingRail.AddThemeStyleboxOverride("panel", Surface(color, side, vertical));
     }
 
     private void PaintStageCaption()

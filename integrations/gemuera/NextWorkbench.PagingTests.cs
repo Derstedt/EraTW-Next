@@ -20,6 +20,7 @@ public partial class NextWorkbench
             $"{string.Join(" | ", menu.Choices.Select(c => c.Value + ":" + c.Label))}.");
         AssertNative(menu.Lines.Count(line => line.Length > 0 && fullLabel.Contains(line, StringComparison.Ordinal)) > 1,
             "Fixture did not exercise a real native line split.");
+        await TestWideStoryMeasureAsync(menu);
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
         SetReadingType(LargeType);
         for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

@@ -271,6 +271,7 @@ public partial class NextWorkbench
         entry.AddChild(_input); entry.AddChild(_send);
         SetReadingType(NormalType);
         _modern.Resized += ReflowReadingScene;
+        _readingRail.Resized += PaintReadingRail;
         ReflowReadingScene();
         ApplyPalette();
         RenderChoices();
@@ -341,6 +342,7 @@ public partial class NextWorkbench
             MeasureChoice(i);
         }
         if (oldPriority != StoryPriorityLayout) ReflowReadingScene();
+        else PaintReadingRail();
     }
 
     private void UpdateStoryKeyCue()
