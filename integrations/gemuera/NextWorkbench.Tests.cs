@@ -320,6 +320,7 @@ public partial class NextWorkbench
             AssertNative(frame.World is not null && frame.World.Values.Any(v => v.Key == "master" && v.Available),
                 "Native world observation missing at safe point.");
             frame = await TestActionPagingAsync(frame);
+            frame = await TestWrappedActionAsync(frame);
             frame = await Act(frame, "80", "NEXT_REFRESH");
             AssertNative(_modern.FindChild("SceneStage", true, false) is Control,
                 "Reading-first scene stage missing.");

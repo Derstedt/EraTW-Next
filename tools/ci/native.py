@@ -104,6 +104,9 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117') != 1:
         raise RuntimeError('Missing paged action keyboard acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131') != 1:
+        raise RuntimeError('Missing native choice continuation acceptance evidence.')
     return smoke
 
 

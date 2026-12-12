@@ -16,6 +16,7 @@ import zlib
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
+BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 HOST = "Scripts/EmueraMain.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
@@ -102,6 +103,18 @@ def patch_thread(text: str) -> str:
     return text
 
 
+def patch_button(text: str) -> str:
+    # The old renderer still needs separate laid-out buttons. Propagate an
+    # opaque, in-process marker only along actual visual splits.
+    property_anchor = "\t\tpublic Int64 Generation { get; private set; }"
+    text = replace_once(text, property_anchor, property_anchor +
+                        "\n\t\tinternal object NextFragmentGroup { get; private set; }")
+    split_anchor = "\t\t\tret.Generation = this.Generation;"
+    return replace_once(text, split_anchor, split_anchor +
+                        "\n\t\t\tif (ret.IsButton && EraTW.Next.GEmuera.NextBridge.Enabled)" +
+                        "\n\t\t\t\tret.NextFragmentGroup = this.NextFragmentGroup ??= new object();")
+
+
 def patch_print(text: str) -> str:
     text = replace_once(text, "displayLineList.Clear();", 'displayLineList.Clear();\n                NextRecord("clear");')
     text = replace_once(text, "displayLineList.Add(line);",
@@ -182,7 +195,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER)
+        for path in (THREAD, PRINT, BUTTON, HOST, CONTENT, VARIABLE, UTILS, READER)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -191,6 +204,8 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_thread(text)
         elif path == PRINT:
             text = patch_print(text)
+        elif path == BUTTON:
+            text = patch_button(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == VARIABLE:
