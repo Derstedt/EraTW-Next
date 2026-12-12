@@ -40,7 +40,7 @@ public partial class NextWorkbench
         };
     }
 
-    private static void SetThemeRoles(Theme theme, ReadingPalette palette)
+    private void SetThemeRoles(Theme theme, ReadingPalette palette)
     {
         theme.SetColor("font_color", "Label", palette.Text);
         theme.SetColor("default_color", "RichTextLabel", palette.Text);
@@ -51,7 +51,7 @@ public partial class NextWorkbench
         theme.SetColor("font_disabled_color", "Button", palette.Muted);
         theme.SetColor("font_color", "LineEdit", palette.Text);
         theme.SetColor("caret_color", "LineEdit", palette.Text);
-        theme.SetColor("font_placeholder_color", "LineEdit", palette.Accent);
+        theme.SetColor("font_placeholder_color", "LineEdit", RailAccent(palette));
         theme.SetStylebox("normal", "LineEdit", Surface(palette.Button, 10, 6));
         theme.SetStylebox("normal", "Button", Surface(palette.Button, 10, 5));
         theme.SetStylebox("hover", "Button", Surface(palette.Hover, 10, 5));
@@ -59,7 +59,7 @@ public partial class NextWorkbench
         theme.SetStylebox("hover_pressed", "Button", Surface(palette.Pressed, 10, 5));
         theme.SetStylebox("disabled", "Button", Surface(palette.Disabled, 10, 5));
         var focus = Surface(Colors.Transparent);
-        focus.BorderColor = palette.Accent;
+        focus.BorderColor = FocusAccent(palette);
         focus.SetBorderWidthAll(3);
         theme.SetStylebox("focus", "Button", focus);
         theme.SetStylebox("focus", "LineEdit", focus);
@@ -74,6 +74,8 @@ public partial class NextWorkbench
             else
             {
                 _previewPalette = _appliedPalette;
+                _draftAccent = _appliedAccent;
+                ResetAccentField();
                 _themeDrawer.Show();
                 Array.Clear(_pressedChoices);
                 ApplyPalette();
@@ -96,15 +98,16 @@ public partial class NextWorkbench
         _themeNight.Pressed += () => PreviewPalette(BlueHour);
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
-        var apply = new Button { Name = "PaletteApply", Text = "应用本次" };
-        var save = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null };
+        _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
+        _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null };
         var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
-        apply.Pressed += () => ClosePalette(true);
-        save.Pressed += SaveDefaultPalette;
+        _paletteApply.Pressed += () => ClosePalette(true);
+        _paletteSave.Pressed += SaveDefaultPalette;
         cancel.Pressed += () => ClosePalette(false);
-        row.AddChild(apply);
-        row.AddChild(save);
+        row.AddChild(_paletteApply);
+        row.AddChild(_paletteSave);
         row.AddChild(cancel);
+        BuildAccentEditor(column);
     }
 
     private void PreviewPalette(ReadingPalette palette)
@@ -116,8 +119,14 @@ public partial class NextWorkbench
 
     private void ClosePalette(bool apply)
     {
-        if (!EditingPalette) return;
-        if (apply && _previewPalette is { } palette) _appliedPalette = palette;
+        if (!EditingPalette || (apply && !_accentValid)) return;
+        if (apply && _previewPalette is { } palette)
+        {
+            _appliedPalette = palette;
+            _appliedAccent = _draftAccent;
+        }
+        _draftAccent = null;
+        _accentValid = true;
         _previewPalette = null;
         _themeDrawer.Hide();
         ApplyPalette();
@@ -140,10 +149,11 @@ public partial class NextWorkbench
         _modern.AddThemeStyleboxOverride("panel", Surface(p.Frame));
         _stageCaption.AddThemeStyleboxOverride("panel", Surface(p.Frame, 14, 8));
         _themeDrawer.AddThemeStyleboxOverride("panel", Surface(p.Rail, 14, 8));
-        _wordmark.AddThemeColorOverride("font_color", p.FrameAccent);
+        _wordmark.AddThemeColorOverride("font_color", ChromeAccent(p));
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
-        foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", p.Accent);
+        foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", RailAccent(p));
         RefreshPaletteStatus();
+        RefreshAccentFeedback();
         _themePaper.SetPressedNoSignal(p == WarmPaper);
         _themeNight.SetPressedNoSignal(p == BlueHour);
         _themeOpen.Text = EditingPalette ? "收起外观" : "外观";
@@ -160,7 +170,7 @@ public partial class NextWorkbench
 
     private void PaintStageAccent()
     {
-        var accent = CurrentPalette.FrameAccent;
+        var accent = ChosenAccent ?? CurrentPalette.FrameAccent;
         _sceneAccent.Color = _legacySceneColor?.Lerp(accent, .75f) ?? accent;
     }
 

@@ -452,6 +452,69 @@ public partial class NextWorkbench
         GD.Print($"ERATW_APPEARANCE_DEFAULT:PASS mode={mode} sameVM=true");
     }
 
+    private async Task TestAccentPreviewAsync(NativeFrame waiting)
+    {
+        var edit = FindChild("PaletteAccentInput", true, false) as LineEdit;
+        AssertNative(edit is not null, "Reading frontend lacks an editable accent.");
+        var opener = (Button)FindChild("PaletteOpen", true, false)!;
+        var apply = (Button)FindChild("PaletteApply", true, false)!;
+        var cancel = (Button)FindChild("PaletteCancel", true, false)!;
+        var reset = (Button)FindChild("PaletteAccentReset", true, false)!;
+        var save = (Button)FindChild("PaletteSave", true, false)!;
+        var swatch = (ColorRect)FindChild("PaletteAccentSwatch", true, false)!;
+        var hint = (Label)FindChild("PaletteAccentHint", true, false)!;
+        Color ResolvedText() => _actionHeading.GetThemeColor("font_color");
+        Color ResolvedFocus() => ((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor;
+        async Task Press(Button button)
+        {
+            button.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        void Keypress(Key code, uint unicode = 0)
+        {
+            using var down = new InputEventKey { Keycode = code, Unicode = unicode, Pressed = true };
+            using var up = new InputEventKey { Keycode = code, Unicode = unicode, Pressed = false };
+            GetWindow().PushInput(down, true);
+            GetWindow().PushInput(up, true);
+        }
+        async Task Type(string value)
+        {
+            edit!.GrabFocus();
+            edit.SelectAll();
+            Keypress(Key.Backspace);
+            foreach (char c in value) Keypress((Key)char.ToUpperInvariant(c), c);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(edit.Text == value, "Accent hex keys did not reach the real field.");
+        }
+
+        var nativeFont = _transcript.GetThemeFont("normal_font");
+        var baseText = ResolvedText();
+        var baseFocus = ResolvedFocus();
+        var chosen = new Color("#305A68");
+        await Press(opener);
+        await Type("#305A68");
+        AssertNative(swatch.Color.IsEqualApprox(chosen) && ResolvedText().IsEqualApprox(chosen) &&
+            !apply.Disabled && save.Disabled, "Safe custom accent did not reach the actual presentation role.");
+        await Type("#30");
+        AssertNative(apply.Disabled && hint.Text.Contains("#RRGGBB", StringComparison.Ordinal),
+            "An incomplete accent was eligible to apply.");
+        await Type("#F3EDE0");
+        AssertNative(swatch.Color.IsEqualApprox(new Color("#F3EDE0")) && ResolvedText() == baseText &&
+            ResolvedFocus() == baseFocus && hint.Text.Contains("对比不足", StringComparison.Ordinal) &&
+            !apply.Disabled && save.Disabled, "Low contrast was hidden or reached the text/focus role.");
+        await Type("#305A68"); await Press(apply);
+        await Press(opener); await Type("#F3EDE0"); await Press(cancel);
+        AssertNative(ResolvedText().IsEqualApprox(chosen) && opener.HasFocus(),
+            "Cancel discarded the already applied custom accent.");
+        await Press(opener); await Press(reset); await Press(apply);
+        AssertNative(ResolvedText() == baseText && ResolvedFocus() == baseFocus &&
+            ReferenceEquals(nativeFont, _transcript.GetThemeFont("normal_font")) &&
+            NextBridge.Latest?.SessionId == waiting.SessionId && NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt, "Accent changes modified typography or advanced gameplay.");
+        GD.Print("ERATW_ACCENT_PREVIEW:PASS routedHex=true contrastFallback=true cancel=true sameVM=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -464,6 +527,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);
+            await TestAccentPreviewAsync(frame);
             while (!ReferenceEquals(_stream, NextBridge.Journal))
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             frame = await TestJournalAndRestartAsync(frame, welcome);

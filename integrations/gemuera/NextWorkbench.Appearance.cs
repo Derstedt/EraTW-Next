@@ -79,7 +79,8 @@ public partial class NextWorkbench
 
     private void SaveDefaultPalette()
     {
-        if (!EditingPalette || _appearancePath is null || _previewPalette is not { } palette) return;
+        if (!EditingPalette || !_accentValid || _draftAccent is not null ||
+            _appearancePath is null || _previewPalette is not { } palette) return;
         try
         {
             // Re-read even after a successful startup: another instance may
