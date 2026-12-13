@@ -28,6 +28,22 @@ public partial class EmueraThread
         }
     }
 
+    // Test only: supersede the observed revision while the actual queued
+    // workbench choice cannot be taken. The owner worker still publishes the
+    // authentic refusal; no player choice or game data is fabricated.
+    internal Guid AssertNextObservedExitStales(Action pressConfirm)
+    {
+        lock (inputGate)
+        {
+            if (pendingInput is not null) throw new InvalidOperationException("Exit probe requires an empty mailbox.");
+            pressConfirm();
+            if (pendingInput is not { NextOrigin: "external", NextFrame: { } before } queued)
+                throw new InvalidOperationException("The actual workbench confirmation did not queue an exit.");
+            NextBridge.StoreLatest(before with { Revision = checked(before.Revision + 1) });
+            return queued.NextIntent;
+        }
+    }
+
     // Exercise the ACTUAL End()/SignalInputEvent() pair with a controlled worker.
     // This is a lifecycle regression, separate from the real-ERB integration.
     internal static async Task AssertNextStopDoesNotHoldLifecycleGateAsync()

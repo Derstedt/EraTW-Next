@@ -9,6 +9,8 @@ using Godot;
 public partial class NextWorkbench
 {
     private sealed record ExitIntent(Guid Session, string Decision, RegionPosition Origin, RegionCandidate Candidate);
+    private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision, string Value);
+    private ExitSubmission? _recentExitSubmission;
     private MapView? _lastObservedMap;
     private Guid _observedSession;
     private ExitIntent? _exitIntent;
@@ -42,6 +44,7 @@ public partial class NextWorkbench
     {
         _exitIntent = null;
         _submittedExit = null;
+        _recentExitSubmission = null;
         _shownTargetIntent = _submittedTarget = null;
         _shownConversation = _submittedConversation = null;
         _conversationBookmark = null;
@@ -74,7 +77,9 @@ public partial class NextWorkbench
     {
         AdvanceConversationHistory(frame);
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
-            ? "途中 · 当前选择由原生处理" : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
+            ? "途中 · 当前选择由原生处理"
+            : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
+            : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
         if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
             ClearExitInspection();
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
@@ -83,6 +88,18 @@ public partial class NextWorkbench
         _worldStatus.Text = ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();
+    }
+
+    private bool IsObservedExitExpired(NativeFrame frame)
+    {
+        if (_recentExitSubmission is not { } sent || frame.Ended || frame.SessionId != sent.Session)
+            return false;
+        // Only a refusal for this exact workbench submission can explain
+        // why nothing began. Nothing here resends it or changes position.
+        return frame.Receipt is { Origin: "external", Outcome: "stale-before-consumption",
+            Progress: "rejected-or-failed", IntentId: not null } refusal &&
+            refusal.SessionId == sent.Session && refusal.RequestId == sent.Request &&
+            refusal.Revision == sent.Revision && refusal.DecisionId == sent.Decision && refusal.Value == sent.Value;
     }
 
     private bool _previewOriginalW1Portrait;
@@ -258,6 +275,8 @@ public partial class NextWorkbench
         // Queueing is transport only. Preserve the native wait and use
         // observations, not the requested destination, for later display.
         _submittedExit = intent.Decision;
+        _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
+            intent.Decision, intent.Candidate.Value);
         _exitIntent = null;
         _explorationReturn = new(WorldPage.Atlas, latest.SessionId, latest.RequestId, latest.DecisionId);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);

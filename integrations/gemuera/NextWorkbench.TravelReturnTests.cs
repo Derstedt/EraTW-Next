@@ -6,6 +6,43 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    private async Task TestW1ExpiredExitAsync(Guid session)
+    {
+        EmueraThread.instance.Input("400", true);
+        var map = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+            f.RequestId >= 0 && f.Region?.Candidates.Any(c => c.Value == "22") == true);
+        await WaitForPresentationAsync(map);
+        PressW1Button(W1Button("WorldOpen"));
+        var route = map.Region!.Candidates.Single(c => c.Value == "22");
+        PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
+        await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
+        Guid intent = EmueraThread.instance.AssertNextObservedExitStales(() =>
+            PressW1Button(W1Button("ConfirmWorldExit")));
+        var refused = await WaitFor(f => f.Receipt?.IntentId == intent);
+        await WaitForPresentationAsync(refused);
+        AssertNative(refused.Receipt is { Outcome: "stale-before-consumption", Value: "22" } &&
+            refused.Region?.Current == map.Region.Current && refused.Region?.Movement?.Progress != "in-progress" &&
+            _native.IsVisibleInTree() && _inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal),
+            "An actual stale native exit did not explain why no movement began.");
+        var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+            f.RequestId != refused.RequestId && f.Receipt?.IntentId == intent);
+        await WaitForPresentationAsync(refreshed);
+        AssertNative(_inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal) &&
+            refreshed.Receipt?.IntentId == intent && refreshed.Region?.Current == refused.Region?.Current,
+            "A timed redraw erased the refusal or retried the route.");
+
+        // A different, explicit native decision consumes the Back choice.
+        EmueraThread.instance.Input("100", true);
+        var back = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" &&
+            f.RequestId >= 0 && f.Receipt is { Value: "100", Outcome: "handled" });
+        await WaitForPresentationAsync(back);
+        AssertNative(!_inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal),
+            "An unrelated native choice carried a stale exit message.");
+        PressW1Button(W1Button("InlineNativeToggle"));
+        PressW1Button(W1Button("WorldBack"));
+        Godot.GD.Print("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true");
+    }
+
     private async Task TestW1TravelRecoveryAsync(NativeFrame first)
     {
         // An ambiguous entry is exercised in the original menu, not guessed
@@ -43,6 +80,9 @@ public partial class NextWorkbench
         PressW1Button(W1Button("WorldOpen"));
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
+        // Press once after a fresh observation, not near the end of the
+        // preceding 80 ms fixture wait. Production keeps its exact guard.
+        await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
         PressW1Button(W1Button("ConfirmWorldExit"));
         var encounter = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.Region?.Movement?.Progress == "in-progress");

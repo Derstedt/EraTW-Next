@@ -62,7 +62,9 @@ native **Move** command, then **探索** to inspect the currently drawn atlas.
 Only a unique advertised exit can be confirmed; unknown passability and
 cost remain native decisions. If native values are ambiguous, use the original
 menu. Cancelling a selection does not move. Confirming enters the native
-surface for any intermediate choice. **返回探索** uses the next already
+surface for any intermediate choice. If the native mailbox explicitly
+rejects that exact confirmation as stale before consumption, the inline
+view says it did not execute. Nothing is resent. **返回探索** uses the next already
 observed location, never the chosen destination as a prediction. The people
 page presents only observed actors and state, with interactions still in the
 native menu. Cold-save and ownership checks are handled by the existing H04
