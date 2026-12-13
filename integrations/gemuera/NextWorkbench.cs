@@ -243,6 +243,7 @@ public partial class NextWorkbench : Control
                 _cursor = 0; _shown = null;
                 ResetMovementWorld();
                 UpdateExplorationReturn();
+                PresentReadingPlace(null);
                 ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
@@ -326,6 +327,7 @@ public partial class NextWorkbench : Control
                 _shown = frame;
                 ObserveMovementWorld(frame);
                 UpdateExplorationReturn();
+                PresentReadingPlace(frame);
                 ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";

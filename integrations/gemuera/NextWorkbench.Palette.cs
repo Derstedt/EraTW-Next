@@ -271,7 +271,7 @@ public partial class NextWorkbench
         _stageCaption.AddThemeStyleboxOverride("panel",
             Surface(CurrentPalette.Frame, shortReading ? 10 : 14, StoryPriorityLayout ? 2 : shortReading ? 3 : 8));
         // A container can remember its larger size after its minimum falls.
-        _stageCaption.ResetSize();
+        FitStageCaption();
         _stageStatus.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Frame, 9, 3));
         LayoutBackdropNotice();
     }

@@ -94,7 +94,10 @@ python tools/ci/world_movement.py .local/gemuera --window 720x600
 
 Use **Move** in the native menu, open **探索**, explicitly confirm
 **Riverside**, and choose to continue in the original encounter. Return
-to exploration, open the people page, and use **Inspect people** in
+to exploration and select **返回阅读** to check the stage title has changed
+from **Lantern room** to **Riverside**. The original encounter must not
+present **Riverside** as the current location before arrival. Reopen
+**探索**, open the people page, and use **Inspect people** in
 **原生菜单**. Return with **返回探索**, then inspect **Gardener** before
 confirming the target and **执行：Talk**.
 Open **历史** to see the original line if the menu cleared it. Each

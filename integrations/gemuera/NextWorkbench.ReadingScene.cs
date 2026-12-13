@@ -1,10 +1,13 @@
 #nullable enable
 using System;
+using System.Linq;
 using Godot;
 using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    private const string ReadingStageLabel = "阅读场景";
+    private const string ReadingStageContext = "正文与行动";
     private const int CompactWidth = 920;
     private const int ShortReadingHeight = 440;
     private const int WideReadingRoomyHeight = 420;
@@ -169,11 +172,13 @@ public partial class NextWorkbench
         var masthead = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddThemeConstantOverride("separation", 4);
         _stageCaption.AddChild(masthead);
-        _stageEyebrow = new Label { Text = "阅  读  场  景", MouseFilter = MouseFilterEnum.Ignore };
+        _stageEyebrow = new Label { Text = ReadingStageContext, MouseFilter = MouseFilterEnum.Ignore };
         _stageEyebrow.AddThemeFontSizeOverride("font_size", 13);
         _frameTextLabels.Add(_stageEyebrow);
         masthead.AddChild(_stageEyebrow);
-        _stageTitle = new Label { Text = "暮色试场", MouseFilter = MouseFilterEnum.Ignore };
+        _stageTitle = new Label { Name = "ReadingPlace", Text = ReadingStageLabel,
+            ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+            MouseFilter = MouseFilterEnum.Ignore };
         _frameTextLabels.Add(_stageTitle);
         _stageTitle.AddThemeFontOverride("font", new SystemFont
         {
@@ -194,7 +199,11 @@ public partial class NextWorkbench
         _frameTextLabels.Add(_backdropNotice);
         _backdropNotice.AddThemeFontSizeOverride("font_size", 13);
         _stageStatus.AddChild(_backdropNotice);
-        _sceneStage.Resized += ComposeBackdrop;
+        _sceneStage.Resized += () =>
+        {
+            FitStageCaption();
+            ComposeBackdrop();
+        };
         _sceneAccent = new ColorRect { Color = CurrentPalette.FrameAccent, CustomMinimumSize = new Vector2(46, 2),
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, MouseFilter = MouseFilterEnum.Ignore };
         masthead.AddChild(_sceneAccent);
@@ -292,6 +301,36 @@ public partial class NextWorkbench
         ApplyPalette();
         RenderChoices();
         RenderInput();
+    }
+
+    private void PresentReadingPlace(NativeFrame? frame)
+    {
+        // The current observation is independent of the selected route and
+        // transport receipts. Neither can name the scene before native arrival.
+        var region = frame is { Ended: false, Region.Status: "observed" } ? frame.Region : null;
+        string? actual = region?.Current?.Name?.Trim();
+        bool named = !string.IsNullOrEmpty(actual) && !actual.Any(char.IsControl);
+        string title = named ? actual! : ReadingStageLabel;
+        string context = region?.Movement?.Progress == "in-progress" ? "途中 · 尚未确认到达" : named ? "当前位置" : ReadingStageContext;
+        if (_stageTitle.Text == title && _stageEyebrow.Text == context) return;
+        _stageTitle.Text = title;
+        _stageTitle.AccessibilityName = named || context != ReadingStageContext ? context + " · " + title : title;
+        _stageEyebrow.Text = context;
+        _stageEyebrow.Visible = !ShortModernReading;
+        FitStageCaption();
+        LayoutBackdropNotice();
+    }
+
+    private void FitStageCaption()
+    {
+        const float outerGap = 8; // The caption's panel deliberately has no wrapping impact on the stage.
+        var style = _stageCaption.GetThemeStylebox("panel");
+        float available = Math.Max(0, _sceneStage.Size.X - _stageCaption.Position.X - style.GetMinimumSize().X - outerGap);
+        float intrinsic = _stageTitle.GetThemeFont("font").GetStringSize(_stageTitle.Text,
+            HorizontalAlignment.Left, -1, _stageTitle.GetThemeFontSize("font_size")).X;
+        var minimum = new Vector2(Mathf.Ceil(Math.Min(intrinsic, available)), 0);
+        if (_stageTitle.CustomMinimumSize != minimum) _stageTitle.CustomMinimumSize = minimum;
+        _stageCaption.ResetSize();
     }
 
     private void ReflowReadingScene()

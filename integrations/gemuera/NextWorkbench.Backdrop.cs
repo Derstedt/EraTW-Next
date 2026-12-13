@@ -65,7 +65,6 @@ public partial class NextWorkbench
                 scenes is null || scenes.Count == 0)
                 throw new InvalidDataException("A named observation and scene mappings are required.");
             _backdropProfile = new(Path.GetDirectoryName(fullPath)!, watch, scenes);
-            _stageTitle.Text = "场景";
             SetBackdropNotice("默认背景", "正在等待游戏提供场景信息，暂用默认背景。");
         }
         catch (Exception error) when (IsExpectedBackdropFailure(error) || error is JsonException)

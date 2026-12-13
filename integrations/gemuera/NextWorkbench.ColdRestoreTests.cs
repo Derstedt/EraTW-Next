@@ -52,7 +52,7 @@ public partial class NextWorkbench
                 $"Native relaunch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
-                fresh.Region.Movement is null && fresh.Region.Action is null,
+                fresh.Region.Movement is null && fresh.Region.Action is null && _stageTitle.Text == "Lantern room",
                 "Second process did not open the original fresh-game menu.");
             PressW1Button(W1Button("WorldOpen"));
             PressW1Button(W1Button("WorldOriginal"));
@@ -61,8 +61,8 @@ public partial class NextWorkbench
             var restored = await WaitFor(f => f.SessionId == fresh.SessionId && f.RequestId >= 0 &&
                 f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
             await WaitForPresentationAsync(restored);
-            AssertNative(restored.Region!.Movement is null && restored.Region.Action is null,
-                "A native load retained a previous movement or conversation fact.");
+            AssertNative(restored.Region!.Movement is null && restored.Region.Action is null && _stageTitle.Text == "Riverside",
+                "Native load retained a previous action fact or scene title.");
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } atlas &&
                 atlas.GetChildren().OfType<Label>().Any(label => label.Text.Contains("Riverside", StringComparison.Ordinal)),

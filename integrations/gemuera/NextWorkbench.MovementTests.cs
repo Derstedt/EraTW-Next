@@ -27,6 +27,8 @@ public partial class NextWorkbench
             AssertNative(GetWindow().Size == new Vector2I(720, 600) &&
                 GetViewportRect().Size == new Vector2(720, 600),
                 $"Native launch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
+            AssertNative(_stageTitle.Text == "Lantern room" && _stageTitle.IsVisibleInTree(),
+                $"The native opening location did not replace the reading sample title: {_stageTitle.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
@@ -73,12 +75,27 @@ public partial class NextWorkbench
             AssertNative(encounter.Region?.Current?.Room == 53 && encounter.SessionId == first.SessionId &&
                 _native.IsVisibleInTree() && !NextBridge.Choose(map.DecisionId!, "22"),
                 "Queued travel skipped the native encounter or accepted a repeated decision.");
+            AssertNative(_stageTitle.Text == "Lantern room" &&
+                _stageEyebrow.Text.Contains("途中", StringComparison.Ordinal),
+                "The scene header showed the destination before native arrival.");
             EmueraThread.instance.Input("1", true);
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
+            PressW1Button(W1Button("WorldBack"));
+            foreach (var size in new[] { new Vector2I(1280,720), new Vector2I(720,600) })
+            {
+                GetWindow().Size = size;
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(_stageTitle.IsVisibleInTree() && _stageTitle.Text == "Riverside" &&
+                    !_stageEyebrow.Text.Contains("途中", StringComparison.Ordinal) &&
+                    _sceneStage.GetGlobalRect().Grow(1).Encloses(_stageCaption.GetGlobalRect()) &&
+                    NextBridge.Latest?.RequestId == arrived.RequestId,
+                    $"Returning to reading lost the arrived location, stage, or native wait at {size}.");
+            }
+            PressW1Button(W1Button("WorldOpen"));
             PressW1Button(W1Button("WorldPeople"));
             PressW1Button(W1Button("WorldOriginal"));
             EmueraThread.instance.Input("500", true);
@@ -133,7 +150,7 @@ public partial class NextWorkbench
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }
