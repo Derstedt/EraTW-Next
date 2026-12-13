@@ -323,8 +323,29 @@ dialogue → map, for at least three separate cold and warm passes. Record OS
 graphics driver version, refresh and scaling alongside JSON. If PresentMon
 is already available, capture only this process with
 `PresentMon.exe --process_id <pid> --output_file w1-warm-720.csv --qpc_time_ms --no_track_input`,
-retaining dropped-frame rows. Compare present/display cadence and
-P50/P95/P99/max, not a single average or unsupported zero counter. Use
+retaining dropped-frame rows. Summarize the local CSV without sending it
+anywhere:
+
+```powershell
+python tools/ci/w1_presentmon_summary.py w1-warm-720.csv --pid <pid>
+```
+
+If that process has multiple swap chains, inspect the local CSV and add
+`--swap-chain <address>`; the tool never chooses one by frame count.
+For an already annotated transition interval, add both `--start-ms` and
+`--end-ms` using the same `CPUStartQPCTime` clock from `--qpc_time_ms`.
+This filters by CPU-frame start on an inclusive-start/exclusive-end range,
+so an interval at the boundary can still span the cut. It cannot infer
+native arrival, first correct art, or visible fallback duration.
+
+Compare sample counts and nearest-rank P50/P95/P99/max for each metric,
+rather than a single average. “Present” is inter-Present, not a GPU job;
+display duration uses the reported column named in the result. Missing
+metrics are null, not zero; a display trace entirely marked unavailable
+is not proof of universal frame drops. Optionally set `--frame-budget-ms`
+using the intended refresh rate for a count above that reference. See the
+[PresentMon Console CSV definitions](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#csv-columns).
+Use
 [Godot Visual Profiler](https://docs.godotengine.org/en/4.7/tutorials/scripting/debug/debugger_panel.html#visual-profiler)
 in a separate attribution pass; Linux headless timing, CPU script time,
 GPU render work and OS display cadence are distinct. For the [PresentMon
