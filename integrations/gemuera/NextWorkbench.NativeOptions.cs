@@ -35,6 +35,9 @@ public partial class NextWorkbench
         var contents = new VBoxContainer();
         contents.AddThemeConstantOverride("separation", 8);
         _nativeOptionsCard.AddChild(contents);
+        var scope = OptionNote("当前原生菜单 · 仅查看\n查看人物不会切换互动目标。");
+        scope.Name = "OtherNativeOptionScope";
+        contents.AddChild(scope);
         _nativeOptionsList = new VBoxContainer { Name = "OtherNativeOptionsList" };
         _nativeOptionsList.AddThemeConstantOverride("separation", 3);
         contents.AddChild(_nativeOptionsList);
@@ -120,7 +123,7 @@ public partial class NextWorkbench
             var row = new Button
             {
                 Name = $"OtherNativeOption_{_nativeOptionRows.Count}",
-                Text = summary, AccessibilityName = $"只读查看：{summary}",
+                Text = summary, AccessibilityName = $"当前原生菜单，只读查看：{summary}",
                 TooltipText = "查看原生状态，不执行。", Alignment = HorizontalAlignment.Left,
                 ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                 ToggleMode = true,
@@ -177,8 +180,8 @@ public partial class NextWorkbench
     private static string NativeOptionStatus(RegionCandidate choice) => !choice.Unambiguous ? "同值选项，请用原生菜单" :
         choice.Availability switch
         {
-            "gate-denied" => "原生门禁未通过",
-            "advertised" => "已通过原生门禁",
+            "gate-denied" => "菜单采样：门禁未通过",
+            "advertised" => "菜单采样：门禁通过",
             _ => "由原生确认"
         };
 
@@ -186,8 +189,8 @@ public partial class NextWorkbench
         ? "多个原生选项使用同一输入值，请到原生菜单区分。"
         : choice.Availability switch
         {
-            "gate-denied" => "原生门禁未通过。查看不会重新执行门禁。",
-            "advertised" => "当前观察到原生门禁通过，是否执行及结果仍由原生决定。",
+            "gate-denied" => "原生菜单采样时门禁未通过。查看不会重新执行门禁。",
+            "advertised" => "原生菜单采样时门禁通过，不表示此选项适用于正在查看的人物。执行与结果以原生为准。",
             _ => "只观察到了原生选项。执行条件和结果尚未确认。"
         };
 }

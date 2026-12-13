@@ -123,8 +123,10 @@ target selection and the currently supported interaction. Navigation, cancel
 and history remain subdued; disabled actions lose the fill. The collapsed
 **查看其他原生选项** panel shows up to eight actual entries from the current
 native menu. Focus a row and press Enter to inspect the full original label
-and its observed status. Same-value, gate-denied and unevaluated entries stay
-distinct. Inspecting a row never executes it; **前往原生菜单** separately
+and its observed status. This is the current native menu, not a list of
+actions for the person being inspected. Same-value, gate-denied and
+unevaluated entries stay distinct. Inspecting a row never executes it;
+**前往原生菜单** separately
 hands focus to the same original wait and clears the preview.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private

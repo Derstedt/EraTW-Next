@@ -168,6 +168,25 @@ public partial class NextWorkbench
             "Unverified native lines were assigned to a modern person card or the original wait changed.");
     }
 
+    private async Task TestW1NativeMenuScopeAsync(NativeFrame frame, string inspectedId)
+    {
+        var old = GetWindow().Size;
+        GetWindow().Size = new Vector2I(720, 600);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var toggle = W1Button("OtherNativeOptions");
+        PressW1Button(toggle);
+        var scope = FindChild("OtherNativeOptionScope", true, false) as Label;
+        AssertNative(scope?.IsVisibleInTree() == true && scope.Text.Contains("当前原生菜单", StringComparison.Ordinal) &&
+            scope.Text.Contains("查看人物不会切换互动目标", StringComparison.Ordinal) &&
+            _worldRoster?.InspectedId == inspectedId &&
+            NextBridge.Latest is { } live && live.SessionId == frame.SessionId && live.RequestId == frame.RequestId &&
+            live.Receipt == frame.Receipt && live.Region?.People.Single(p => p.IsTarget).Name == "Gardener",
+            "At 720x600 the menu must name its scope while Visitor is inspected and Gardener remains the target.");
+        PressW1Button(toggle);
+        GetWindow().Size = old;
+        GD.Print("ERATW_W1_NATIVE_OPTION_SCOPE:PASS viewedNotTarget=true narrow=true noCommit=true");
+    }
+
     private async Task TestW1OtherNativeOptionsAsync(NativeFrame frame, string? capture)
     {
         var toggle = W1Button("OtherNativeOptions");
@@ -484,7 +503,8 @@ public partial class NextWorkbench
             RequireW1Portrait(true, targetMenu);
             await TestW1PortraitLayoutAsync(targetMenu);
             TestW1ReducedMotion(targetMenu);
-            var otherButton = _worldRoster.Entry(targetMenu.Region.People.First(p => p.Id != gardener.Id).Id);
+            var other = targetMenu.Region.People.Single(p => p.Name == "Visitor");
+            var otherButton = _worldRoster.Entry(other.Id);
             CheckWorkbenchSurfaceStates(otherButton, gardenerButton,
                 (Button)_sceneToolbar.FindChild("WorldOpen", true, false)!);
             AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
@@ -512,6 +532,7 @@ public partial class NextWorkbench
             AssertNative(!relation.IsVisibleInTree() && NextBridge.Latest?.RequestId == chosen.RequestId,
                 "Inspecting another person reused the former relationship values or consumed input.");
             RequireW1UnattributedPersonOutput(chosen);
+            await TestW1NativeMenuScopeAsync(chosen, other.Id);
             PressW1Button(gardenerButton);
             RequireW1UnattributedPersonOutput(chosen);
             GD.Print($"ERATW_W1_PERSON_OUTPUT:PASS buffered={W1BufferedPersonOutput} nativeText=true noAttribution=true");
