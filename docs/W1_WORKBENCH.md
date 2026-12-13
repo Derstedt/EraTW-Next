@@ -104,6 +104,9 @@ the inspected person's observed values. The original target list exposes
 the Gardener's affection but not trust; after native target confirmation,
 the native status can supply trust. Inspecting another person never reuses
 the Gardener's values.
+Filled accent buttons commit original input only when available: departure,
+target selection and the currently supported interaction. Navigation, cancel
+and history remain subdued; disabled actions lose the fill.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not

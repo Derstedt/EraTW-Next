@@ -39,8 +39,18 @@ public partial class NextWorkbench
         var accent = ChosenAccent ?? CurrentPalette.FrameAccent;
         var buttons = new WorkbenchSurface.ButtonSkin(surface, WorkbenchSurface.WorldInk,
             WorkbenchSurface.WorldMuted, accent, WorkbenchSurface.WorldBorder);
+        // Reserve a filled treatment for controls that submit an
+        // original action. The same theme still owns navigation and
+        // inspection, and disabling a commit removes its emphasis.
+        var fallback = WorkbenchSurface.Legible(CurrentPalette.FrameAccent, surface, 7);
+        var primaryFill = WorkbenchSurface.Contrast(accent, surface) >= 7 ? accent : fallback;
+        var primary = new WorkbenchSurface.ButtonSkin(primaryFill, surface,
+            WorkbenchSurface.WorldMuted, surface, WorkbenchSurface.WorldBorder, disabledSurface: surface);
         foreach (var button in _explorationTabs.GetChildren().Concat(_explorationActions.GetChildren()).OfType<Button>())
-            buttons.Apply(button);
+        {
+            var commitsNativeInput = button == _depart || button == _confirmTarget || button == _confirmConversation;
+            (commitsNativeInput ? primary : buttons).Apply(button);
+        }
         WorkbenchSurface.Label(_worldHeading, accent, surface);
         WorkbenchSurface.Label(_worldStatus, WorkbenchSurface.WorldMuted, surface);
         WorkbenchSurface.Label(_departureStatus, WorkbenchSurface.WorldInk, surface);

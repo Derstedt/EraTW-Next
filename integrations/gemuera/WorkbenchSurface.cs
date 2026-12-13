@@ -31,11 +31,11 @@ internal static class WorkbenchSurface
         private readonly StyleBoxFlat _normal, _selected, _hover, _pressed, _disabled, _focus;
 
         internal ButtonSkin(Color background, Color ink, Color muted, Color accent, Color edge,
-            int horizontal = 10, int vertical = 5)
+            int horizontal = 10, int vertical = 5, Color? disabledSurface = null)
         {
             var hover = background.Lerp(ink, .09f);
             var pressed = background.Lerp(ink, .16f);
-            var disabled = background.Lerp(ink, .035f);
+            var disabled = disabledSurface ?? background.Lerp(ink, .035f);
             var ring = Contrast(accent, background) >= 3 && Contrast(accent, pressed) >= 3
                 ? accent : Legible(ink, pressed, 3);
             _normal = Box(background, edge);

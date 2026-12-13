@@ -44,11 +44,23 @@ public partial class NextWorkbench
                 Check(selectedPerson, Fill(selectedPerson, "normal"));
                 Check(flatNavigation, ((StyleBoxFlat)_toolbarShell.GetThemeStylebox("panel")).BgColor);
                 Check(_worldBack, Fill(_worldBack, "normal"));
+                var passive = Fill(_cancelDeparture, "normal");
+                foreach (var primary in new[] { _depart, _confirmTarget, _confirmConversation })
+                {
+                    var normal = Fill(primary, "normal");
+                    Check(primary, normal);
+                    AssertNative(AccentContrast(normal, passive) >= 3 &&
+                        AccentContrast(normal, Fill(primary, "disabled")) >= 3,
+                        $"{primary.Name} looks like a read-only or disabled action.");
+                }
+                AssertNative(Fill(_worldBack, "normal") == passive &&
+                    Fill(_conversationHistory, "normal") == passive,
+                    "Return, cancel and read-only history should not appear as primary commits.");
                 AssertNative(AccentContrast(_departureStatus.GetThemeColor("font_color"),
                     ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                     "The shared action prompt lost contrast after changing palette.");
             }
-            GD.Print($"ERATW_W1_SURFACES:PASS minButtonRatio={minimum:F2} themes=4");
+            GD.Print($"ERATW_W1_SURFACES:PASS minButtonRatio={minimum:F2} themes=4 actionHierarchy=true");
         }
         finally
         {
