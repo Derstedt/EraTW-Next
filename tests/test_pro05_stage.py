@@ -115,6 +115,36 @@ class StageTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertEqual(before, snapshot(self.home))
 
+    def test_alpha1_copy_records_use_the_admitted_baseline(self):
+        # #158 comment7680191649 admits this exact development snapshot. Keep
+        # the expectation independent of stage.BASELINE: deriving it from the
+        # implementation would hide stale locks after an integration change.
+        admitted = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 0)
+        ready = s.read_json(self.target / s.READY)
+        launcher = (self.target / s.LAUNCHER).read_text(encoding="utf-8-sig")
+        for label, recorded in (("module", s.BASELINE), ("report", report["baseline"]),
+                                ("ready", ready["baseline"])):
+            with self.subTest(record=label):
+                self.assertEqual(admitted, recorded)
+        with self.subTest(record="launcher"):
+            locks = [line for line in launcher.splitlines() if line.startswith("$baseline = ")]
+            self.assertEqual(["$baseline = '" + admitted + "'"], locks)
+
+    def test_alpha1_rejects_review_labelled_with_previous_baseline(self):
+        # Only synthetic local-use review data is changed; no real binary runs.
+        # Its inventory is the CURRENT checkout's original overlay, so an old
+        # code label must not authorize it just because the inventory matches.
+        review = s.read_json(self.review)
+        review["baseline"] = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
+        self.review.write_bytes(s.encoded(review))
+        before = snapshot(self.home)
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 2, "review-required")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+
     def test_no_approval_no_write_even_with_apply(self):
         report = self.run_stage(review=None, apply=True)
         self.assert_code(report, 2, "review-required")
