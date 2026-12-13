@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -217,6 +217,23 @@ os._exit(19)
                 finally:
                     peer.close()
         self.assertFalse(absent.path.exists())
+        # The request may have completed while SQLite became unavailable.
+        # Do not adopt output or release its durable sent receipt; a status
+        # failure is not a reason to repeat the network request.
+        failed_settlement = SharedBudget(self.budget.path, "settlement-failure")
+        failed_settlement.configure(Limits(3600, 1, 65536, 64), expected_revision=0)
+        generator = fixture.GeneratorStub()
+        runtime = self.runtime(budget=failed_settlement, generator=generator)
+        with patch.object(failed_settlement, "settle",
+                          side_effect=ProviderFailure("shared_budget_unavailable")):
+            result = runtime.step(self.slot, namespace="scope", manual=True)
+        self.assertEqual(result["status"], "shared_budget_unavailable")
+        self.assertIsNone(result["overlay"])
+        self.assertEqual(failed_settlement.status()["records"][0]["state"], "sent")
+        self.assertEqual(len(generator.calls), 1)
+        self.assertEqual(runtime.step(self.slot, namespace="scope", manual=True)["status"], "already_attempted")
+        self.assertEqual(self.runtime(budget=failed_settlement).step(
+            self.slot, namespace="scope", manual=True)["status"], "shared_budget")
         self.assertEqual(self.source.read_bytes(), fixture.SOURCE.encode())
 
     def test_local_admin_compare_swap_and_independent_caps(self):

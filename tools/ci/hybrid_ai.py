@@ -364,6 +364,7 @@ def run(project: Path):
                   for key in ("nativeStopped", "processingStopped", "readerReleased")),
                   "Complete native shutdown evidence missing.")
         print("ERATW_HYBRID_AI:PASS " + canonical(evidence))
+        return evidence
 
 
 if __name__ == "__main__":
