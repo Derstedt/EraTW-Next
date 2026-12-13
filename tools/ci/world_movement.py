@@ -158,13 +158,13 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             binding["Kojo"] = declaration
         profile.write_text(json.dumps(binding), encoding="utf-8")
         display = ["--resolution", window] if window else (["--headless"] if capture_dir is None else [])
-        screenshot_env = None
-        if capture_dir is not None:
-            screenshot_env = os.environ.copy()
+        run_env = None
+        if window is None:
+            run_env = os.environ.copy()
             for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
                 location = root / "app-profile" / key
                 location.mkdir(parents=True)
-                screenshot_env[key] = str(location)
+                run_env[key] = str(location)
         args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-region=" + str(profile)]
@@ -190,7 +190,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             captures = ["--next-w1-capture-dir=" + str(capture_dir)] if (
                 capture_dir is not None and flag == "--next-w1-movement-test") else []
             completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures],
-                                       cwd=project, env=screenshot_env, capture_output=True,
+                                       cwd=project, env=run_env, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
             print(completed.stderr)
@@ -215,6 +215,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                     else "ERATW_W1_BACKDROP:PASS"
                 if not any(line.startswith(scene + " ") for line in completed.stdout.splitlines()):
                     raise RuntimeError("Missing native backdrop acceptance evidence from " + flag)
+            if original_portrait and flag == "--next-w1-movement-test" and not any(
+                line.startswith("ERATW_W1_REDUCED_MOTION:PASS ") for line in completed.stdout.splitlines()
+            ):
+                raise RuntimeError("Missing original reduced-motion acceptance evidence.")
             if original_portrait:
                 portrait = "ERATW_W1_PORTRAIT_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                     else "ERATW_W1_PORTRAIT:PASS"

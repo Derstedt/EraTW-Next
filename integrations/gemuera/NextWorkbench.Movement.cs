@@ -163,6 +163,7 @@ public partial class NextWorkbench
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
             _worldRoster.SetAccent(ChosenAccent);
+            _worldRoster.SetReducedMotion(ReduceMotion);
             _worldRoster.InspectionChanged += UpdateTargetAction;
             BuildOtherNativeOptions(_worldRoster);
         }

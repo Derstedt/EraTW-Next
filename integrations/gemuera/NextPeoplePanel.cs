@@ -130,6 +130,8 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
+    internal void SetReducedMotion(bool reduced) => _portrait.SetReducedMotion(reduced);
+
     internal void SetObservedBackdrop(Texture2D? image)
     {
         var texture = image ?? _defaultArt;

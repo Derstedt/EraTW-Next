@@ -7,13 +7,14 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private const int AppearanceVersion = 2;
+    private const int AppearanceVersion = 3;
     private const int AppearanceByteLimit = 512;
     private const string WarmId = "warm-paper", NightId = "blue-hour";
     private string? _appearancePath;
     private string? _appearanceNotice;
     private const string SansId = "cjk-sans", SerifId = "cjk-serif";
-    private sealed record AppearancePreference(ReadingPalette Palette, Color? Accent, BodyTypeface Typeface);
+    private sealed record AppearancePreference(ReadingPalette Palette, Color? Accent, BodyTypeface Typeface,
+        bool ReducedMotion = false);
     private AppearancePreference? _savedAppearance;
 
     private void ConfigureAppearance()
@@ -31,6 +32,7 @@ public partial class NextWorkbench
                 _appliedPalette = saved.Palette;
                 _appliedAccent = saved.Accent;
                 _appliedTypeface = saved.Typeface;
+                _appliedReducedMotion = saved.ReducedMotion;
             }
         }
         catch (Exception failure) when (IsAppearanceFailure(failure))
@@ -66,6 +68,7 @@ public partial class NextWorkbench
         int? version = null;
         string? id = null, typeface = null;
         bool hasAccent = false;
+        bool? reducedMotion = null;
         Color? accent = null;
         foreach (var property in document.RootElement.EnumerateObject())
         {
@@ -77,6 +80,9 @@ public partial class NextWorkbench
             else if (property.NameEquals("typeface") && typeface is null &&
                 property.Value.ValueKind == JsonValueKind.String)
                 typeface = property.Value.GetString();
+            else if (property.NameEquals("reducedMotion") && reducedMotion is null &&
+                property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                reducedMotion = property.Value.GetBoolean();
             else if (property.NameEquals("accent") && !hasAccent)
             {
                 hasAccent = true;
@@ -96,8 +102,10 @@ public partial class NextWorkbench
             NightId => BlueHour,
             _ => throw new InvalidDataException("Unknown appearance preset.")
         };
-        if (version == 1 && !hasAccent && typeface is null) return new(palette, null, BodyTypeface.Sans);
-        if (version != AppearanceVersion || !hasAccent)
+        if (version == 1 && !hasAccent && typeface is null && reducedMotion is null)
+            return new(palette, null, BodyTypeface.Sans);
+        if (!hasAccent || !(version == 2 && reducedMotion is null ||
+            version == AppearanceVersion && reducedMotion is not null))
             throw new InvalidDataException("Unsupported appearance preference version or fields.");
         var readingTypeface = typeface switch
         {
@@ -105,14 +113,14 @@ public partial class NextWorkbench
             SerifId => BodyTypeface.Serif,
             _ => throw new InvalidDataException("Unknown reading typeface.")
         };
-        return new(palette, accent, readingTypeface);
+        return new(palette, accent, readingTypeface, reducedMotion ?? false);
     }
 
     private void SaveDefaultAppearance()
     {
         if (!EditingPalette || !_accentValid || _appearancePath is null || _previewPalette is not { } palette)
             return;
-        var choice = new AppearancePreference(palette, _draftAccent, _draftTypeface);
+        var choice = new AppearancePreference(palette, _draftAccent, _draftTypeface, _draftReducedMotion);
         try
         {
             PublishDefaultAppearance(_appearancePath, choice);
@@ -142,7 +150,8 @@ public partial class NextWorkbench
                     version = AppearanceVersion,
                     palette = choice.Palette == BlueHour ? NightId : WarmId,
                     accent = choice.Accent is { } custom ? FormatAccent(custom) : null,
-                    typeface = choice.Typeface == BodyTypeface.Serif ? SerifId : SansId
+                    typeface = choice.Typeface == BodyTypeface.Serif ? SerifId : SansId,
+                    reducedMotion = choice.ReducedMotion
                 });
                 writer.Flush(flushToDisk: true);
             }

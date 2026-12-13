@@ -21,7 +21,9 @@ public partial class NextWorkbench
     private ReadingPalette CurrentPalette => _previewPalette ?? _appliedPalette;
     private Theme _readingTheme = null!;
     private PanelContainer _toolbarShell = null!, _stageCaption = null!, _themeDrawer = null!;
-    private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!;
+    private Button _themeOpen = null!, _themePaper = null!, _themeNight = null!, _motionToggle = null!;
+    private bool _appliedReducedMotion, _draftReducedMotion;
+    private bool ReduceMotion => EditingPalette ? _draftReducedMotion : _appliedReducedMotion;
     private Control[] _paletteTabOrder = [];
     private PanelContainer _compactPreview = null!, _previewChoiceTile = null!;
     private HBoxContainer _appearanceBody = null!;
@@ -81,6 +83,7 @@ public partial class NextWorkbench
                 _previewPalette = _appliedPalette;
                 _draftAccent = _appliedAccent;
                 _draftTypeface = _appliedTypeface;
+                _draftReducedMotion = _appliedReducedMotion;
                 ResetAccentField();
                 _themeDrawer.Show();
                 Array.Clear(_pressedChoices);
@@ -109,6 +112,15 @@ public partial class NextWorkbench
         _themeNight.Pressed += () => PreviewPalette(BlueHour);
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
+        _motionToggle = new Button { Name = "PaletteReduceMotion", Text = "减少动态", ToggleMode = true,
+            TooltipText = "定格工作台立绘，不改变原生游戏的演出或等待。" };
+        _motionToggle.Toggled += reduced =>
+        {
+            if (!EditingPalette) return;
+            _draftReducedMotion = reduced;
+            _worldRoster?.SetReducedMotion(reduced);
+        };
+        row.AddChild(_motionToggle);
         BuildAccentEditor(editors);
         BuildReadingFontEditor(editors);
         BuildCompactPreview(body);
@@ -117,7 +129,7 @@ public partial class NextWorkbench
         column.AddChild(actions);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
         _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
-            TooltipText = "保存配色、强调色和阅读字体，下次打开时使用" };
+            TooltipText = "保存配色、阅读字体和动态偏好，下次打开时使用" };
         var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
         _paletteApply.Pressed += () => ClosePalette(true);
         _paletteSave.Pressed += SaveDefaultAppearance;
@@ -125,7 +137,7 @@ public partial class NextWorkbench
         actions.AddChild(_paletteApply);
         actions.AddChild(_paletteSave);
         actions.AddChild(cancel);
-        _paletteTabOrder = [_themePaper, _themeNight, _accentInput, _accentReset,
+        _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _accentInput, _accentReset,
             _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
     }
 
@@ -184,6 +196,7 @@ public partial class NextWorkbench
             _appliedPalette = palette;
             _appliedAccent = _draftAccent;
             _appliedTypeface = _draftTypeface;
+            _appliedReducedMotion = _draftReducedMotion;
         }
         _draftAccent = null;
         _accentValid = true;
@@ -230,6 +243,8 @@ public partial class NextWorkbench
         RefreshAccentFeedback();
         _themePaper.SetPressedNoSignal(p == WarmPaper);
         _themeNight.SetPressedNoSignal(p == BlueHour);
+        _motionToggle.SetPressedNoSignal(ReduceMotion);
+        _worldRoster?.SetReducedMotion(ReduceMotion);
         _themeOpen.Text = EditingPalette ? "收起外观" : "外观";
         PaintReadingRail();
         PaintStageAccent();

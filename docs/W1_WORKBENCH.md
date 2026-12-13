@@ -186,7 +186,9 @@ Append `--original-portrait` to the original W1 command to put the exported
 three-layer study into the normal people page. Inspect the observed
 **Gardener** to see the labeled fictional sample and **Visitor** to clear it.
 The preview does not select an interaction target, identify a speaker or
-claim the character wore these layers. In capture mode this adds a focused
+claim the character wore these layers. **外观 → 减少动态** holds the portrait
+at its first frame. Preview is reversible; **应用本次** is session-local,
+and **设为默认** remembers the choice independently of game saves. In capture mode this adds a focused
 portrait view at both window sizes, independently of the people action view.
 
 The headless W1 check also saves using the original fixture menu, closes

@@ -266,6 +266,7 @@ public partial class NextWorkbench
         await TabTo("PaletteCancel", backwards: true);
         await TabTo("PalettePaper");
         await TabTo("PaletteNight");
+        await TabTo("PaletteReduceMotion");
         await TabTo("PaletteAccentInput");
         await Keypress(Key.Numbersign, unicode: '#');
         AssertNative(edit.Text == "#" && save.Disabled && apply.Disabled,
@@ -278,6 +279,7 @@ public partial class NextWorkbench
         await TabTo("PaletteCancel");
         await TabTo("PalettePaper");
         await TabTo("PaletteNight");
+        await TabTo("PaletteReduceMotion");
         await TabTo("PaletteAccentInput");
         await Keypress(Key.Escape);
         AssertNative(!EditingPalette && opener.HasFocus(), "Escape from the accent editor did not restore the opener.");
@@ -311,6 +313,7 @@ public partial class NextWorkbench
         var night = (Button)FindChild("PaletteNight", true, false)!;
         var cancel = (Button)FindChild("PaletteCancel", true, false)!;
         var apply = (Button)FindChild("PaletteApply", true, false)!;
+        var motion = (Button)FindChild("PaletteReduceMotion", true, false)!;
         var serif = (Button)FindChild("PaletteFontSerif", true, false)!;
         var sans = (Button)FindChild("PaletteFontSans", true, false)!;
         var reset = (Button)FindChild("PaletteAccentReset", true, false)!;
@@ -336,9 +339,11 @@ public partial class NextWorkbench
         {
             case "write":
                 AssertNative(prior is null && Rail() == new Color("#F3EDE0"), "Clean startup did not use warm paper.");
-                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif); await Press(cancel);
+                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif); await Press(motion); await Press(cancel);
                 AssertNative(Before() is null, "Cancel wrote a preference.");
-                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif); await Press(apply);
+                await Press(opener); await Press(night); EnterAccent("#222F3D"); await Press(serif);
+                AssertNative(!motion.ButtonPressed, "Cancel applied a reduced-motion preference.");
+                await Press(motion); await Press(apply);
                 AssertNative(Before() is null && Rail() == new Color("#222F3D"),
                     "Session Apply wrote a durable preference or did not apply night.");
                 await Press(opener);
@@ -348,6 +353,7 @@ public partial class NextWorkbench
                 AssertNative(!save.Disabled, "Valid accent and requested serif cannot be saved together.");
                 await Press(save);
                 AssertNative(Before()?.Contains("#222F3D", StringComparison.Ordinal) == true &&
+                    Before()?.Contains("\"reducedMotion\":true", StringComparison.Ordinal) == true &&
                     opener.HasFocus(), "Explicit save did not publish the complete default and return focus.");
                 break;
             case "read":
@@ -362,7 +368,7 @@ public partial class NextWorkbench
                         ((StyleBoxFlat)opener.GetThemeStylebox("pressed")).BgColor) >= 3,
                     "Restart lost custom appearance or reduced contrast on the actual text/focus surfaces.");
                 await Press(opener);
-                AssertNative(serif.ButtonPressed && edit.Text == "#222F3D" &&
+                AssertNative(serif.ButtonPressed && motion.ButtonPressed && edit.Text == "#222F3D" &&
                     (!_serifTypeface.UsesFallback || hint.Text.Contains("回退", StringComparison.Ordinal)),
                     "Restart lost requested font identity or did not expose fallback.");
                 await Press(paper); await Press(sans); await Press(reset); await Press(cancel);
@@ -373,7 +379,7 @@ public partial class NextWorkbench
                 AssertNative(prior?.Contains("blue-hour", StringComparison.Ordinal) == true &&
                     Rail() == new Color("#222F3D"), "v1 did not load before an explicit migration.");
                 await Press(opener);
-                AssertNative(sans.ButtonPressed && edit.Text == "" && Before() == prior,
+                AssertNative(sans.ButtonPressed && !motion.ButtonPressed && edit.Text == "" && Before() == prior,
                     "v1 was rewritten on startup or received unexpected overrides.");
                 await Press(serif); EnterAccent("#222F3D"); await Press(save!);
                 AssertNative(Before() != prior && Before()?.Contains("#222F3D", StringComparison.Ordinal) == true,

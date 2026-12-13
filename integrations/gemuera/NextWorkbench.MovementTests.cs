@@ -211,6 +211,33 @@ public partial class NextWorkbench
         GD.Print($"ERATW_W1_LIVE_SCENE:PASS artwork={riverArt is not null} compactFallback=true sameInput=true");
     }
 
+    private void TestW1ReducedMotion(NativeFrame frame)
+    {
+        if (!W1OriginalPortrait) return;
+        var stage = (NextPortraitStage)_worldRoster!.FindChild("PortraitStage", true, false)!;
+        var motion = W1Button("PaletteReduceMotion");
+        AssertNative(stage.IsVisibleInTree() && stage.IsProcessing(), "The default original portrait did not animate.");
+        PressW1Button(W1Button("PaletteOpen"));
+        AssertNative(motion.IsVisibleInTree() && !motion.ButtonPressed, "The original portrait should animate by default.");
+        PressW1Button(motion);
+        AssertNative(motion.ButtonPressed && stage.IsVisibleInTree() && !stage.IsProcessing(),
+            "Reduced motion preview did not keep the portrait on a still, non-processing frame.");
+        PressW1Button(W1Button("PaletteCancel"));
+        AssertNative(stage.IsProcessing(), "Cancel did not restore the previous motion preference.");
+        PressW1Button(W1Button("PaletteOpen"));
+        PressW1Button(motion);
+        PressW1Button(W1Button("PaletteApply"));
+        AssertNative(stage.IsVisibleInTree() && !stage.IsProcessing(), "Session Apply did not retain the still portrait.");
+        PressW1Button(W1Button("PaletteOpen"));
+        AssertNative(motion.ButtonPressed, "Reopening appearance did not retain the session preference.");
+        PressW1Button(motion);
+        PressW1Button(W1Button("PaletteApply"));
+        AssertNative(stage.IsProcessing() && _themeOpen.HasFocus() &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt, "The motion switch changed original input or failed to resume animation.");
+        GD.Print("ERATW_W1_REDUCED_MOTION:PASS preview=true cancel=true apply=true sameInput=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -334,6 +361,7 @@ public partial class NextWorkbench
             PressW1Button(gardenerButton);
             RequireW1Portrait(true, targetMenu);
             await TestW1PortraitLayoutAsync(targetMenu);
+            TestW1ReducedMotion(targetMenu);
             var otherButton = _worldRoster.Entry(targetMenu.Region.People.First(p => p.Id != gardener.Id).Id);
             CheckWorkbenchSurfaceStates(otherButton, gardenerButton,
                 (Button)_sceneToolbar.FindChild("WorldOpen", true, false)!);

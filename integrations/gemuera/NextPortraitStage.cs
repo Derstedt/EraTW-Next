@@ -21,17 +21,27 @@ public partial class NextPortraitStage : Control
     private int[] _shown = [];
     private int[][] _durations = [];
     private ulong _started;
-    private bool _loadAttempted;
+    private bool _loadAttempted, _reducedMotion;
 
     public override void _Ready()
     {
         Resized += QueueRedraw;
         VisibilityChanged += () =>
         {
-            SetProcess(IsVisibleInTree() && _layers is not null);
+            SetProcess(IsVisibleInTree() && _layers is not null && !_reducedMotion);
             if (IsVisibleInTree()) _started = Time.GetTicksMsec();
         };
         SetProcess(false);
+    }
+
+    internal void SetReducedMotion(bool reduced)
+    {
+        if (_reducedMotion == reduced) return;
+        _reducedMotion = reduced;
+        _started = Time.GetTicksMsec();
+        Array.Clear(_shown);
+        SetProcess(IsVisibleInTree() && _layers is not null && !reduced);
+        QueueRedraw();
     }
 
     internal bool ShowOriginal(bool bound)
@@ -143,7 +153,7 @@ public partial class NextPortraitStage : Control
 
     public override void _Process(double delta)
     {
-        if (_layers is null || !IsVisibleInTree()) return;
+        if (_layers is null || _reducedMotion || !IsVisibleInTree()) return;
         bool dirty = false;
         for (int i = 0; i < _layers.Length; i++)
         {
