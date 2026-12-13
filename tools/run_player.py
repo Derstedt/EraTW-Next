@@ -24,6 +24,7 @@ def main() -> int:
     parser.add_argument("--background-map", type=Path, help="Opt-in local backdrop JSON; uses existing observation profile.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit native NPC input points bound to source revisions (JSON).")
+    parser.add_argument("--region", type=Path, help="Opt-in, revision-bound TW region observation profile.")
     args = parser.parse_args()
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
@@ -51,6 +52,8 @@ def main() -> int:
         options.append("--next-npc-points=" + str(args.npc_points.resolve(strict=True)))
     if args.background_map is not None:
         options.append("--next-background-map=" + str(args.background_map.resolve(strict=True)))
+    if args.region is not None:
+        options.append("--next-region=" + str(args.region.resolve(strict=True)))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

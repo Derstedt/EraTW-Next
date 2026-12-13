@@ -16,13 +16,15 @@ import zlib
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
-BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 HOST = "Scripts/EmueraMain.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
 READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
+STATE = "Scripts/Emuera/GameProc/Process.State.cs"
+CALLED = "Scripts/Emuera/GameProc/Process.CalledFunction.cs"
+BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -186,6 +188,29 @@ def patch_utils(text: str) -> str:
     return text
 
 
+def patch_region_state(text: str) -> str:
+    text = replace_once(text, "internal sealed class ProcessState", "internal sealed partial class ProcessState")
+    # Arguments have already been evaluated and assigned by the native VM.
+    text = replace_once(text, "functionList.Add(call);",
+        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeRegion.Enter(call, srcArgs);")
+    text = replace_once(text, "TryFinalizeEraFlGMapLoad(called);",
+        "EraTW.Next.GEmuera.NativeRegion.Returned(called, ret);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
+    text = replace_once(text, "public void ReturnF(SingleTerm ret)\n\t\t{",
+        "public void ReturnF(SingleTerm ret)\n\t\t{\n"
+        "            EraTW.Next.GEmuera.NativeRegion.Returned(functionList[functionList.Count - 1],\n"
+        "                ret != null && ret.GetEraType() == EraType.Integer ? ret.Int : (long?)null);")
+    return text
+
+
+def patch_region_button(text: str) -> str:
+    marker = "\t\tpublic ScriptPosition ErrPos { get; set; }"
+    text = replace_once(text, marker, marker +
+        "\n        internal EraTW.Next.GEmuera.NativeSource NextOrigin { get; private set; } ="
+        " EraTW.Next.GEmuera.NativeRegion.OutputOrigin();")
+    return replace_once(text, "ret.Generation = this.Generation;",
+        "ret.Generation = this.Generation;\n            ret.NextOrigin = this.NextOrigin;")
+
+
 def fixture_image() -> bytes:
     """Original 2x2 RGBA probe, generated in the private composed checkout."""
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -206,19 +231,23 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, BUTTON, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path == THREAD:
+        if path == STATE:
+            text = patch_region_state(text)
+        elif path == CALLED:
+            text = replace_once(text, "internal sealed class CalledFunction", "internal sealed partial class CalledFunction")
+        elif path == BUTTON:
+            text = patch_region_button(patch_button(text))
+        elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:
             text = patch_print(text)
         elif path == SURFACE:
             text = patch_surface(text)
-        elif path == BUTTON:
-            text = patch_button(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == VARIABLE:

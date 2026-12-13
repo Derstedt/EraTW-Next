@@ -38,6 +38,7 @@ internal static class NextBridge
         _session = Guid.NewGuid();
         global::EmueraThread.instance.ResetNextAuthority();
         Volatile.Write(ref _ownerThread, Environment.CurrentManagedThreadId);
+        NativeRegion.Begin(_session);
         var journal = new PresentationJournal(
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
@@ -64,6 +65,7 @@ internal static class NextBridge
         var identity = console.NextIdentity();
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
         var frame = console.NextCapture(_session, ++_revision);
+        frame = frame with { Region = NativeRegion.Capture(frame) };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {

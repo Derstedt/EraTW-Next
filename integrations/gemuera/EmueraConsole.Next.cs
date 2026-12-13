@@ -33,7 +33,12 @@ internal sealed partial class EmueraConsole
 
     private void NextRecordLine(ConsoleDisplayLine line)
     {
-        if (NextBridge.IsRecording) NextRecord("append", LineText(line));
+        if (NextBridge.IsRecording)
+        {
+            string text = LineText(line);
+            NextRecord("append", text);
+            NativeRegion.Printed(text);
+        }
     }
 
     private static string LineText(ConsoleDisplayLine line) =>
@@ -69,7 +74,7 @@ internal sealed partial class EmueraConsole
                     }
                     continuations.Add(group, (choices.Count, new StringBuilder(label)));
                 }
-                choices.Add(new NativeChoice(label, value));
+                choices.Add(new NativeChoice(label, value) { Source = button.NextOrigin });
             }
         }
         // Only the choice presentation joins actual continuations. Transcript

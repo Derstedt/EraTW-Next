@@ -60,6 +60,8 @@ public partial class NextWorkbench : Control
                 GetTree().Quit(2); return;
             }
         }
+        var regionArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-region="));
+        NativeRegion.Configure(regionArg?["--next-region=".Length..], _gameRoot);
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
