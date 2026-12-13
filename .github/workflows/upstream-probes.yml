@@ -1,0 +1,99 @@
+name: Pinned upstream probes
+on:
+  push:
+    branches: [feat/foundation-integration]
+    paths: ['.github/workflows/upstream-probes.yml', 'tools/candidates.lock.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gemuera:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: wwwXiaoHan17/gEmuera
+          ref: ff3ce7e090f33c8f935878765e345e9cf1b8904c
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: Select supported SDK instead of runner default
+        run: dotnet new globaljson --sdk-version 9.0.100 --roll-forward latestFeature
+      - name: Record actual checkout and SDK
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+      - name: Build the real Godot host
+        run: dotnet build 'gemuera-c#.csproj' -c Debug
+      - name: Run upstream core contract tests without suppressing failures
+        if: success() || failure()
+        run: dotnet run --project tools/core-contracts/CoreContractSmoke.csproj -c Release
+  eracore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: LaoBro/era-core
+          ref: 38a0ec9cebc083e26be1c36b8226675bd73bad4a
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Select documented SDK instead of runner default
+        run: dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
+      - name: Record actual checkout and SDK
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+      - name: Build real interpreter and server
+        run: dotnet build EraCore.Cli/EraCore.Cli.csproj -c Debug
+      - name: Run upstream engine tests
+        if: success() || failure()
+        run: dotnet test EraCore.Tests/EraCore.Tests.csproj -c Debug --logger 'console;verbosity=normal'
+  kojo:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Poboking/kojo-editor
+          ref: c05f563c640c898f8db07a15d36d52934668fddb
+          persist-credentials: false
+          lfs: true
+      - name: Record source and toolchain
+        run: |
+          git rev-parse HEAD
+          node --version
+          npm --version
+      - name: Prepare package manager and public registry
+        shell: pwsh
+        run: |
+          if (Test-Path .npmrc) { Remove-Item .npmrc }
+          npm install --global pnpm@11.22.0 --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Upstream functional tests
+        run: pnpm test:unit
+      - name: Upstream serial performance tests
+        if: success() || failure()
+        run: pnpm test:perf
+      - name: Typecheck and architectural audit
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          pnpm typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter @kojo/app typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm audit:decoupling
+          exit $LASTEXITCODE
+# Upstream evidence is not EraTW-Next integration compatibility.
+# No private corpus, uploaded EXE, secrets or fonts are published.

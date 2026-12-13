@@ -1,0 +1,49 @@
+; Original neutral fixture, not imported game content or a snake NPC migration.
+; The existing native interpreter alone applies every numerical effect.
+@SYSTEM_TITLE
+FLAG:0 = 0
+FLAG:1 = 10
+FLAG:2 = 7
+FLAG:3 = 1
+CALL AI_SETUP
+RETURN
+
+@AI_SETUP
+PRINTL AI_SETUP_READY
+PRINTBUTTON "Start normal NPC turn", 10
+PRINTBUTTON "Start tired NPC turn", 11
+PRINTL
+INPUT
+SIF RESULT == 11
+    FLAG:1 = 0
+CALL AI_NPC_DECISION
+RETURN
+
+@AI_NPC_DECISION
+PRINTL AI_NPC_PENDING
+PRINTBUTTON "Rest", 0
+IF FLAG:1 >= 3
+    PRINTBUTTON "Work", 1
+ENDIF
+PRINTL
+TINPUT 3000, 0, 0, ""
+; Recheck the native condition at settlement, not just when advertising the choice.
+IF RESULT == 1 && FLAG:1 >= 3
+    FLAG:0 += 5
+    FLAG:1 -= 3
+    FLAG:3 = 2
+ELSE
+    FLAG:1 += 1
+    FLAG:3 = 3
+ENDIF
+CALL AI_SETTLED
+RETURN
+
+@AI_SETTLED
+PRINTFORML AI_SETTLED:{FLAG:0}:{FLAG:1}
+PRINTL The gardener pauses beside the garden gate.
+PRINTBUTTON "Stay here", 10
+PRINTL
+INPUT
+CALL AI_SETUP
+RETURN

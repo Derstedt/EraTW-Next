@@ -1,0 +1,53 @@
+name: Foundation executable checks
+on:
+  push:
+    branches: [feat/foundation-integration]
+    paths: ['packages/**', 'apps/**', 'tests/runtime/**', 'tools/ci/**', 'global.json', '.github/workflows/foundation.yml']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Runtime conformance tests
+        run: dotnet run --project tests/runtime/EraTW.Next.Runtime.Checks.csproj -c Release
+      - name: Lossless channel throughput and allocation measurements
+        run: dotnet run --project tests/runtime/EraTW.Next.Runtime.Checks.csproj -c Release --no-build -- --benchmark
+  godot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install matching official Godot Mono and verify release digest
+        run: python tools/ci/godot.py install
+      - name: Build actual Godot client
+        run: dotnet build apps/player/EraTW.Next.Player.csproj -c Debug
+      - name: Run real scene-tree input and lifecycle integration
+        run: python tools/ci/godot.py smoke --project apps/player

@@ -1,0 +1,150 @@
+{
+  "schema": "round5-evidence-1",
+  "base_commit": "d30d0c8ab382fe348edc05840ef99620be6fe0ed",
+  "base_tree": "ea19365c75a0adf93c5922ad4e6119c7b13185fd",
+  "source": {
+    "archive_bytes": 123472854,
+    "archive_sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "zip_members": 6572,
+    "zip_crc": "all-pass",
+    "version_marker": "4.910 / CH2024.01",
+    "note": "user-uploaded snapshot, not verified current upstream"
+  },
+  "audit": {
+    "fingerprint": "ddcc4d019dfb720b2b1a109055bc86154bb4f8c079935bc9a70acf00f8e0973b",
+    "archive_sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "counts": {
+      "character": 9844,
+      "document": 3368,
+      "function": 4033,
+      "interaction": 1783,
+      "kojo": 69225,
+      "map": 444,
+      "resource": 8801,
+      "resource_candidate": 176
+    },
+    "file_count": 4337,
+    "read_errors": 22,
+    "scope": "active ERB/CSV/resources/lang; metadata is static, not VM execution",
+    "metadata_freshness": "build-time snapshot; read_source verifies bytes",
+    "script_files": 2777,
+    "script_read_errors": 0,
+    "optional_resource_candidates": 176,
+    "character_ids": 160,
+    "map_groups": 11,
+    "command_ids": 300,
+    "resource_resolution": {
+      "csv:exact": 8708,
+      "xml:missing": 89,
+      "csv:animation-declaration": 2,
+      "csv:case_mismatch": 2
+    },
+    "rectangle_checks": {
+      "in-bounds": 8640,
+      "not-checked": 92,
+      "whole-image": 61,
+      "outside-image-runtime-clipping-unverified": 6,
+      "default-rectangle-semantics-unverified": 2
+    },
+    "repeated_resource_names": 89,
+    "raster_files": 885,
+    "raster_decoding": {
+      "decoded": 884,
+      "failed": 1
+    },
+    "decoded_frames": 884,
+    "decoder": "Pillow 12.3.0",
+    "audio_files": 0,
+    "elapsed_seconds": 6.17424974100004,
+    "runtime_execution": "not-run",
+    "gpu_presentation": "not-run",
+    "redistribution_authorization": "not-granted-by-reading"
+  },
+  "mcp": {
+    "transport": "MCP stdio 2025-06-18",
+    "driver": "actual local Python subprocess; not a live LLM",
+    "source_sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "fingerprint": "ddcc4d019dfb720b2b1a109055bc86154bb4f8c079935bc9a70acf00f8e0973b",
+    "responses": 24,
+    "tools_discovered": 8,
+    "source_domains_read": [
+      "kojo",
+      "map",
+      "interaction"
+    ],
+    "resource_bytes_reconstructed": 855744,
+    "resource_sha_verified": true,
+    "proposal_generated": true,
+    "original_unchanged": true,
+    "cloud_model_call": "not-run: no provider endpoint/key supplied"
+  },
+  "author": {
+    "source_sha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "entry_revision": "6b690140874b180bc0ee3ef23da66251b56e9325aa7e7fc1e2c41be4f5156db0",
+    "input_bytes": 224042,
+    "transport": "actual existing author CLI subprocess",
+    "scope": "one real neutral-command kojo file copied into an isolated private author workspace",
+    "apply_changed": true,
+    "restore_byte_identical": true,
+    "original_archive_untouched": true,
+    "native_execution": "not-run"
+  },
+  "png": {
+    "signature_valid": true,
+    "complete_chunk_structure": true,
+    "bad_crc_chunks": [
+      "iCCP"
+    ],
+    "original_modified": false
+  },
+  "sandbox": {
+    "metadata_bytes": 480493626,
+    "mounted_bytes": 337788928,
+    "mounted_sha256": "218f7db0ba3771168c6fe9648edaf80fe56b451e0d8e38a25a1a84dfa628e5f1",
+    "signature_valid": true,
+    "start_header_crc_valid": true,
+    "required_directory_end": 480493626,
+    "directory_available": false,
+    "conclusion": "mounted-copy-incomplete; does not prove original upload is corrupt",
+    "exe_execution": "not-run",
+    "assets": "not-enumerable-from-this-copy"
+  },
+  "span_checks": {
+    "checked": 75267,
+    "errors": 0,
+    "scope": "byte boundaries and lexical headers; not ERB execution"
+  },
+  "local_tests": {
+    "python": "3.13.5",
+    "system": "Linux",
+    "methods": 169,
+    "passed": 167,
+    "skipped": 2,
+    "skip_reasons": [
+      "Windows-specific old shared handle",
+      "large ZIP64 case separately run in CI"
+    ],
+    "optional_image_tests": 3,
+    "new_content_tests": 43
+  },
+  "public_ci": "pending new PR",
+  "unverified": [
+    "full target-game VM execution",
+    "Godot presentation of real corpus",
+    "cross-engine saves",
+    "sandbox EXE/resources",
+    "live LLM tool calling",
+    "runtime AI legal actions"
+  ],
+  "code_sha256": {
+    "tools/content/__init__.py": "90b19c3122fe0b41eddc53015c7dd6c0350b454033246317c8c5ae6bc041d6f6",
+    "tools/content/__main__.py": "452d96073ce0390f79a94f5ff7aa365b3762d6c7b99e7019bbccf9a52cf85a26",
+    "tools/content/agent.py": "33b014f7c03fd016061fe94e29d384c5d894f0b56c797d65fd54c9adc52ca9cc",
+    "tools/content/audit.py": "f911785fe1202c2b6abf24b710d2858af3f29ec10dfc9a7cf2ca267310e08896",
+    "tools/content/benchmark.py": "2aa81fcb3409ff5720de7fb45107c2c3f13e705613fba5e9c6a9c0ed8ce126f9",
+    "tools/content/catalog.py": "7345914f09d0c1a765877fee14452efbed396efff996998ccf5683a9068a14be",
+    "tools/content/readers.py": "2e04281b984e8e1eb7c46b096f4790bf0f4833c7a691c652696ae070c0d9022d",
+    "tools/content/requirements-audit.txt": "863e784e4be00147f95e606f6597743cb73a61841e67ac29a80f5f16000262b4",
+    "tools/content/source.py": "b6273da4be506d5af9bc12875c1ff360d1ef491bf2ef7477de7b38bc208b6593"
+  }
+}

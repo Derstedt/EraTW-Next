@@ -1,0 +1,102 @@
+{
+  "python": "3.13.5",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "scope": "context preparation and approved lookup; no network, VM, GPU, tokenizer or LLM",
+  "inputTokens": "not measured; UTF-8 bytes are not token counts",
+  "neutralCapture": {
+    "unit": "ms/operation",
+    "iterationsPerRound": 100,
+    "samples": [
+      0.13735867999912443,
+      0.12618564999684168,
+      0.12950873000136198,
+      0.12235631999828911,
+      0.14472159999968426
+    ],
+    "median": 0.12950873000136198
+  },
+  "captureAndApprovedLookup": {
+    "unit": "ms/operation",
+    "iterationsPerRound": 100,
+    "samples": [
+      0.31976859000224067,
+      0.23300732000279822,
+      0.2857743999993545,
+      0.22944748000099935,
+      0.33841957000277034
+    ],
+    "median": 0.2857743999993545
+  },
+  "neutralPromptUtf8Bytes": [
+    1306,
+    346,
+    152
+  ],
+  "realSourcePreparation": {
+    "bundleSha256": "3eb50a6b5c16596f42bcdaa0ec2070032c339338c2d169e83a6b6226df7e8a4f",
+    "activeFiles": 4337,
+    "readErrorsRetained": 22,
+    "buildSeconds": 5.455292577000364,
+    "candidateCount": 415,
+    "prepared": 415,
+    "failures": {},
+    "promptBytesMedian": 1923,
+    "promptBytesMax": 1974,
+    "default32KiBOverBudget": 0,
+    "unexecutedFunctionUtf8BytesMedian": 322,
+    "unexecutedFunctionUtf8BytesMax": 394747,
+    "unexecutedFunctionOver32KiB": 33,
+    "selection": "first catalog page, up to 500 event-300 kojo lexical definitions",
+    "claims": "static source binding only; no actual branches, characters, cloud or game",
+    "sourceUnchanged": true
+  },
+  "baseline": {
+    "commit": "2d2c5a6417a52478994c4bc7f17a776ca72b85e4",
+    "tree": "5912ac5592516d10b6b1b9f2c9dc600914f65bb9"
+  },
+  "localTests": {
+    "methods": 236,
+    "passed": 234,
+    "skipped": 2,
+    "newMethods": 52,
+    "resourceWarnings": "error",
+    "skips": [
+      "test_windows_shared_old_handle_retains_late_writes (test_author_recovery.RecoveryTests.test_windows_shared_old_handle_retains_late_writes) ... skipped 'Windows sharing-mode regression'",
+      "test_member_larger_than_4gib_round_trips (test_large_export.LargeExportTests.test_member_larger_than_4gib_round_trips) ... skipped 'Run explicitly with ERATW_LARGE_EXPORT=1; requires >4 GiB logical input.'"
+    ],
+    "seconds": 4.334,
+    "environment": "CPython 3.13.5 /usr/bin/python3; isolated pinned Pillow 12.3.0 package and pillow.libs; no other venv hooks"
+  },
+  "sourceSha256": {
+    "tools/ai/authoring.py": "3739df7e4262fdb855cbecbc2fb4ac2ffcec3a10ab8e3ef27f126d96d3ac997c",
+    "tools/ai/library.py": "ddc9476dd5f30a2194af738668a2ce24e51e15ba2fa3fd7954041c4c36c02812",
+    "tools/ai/__main__.py": "72ac8186c551eb938d547e4505f6ef487b10c49bba035b6dc2572f3843d7e825",
+    "tools/ai/runtime.py": "fbf1a7544b0e9d743663152873cc6fbd698b0c12d8639f1bbba15efe86492b54",
+    "tools/ai/__init__.py": "47ce121284a7f577b1c22b507d6d826cfe18846e028f1ac828daa8e44d703e45",
+    "tools/ai/providers.py": "e95ef34a6f3a27135b50648e24a3b0cb6d01d487984aaac09f3a3bf33b0f4e06",
+    "tools/ai/context.py": "5db6e745c232fff6aa4e3881e3c66df335345d4baa83378bec12303944c96cbc",
+    "tools/ci/hybrid_ai.py": "cfbf3cfff7ce12cd352aeb2da0b25f1a78d15b19eeee1c064c6dd8cd6eeb0270",
+    "tools/ci/measure_hybrid_ai.py": "909cbb40759ad778a1851755fb0009af9585164b12a20c18d18265d50e366a04",
+    "tests/test_ai_hybrid.py": "67be47e315d867c5a457dfbc6df0c42eacf283442684b7e230b856c3b3c454eb",
+    "tests/fixtures/ai_native/MAIN.ERB": "fca1a4c8f7b077a3e3e37311bff965a50fd768f3bc34d1145fca8c24bcd9fb18"
+  },
+  "remoteAtReportTime": "not run; check exact PR head workflow logs",
+  "localCombination": {
+    "refs": [
+      "#41@c89356f7",
+      "#37@ee10100b (includes #30)"
+    ],
+    "scope": "Linux Python combined tree; not dot UI/Godot or cloud",
+    "exitCode": 0,
+    "summary": [
+      "",
+      "----------------------------------------------------------------------",
+      "Ran 333 tests in 7.342s",
+      "",
+      "OK (skipped=2)"
+    ],
+    "passed": 331,
+    "skipped": 2,
+    "environment": "Same clean CPython 3.13.5 plus isolated Pillow 12.3.0; all raster tests executed"
+  }
+}

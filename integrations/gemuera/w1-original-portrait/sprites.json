@@ -1,0 +1,365 @@
+{
+  "format": "eratw-local-sprites-experimental-1",
+  "sprites": {
+    "coat": {
+      "source": "era",
+      "descriptor": "resources/portrait.csv",
+      "entry": 0,
+      "descriptor_revision": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+      "encoding": "utf-8",
+      "name": "coat",
+      "optional": false,
+      "record": {
+        "kind": "resource",
+        "name": "coat",
+        "start": 0,
+        "end": 32,
+        "line": 1,
+        "data": {
+          "format": "csv",
+          "role": "sprite",
+          "source": "coat.png",
+          "target": "resources/coat.png",
+          "parameters": [
+            "0",
+            "0",
+            "296",
+            "310",
+            "0",
+            "173"
+          ],
+          "fields": [
+            "coat",
+            "coat.png",
+            "0",
+            "0",
+            "296",
+            "310",
+            "0",
+            "173"
+          ],
+          "activation": "declared"
+        }
+      },
+      "animated": false,
+      "canvas": null,
+      "frames": [
+        {
+          "frame": 0,
+          "rect": [
+            0,
+            0,
+            296,
+            310
+          ],
+          "offset": [
+            0,
+            173
+          ],
+          "destination_size": [
+            296,
+            310
+          ],
+          "duration_ms": null,
+          "parameters": [
+            "0",
+            "0",
+            "296",
+            "310",
+            "0",
+            "173"
+          ],
+          "notes": [],
+          "asset": {
+            "path": "resources/coat.png",
+            "resolved_path": "resources/coat.png",
+            "revision": "dab1a55c7ad14867faabd2d9baa160bdd5790e3ffce2018ac0792a6b88484c53",
+            "dependencies": {
+              "resources/coat.png": "d22e7b2f1ffca78fc9cb54b879f0d0da8a888f6c392855e4b840607b4e135b6e"
+            },
+            "size": [
+              296,
+              310
+            ],
+            "container": "raster",
+            "selected_frame": 0,
+            "source_frames": 1
+          },
+          "resolution": "exact",
+          "source_line": 1,
+          "source_start": 0,
+          "source_end": 32,
+          "outside_atlas": false,
+          "bounds": "strict",
+          "pixel_sha256": "9b426401b5b0e3ce189a881b1f7cc94cc6c5953bc6033954216f8fd26ce4cf82",
+          "file": "sprite-8dc024605abc4782594bf1a37c0ed95ba66db58d6292b1f41cc98b9a237d3953.png",
+          "png_sha256": "8dc024605abc4782594bf1a37c0ed95ba66db58d6292b1f41cc98b9a237d3953",
+          "png_bytes": 30724
+        }
+      ],
+      "dependencies": {
+        "resources/portrait.csv": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+        "resources/coat.png": "d22e7b2f1ffca78fc9cb54b879f0d0da8a888f6c392855e4b840607b4e135b6e"
+      },
+      "revision": "b2841c7093e3a12fbd3936808252a5bdfd3c5f35365a1602e9b93999845b62fb"
+    },
+    "head": {
+      "source": "era",
+      "descriptor": "resources/portrait.csv",
+      "entry": 1,
+      "descriptor_revision": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+      "encoding": "utf-8",
+      "name": "head",
+      "optional": false,
+      "record": {
+        "kind": "resource",
+        "name": "head",
+        "start": 32,
+        "end": 65,
+        "line": 2,
+        "data": {
+          "format": "csv",
+          "role": "sprite",
+          "source": "head.png",
+          "target": "resources/head.png",
+          "parameters": [
+            "0",
+            "0",
+            "188",
+            "244",
+            "53",
+            "-12"
+          ],
+          "fields": [
+            "head",
+            "head.png",
+            "0",
+            "0",
+            "188",
+            "244",
+            "53",
+            "-12"
+          ],
+          "activation": "declared"
+        }
+      },
+      "animated": false,
+      "canvas": null,
+      "frames": [
+        {
+          "frame": 0,
+          "rect": [
+            0,
+            0,
+            188,
+            244
+          ],
+          "offset": [
+            53,
+            -12
+          ],
+          "destination_size": [
+            188,
+            244
+          ],
+          "duration_ms": null,
+          "parameters": [
+            "0",
+            "0",
+            "188",
+            "244",
+            "53",
+            "-12"
+          ],
+          "notes": [],
+          "asset": {
+            "path": "resources/head.png",
+            "resolved_path": "resources/head.png",
+            "revision": "e6d3e98c21108e1c541db0b1c4c2df8cb3f4b504c6f570c3d599404c0bbda2ef",
+            "dependencies": {
+              "resources/head.png": "f6c73bdf1dc892b9b3844d25a57ea241bb2c0616595abe05b5c50c88dd98480d"
+            },
+            "size": [
+              188,
+              244
+            ],
+            "container": "raster",
+            "selected_frame": 0,
+            "source_frames": 1
+          },
+          "resolution": "exact",
+          "source_line": 2,
+          "source_start": 32,
+          "source_end": 65,
+          "outside_atlas": false,
+          "bounds": "strict",
+          "pixel_sha256": "4b1fa3d4ff881937af42aacb5a7f7252fc933a384e566347f9b6ac9970250ae5",
+          "file": "sprite-fe5d0cc6ff0e851f82d34e2c378444958cd449b658eb3dc1680499b5a6c52c75.png",
+          "png_sha256": "fe5d0cc6ff0e851f82d34e2c378444958cd449b658eb3dc1680499b5a6c52c75",
+          "png_bytes": 24602
+        }
+      ],
+      "dependencies": {
+        "resources/portrait.csv": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+        "resources/head.png": "f6c73bdf1dc892b9b3844d25a57ea241bb2c0616595abe05b5c50c88dd98480d"
+      },
+      "revision": "8d9db9cb74cffbcce5fdf8b26a3cfb8d296e610fcc321c38891d74a896f6ea70"
+    },
+    "scarf": {
+      "source": "era",
+      "descriptor": "resources/portrait.csv",
+      "entry": 2,
+      "descriptor_revision": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+      "encoding": "utf-8",
+      "name": "scarf",
+      "optional": false,
+      "record": {
+        "kind": "resource",
+        "name": "scarf",
+        "start": 65,
+        "end": 85,
+        "line": 3,
+        "data": {
+          "format": "csv",
+          "role": "animation",
+          "source": "ANIME",
+          "target": null,
+          "parameters": [
+            "296",
+            "483"
+          ],
+          "fields": [
+            "scarf",
+            "ANIME",
+            "296",
+            "483"
+          ],
+          "activation": "declared"
+        }
+      },
+      "animated": true,
+      "canvas": [
+        296,
+        483
+      ],
+      "frames": [
+        {
+          "frame": 0,
+          "rect": [
+            0,
+            0,
+            234,
+            176
+          ],
+          "offset": [
+            31,
+            157
+          ],
+          "destination_size": [
+            234,
+            176
+          ],
+          "duration_ms": 500,
+          "parameters": [
+            "0",
+            "0",
+            "234",
+            "176",
+            "31",
+            "157",
+            "500"
+          ],
+          "notes": [],
+          "asset": {
+            "path": "resources/scarf.png",
+            "resolved_path": "resources/scarf.png",
+            "revision": "d21b554a0c24aa6d465742f3cc0ef73b63a8af142b762db29f63e41d40eed989",
+            "dependencies": {
+              "resources/scarf.png": "4f35002df18abc68d58cb6d5e36f7d89fbddfcb37557e2eae66212bfb06b50fa"
+            },
+            "size": [
+              234,
+              176
+            ],
+            "container": "raster",
+            "selected_frame": 0,
+            "source_frames": 1
+          },
+          "resolution": "exact",
+          "source_line": 4,
+          "source_start": 85,
+          "source_end": 124,
+          "outside_atlas": false,
+          "bounds": "strict",
+          "pixel_sha256": "805ea618224b2308fc395561ae4a11b478cfc9c55ba5fcc8a52a4fb4f0d8c06e",
+          "file": "sprite-eb4b678f39d145cb3009872c7aa4120784dc72ff0b6318a7a3e19d96b2f518f9.png",
+          "png_sha256": "eb4b678f39d145cb3009872c7aa4120784dc72ff0b6318a7a3e19d96b2f518f9",
+          "png_bytes": 17875
+        },
+        {
+          "frame": 1,
+          "rect": [
+            0,
+            0,
+            234,
+            176
+          ],
+          "offset": [
+            33,
+            159
+          ],
+          "destination_size": [
+            234,
+            176
+          ],
+          "duration_ms": 550,
+          "parameters": [
+            "0",
+            "0",
+            "234",
+            "176",
+            "33",
+            "159",
+            "550"
+          ],
+          "notes": [],
+          "asset": {
+            "path": "resources/scarf.png",
+            "resolved_path": "resources/scarf.png",
+            "revision": "d21b554a0c24aa6d465742f3cc0ef73b63a8af142b762db29f63e41d40eed989",
+            "dependencies": {
+              "resources/scarf.png": "4f35002df18abc68d58cb6d5e36f7d89fbddfcb37557e2eae66212bfb06b50fa"
+            },
+            "size": [
+              234,
+              176
+            ],
+            "container": "raster",
+            "selected_frame": 0,
+            "source_frames": 1
+          },
+          "resolution": "exact",
+          "source_line": 5,
+          "source_start": 124,
+          "source_end": 163,
+          "outside_atlas": false,
+          "bounds": "strict",
+          "pixel_sha256": "805ea618224b2308fc395561ae4a11b478cfc9c55ba5fcc8a52a4fb4f0d8c06e",
+          "file": "sprite-eb4b678f39d145cb3009872c7aa4120784dc72ff0b6318a7a3e19d96b2f518f9.png",
+          "png_sha256": "eb4b678f39d145cb3009872c7aa4120784dc72ff0b6318a7a3e19d96b2f518f9",
+          "png_bytes": 17875
+        }
+      ],
+      "dependencies": {
+        "resources/portrait.csv": "e7e779733c4a21b441032f89fa0a8c86e0e6407a8f52da8308ff95979ad99706",
+        "resources/scarf.png": "4f35002df18abc68d58cb6d5e36f7d89fbddfcb37557e2eae66212bfb06b50fa"
+      },
+      "revision": "8ffe57ec0af2f652b80a8dddb5953f846b785871334044f557af15d257a06ecf"
+    }
+  },
+  "previews": {},
+  "redistribution_authorized": false,
+  "runtime_validation": "not-performed",
+  "color_management": "decoded channel values; no display/profile conversion",
+  "world_rules": "unchanged"
+}

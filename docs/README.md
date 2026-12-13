@@ -15,6 +15,11 @@
 | [维护者手册](MAINTAINER_GUIDE.md) | GitHub 设置、人员伸缩、评审与招募 |
 | [上游与授权](UPSTREAM_AND_LICENSING.md) | 原创／第三方边界、素材、贡献回流 |
 
+## 当前内容迁移入口
+- [蛇版整包迁移主计划](CONTENT_MIGRATION_PLAN.md)：口上/地图/互动/双来源美术/AI/发布的完整工作包与验收。
+- [实际内容与 AI 工具指南](CONTENT_AI_GUIDE.md)：原包建库、资源读取、MCP与既有作者写回。
+- [Round 5 真实材料与代码审查](reports/ROUND5_CONTENT_REVIEW.md)：本轮实跑、失败与未完成项。
+
 ## 产品与工程
 | 文档 | 用途 |
 |---|---|
@@ -30,7 +35,7 @@
 | 文档 | 用途 |
 |---|---|
 | [协作经验调研](research/COLLABORATION_RESEARCH.md) | 成熟项目实际实践、采用与不采用的部分 |
-| [输入材料审计](research/SOURCE_AUDIT.md) | 上传 ZIP 的真实版本、源码入口、损坏 7z |
+| [输入材料审计](research/SOURCE_AUDIT.md) | 上传 ZIP 的真实版本、源码入口、当时挂载的 7z 状态 |
 | [候选组件审计](research/DEPENDENCY_AUDIT.md) | 复用建议、证据等级、未解决项 |
 | [本次交付验证](reports/BOOTSTRAP_VALIDATION.md) | 已跑检查与尚未运行的内容 |
 

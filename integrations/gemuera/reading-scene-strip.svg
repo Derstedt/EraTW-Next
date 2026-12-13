@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="144" viewBox="0 0 1440 144">
+  <title>Dusk across the river, panoramic reading-scene fallback</title>
+  <defs>
+    <linearGradient id="strip-sky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#31443f"/>
+      <stop offset=".62" stop-color="#788279"/>
+      <stop offset="1" stop-color="#b29a80"/>
+    </linearGradient>
+    <linearGradient id="strip-river" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#66786e"/>
+      <stop offset="1" stop-color="#334842"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#strip-sky)" d="M0 0h1440v144H0z"/>
+  <circle cx="932" cy="54" r="24" fill="#e1be92" opacity=".86"/>
+  <circle cx="932" cy="54" r="32" fill="none" stroke="#e1be92" opacity=".25"/>
+  <path fill="#68766e" d="M0 82 116 69 212 78 334 59 398 65 507 51 592 67 685 61 760 72 832 70 941 89 1030 75 1120 80 1222 57 1336 68 1440 62v82H0z"/>
+  <path fill="#4b6158" d="M0 93 155 78 237 89 350 77 466 94 567 82 670 84 798 96 906 91 1041 84 1158 96 1306 75 1440 89v55H0z"/>
+  <path fill="url(#strip-river)" d="M0 108c200 2 323-10 485-7 181 4 277 2 483-1s331 7 472 2v42H0z"/>
+  <g fill="none" stroke="#d6b390" stroke-width="1.4" stroke-linecap="round" opacity=".48">
+    <path d="M917 104h36m-60 5h92m-111 6h112m-84 7h66"/>
+    <path d="M521 111h79m-115 8h86m-215-16h51m686 12h77" opacity=".58"/>
+  </g>
+  <path fill="#354a42" d="M0 126c115-1 173 4 272 4s133-2 197 14H0zm1440-8c-116 19-153 9-256 26h256z"/>
+</svg>

@@ -1,0 +1,134 @@
+{
+  "task": "H07/W1-A1 #67",
+  "base": "9f178e3d93a2b387301c001b7d48ae76a0bb802c",
+  "nativePin": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+  "scope": "historical A exploration and original acceptance; not full H07, target B, Skia, model quality or release",
+  "productionSha256": {
+    "NativeKojo.cs": "55c4d6ef6cbe2ac6c5e4b14e96f31e272dcdcc6c0c4863608cffd6bbf0287c42",
+    "NativeKojoModels.cs": "4ea4fad839597e6acb4159ffc566642792218820dbfa84b3d687638c71db3cba",
+    "Console.Kojo.cs": "845ac86aa8b40b3f8a4a058ac2c90666e43fd78a613bfa65298556e6a05faf25"
+  },
+  "original": {
+    "actualVM": true,
+    "modes": 7,
+    "captureOnOffTextWorldRngPredicateParity": true,
+    "sourceJoins": 81,
+    "nativeSaveLoadEpochInvalidation": true,
+    "invalidAnnotationRestartNativeFallback": true,
+    "knownMetadataCursorGroup": true,
+    "seededNativeRandom": [
+      943,
+      5
+    ],
+    "completeSample": "enabled.sample in h07-original-<run> artifact / ERATW_KOJO:PASS",
+    "observeOnMedianMs": 16.538731499622372,
+    "observeOffMedianMs": 16.51838999987376
+  },
+  "realA": {
+    "version": "4.910/CH2024.01",
+    "normalNewGame": true,
+    "characterCount": 160,
+    "defaultAuthors": true,
+    "route": [
+      {
+        "from": 53,
+        "to": 22,
+        "progress": "arrived",
+        "beforeTime": 420,
+        "afterTime": 432
+      },
+      {
+        "from": 22,
+        "requested": 9,
+        "actual": 2,
+        "progress": "interrupted-or-diverted",
+        "afterTime": 436
+      }
+    ],
+    "confirmedVisibleTarget": 120,
+    "command": 300,
+    "beforeTime": 436,
+    "afterTime": 446,
+    "actualAuthorFunctions": [
+      "M_KOJO_MESSAGE_COM_K120_300",
+      "M_KOJO_MESSAGE_COM_K120_300_1"
+    ],
+    "resolverResult": 1,
+    "resolverPrefix": "",
+    "resolverDisplayName": "",
+    "humanAuthorIdentity": "unknown",
+    "returnSpirit": 2000,
+    "followingTrainWaitSpirit": 1980,
+    "talkRecords": 5346,
+    "tracePhaseCounts": {
+      "enter": 914,
+      "control": 3448,
+      "return": 914,
+      "display": 8,
+      "wait": 2,
+      "settlement": 1
+    },
+    "textSpanCount": 10,
+    "voiceUnknownCount": 10,
+    "uniqueSourceLocations": 1377,
+    "exactByteJoins": 1335,
+    "unknownSourceLocations": 42,
+    "failedBoundJoins": 0,
+    "profileBoundFiles": 2693,
+    "ambiguousBasenameFilesNotTrusted": 84,
+    "unchangedActiveFileHashes": 4337,
+    "independentMcpExactLocatorAndWrongRevisionRejection": true,
+    "serializedTalkJsonBytes": 6233524,
+    "uploadedExecutableExecuted": false,
+    "privateNarrativeOrAssetsPublished": false
+  },
+  "dot64": {
+    "sha": "94c449b703c89b3b915522c1bfe12b320c5de017",
+    "onlyDeltaAfter62": true,
+    "nativeWorkbenchPathPassed": true,
+    "kojoOnOffParityPassed": true,
+    "sourceJoins": 81,
+    "invalidAnnotationFallbackPassed": true,
+    "visualFilesChanged": false,
+    "observeOnMedianMs": 0.577049499952409,
+    "observeOffMedianMs": 16.64487600010034,
+    "note": "Different pump scheduling; not a speedup comparison."
+  },
+  "regression": {
+    "pythonMethods": 239,
+    "passed": 234,
+    "explicitSkips": 5,
+    "presentationGroupsPassed": 21,
+    "existingNativeAuthorRecovery": true,
+    "independentMcp": true,
+    "hybridAiLocalHttpScenarios": 8,
+    "h04": true,
+    "nativeProjectionMaxMs": [
+      13.5767,
+      12.4961,
+      51.5644
+    ],
+    "nativeProjectionP95Ms": [
+      5.7882,
+      5.6625,
+      3.9781
+    ]
+  },
+  "index": {
+    "commaParameterDefinitionNamesCorrected": 106,
+    "allOriginalFunctionByteRangesUnchanged": true,
+    "existingDecodeDiagnostics": 22,
+    "oldCatalogRebuildRequired": true
+  },
+  "limits": [
+    "Detailed trace is local privileged QA evidence, not player knowledge or an AI prompt.",
+    "Observe timing includes host pump, JSON and transport, not isolated hook/FPS/real-time budget.",
+    "Unicode measurement warnings exist with capture both on and off; not renderer acceptance.",
+    "Local native source-kit has no Git history; exact checkout and repeatability require new remote CI.",
+    "Offline NuGet vulnerability metadata query was unavailable; no clean scan claimed.",
+    "No cloud model, provider-cache or billing test; A01/A02/A03 not closed.",
+    "Independent human approval, target B/Skia, all dispatch families and release remain open."
+  ],
+  "cloudRequests": 0,
+  "ci": "pending for final pushed SHA; exact run results are added to the PR handoff, not borrowed from parent"
+}

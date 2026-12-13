@@ -1,0 +1,100 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using EraTW.Next.GEmuera;
+
+namespace MinorShift.Emuera.GameView;
+
+internal sealed partial class EmueraConsole
+{
+    internal (long RequestId, string State) NextIdentity() =>
+        (IsWaitInputState && inputReq is not null ? inputReq.ID : -1, state.ToString());
+
+    internal bool NextAccepts(long request) =>
+        IsWaitInputState && inputReq is not null && inputReq.ID == request;
+
+    // Hooks capture values only. Journal append cannot call Godot or wait for a
+    // consumer, including when deleteLine is nested under addDisplayLine's lock.
+    private void NextRecord(string kind, string text = "", int count = 0, ImmutableArray<KojoSpan>? spans = null,
+        NativeLineShape? line = null)
+    {
+        if (!NextBridge.IsRecording) return;
+        // Boot-time clear happens before Process.State exists. Preserve that
+        // display event without a script location. Main-thread cleanup must not
+        // inspect a moving VM program counter either.
+        var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.CurrentLine : null;
+        NextBridge.Record(kind, text, count, new NativeSource(
+            code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
+            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line);
+    }
+
+    private void NextRecordLine(ConsoleDisplayLine line)
+    {
+        if (NextBridge.IsRecording)
+        {
+            string text = LineText(line);
+            var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
+            NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
+                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null);
+            NativeRegion.Printed(text);
+        }
+    }
+
+    private static string LineText(ConsoleDisplayLine line) =>
+        string.Concat(line.Buttons.SelectMany(b => b.StrArray).Select(p => p.Str ?? ""));
+
+    internal NativeFrame NextCapture(Guid session, long revision)
+    {
+        var identity = NextIdentity();
+        var lines = GetDisplayLinesSnapshotForuEmuera();
+        var text = ImmutableArray.CreateBuilder<string>();
+        var choices = ImmutableArray.CreateBuilder<NativeChoice>();
+        Dictionary<object, (int Index, StringBuilder Label)>? continuations = null;
+        bool legacy = InputType == GameProc.InputType.PrimitiveMouseKey;
+        foreach (var line in lines)
+        {
+            if (line?.Buttons is null) continue;
+            text.Add(LineText(line));
+            foreach (var button in line.Buttons)
+            {
+                if (button.StrArray.Any(p => p is not ConsoleStyledString)) legacy = true;
+                if (identity.RequestId < 0 || InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
+                    !button.IsButton || button.Generation != LastButtonGeneration) continue;
+                string value = button.IsInteger
+                    ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
+                string label = string.Concat(button.StrArray.Select(p => p.Str ?? ""));
+                if (button.NextFragmentGroup is { } group)
+                {
+                    continuations ??= new();
+                    if (continuations.TryGetValue(group, out var earlier))
+                    {
+                        earlier.Label.Append(label);
+                        continue;
+                    }
+                    continuations.Add(group, (choices.Count, new StringBuilder(label)));
+                }
+                choices.Add(new NativeChoice(label, value) { Source = button.NextOrigin });
+            }
+        }
+        // Only the choice presentation joins actual continuations. Transcript
+        // lines, native hit targets, and independently authored equal values stay intact.
+        if (continuations is not null)
+            foreach (var piece in continuations.Values)
+                choices[piece.Index] = choices[piece.Index] with { Label = piece.Label.ToString() };
+        var code = GlobalStatic.Process?.State?.CurrentLine;
+        return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
+            inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
+            legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
+            code?.ParentLabelLine?.LabelName ?? "",
+            Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
+            World: NativeObservation.Capture())
+        {
+            ButtonGeneration = LastButtonGeneration,
+            AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
+        };
+    }
+}
