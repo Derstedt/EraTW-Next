@@ -24,9 +24,13 @@ from tools.release.pro05 import stage as s
 
 
 @contextmanager
-def environment(values: dict[str, str]):
+def environment(values: dict[str, str | None]):
     old = {name: os.environ.get(name) for name in values}
-    os.environ.update(values)
+    for name, value in values.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
     try:
         yield
     finally:
@@ -38,11 +42,23 @@ def environment(values: dict[str, str]):
 
 
 def command(args: list[str], cwd: Path, timeout: int = 240) -> str:
-    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=timeout)
+    # Windows build/editor descendants may inherit pipe handles after the direct
+    # process exits. Files retain diagnostics without waiting for pipe-reader EOF.
+    # The process must still terminate inside the same, unchanged deadline.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            result = subprocess.run(args, cwd=cwd, stdout=stdout, stderr=stderr, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            stdout.seek(0)
+            stderr.seek(0)
+            detail = (stdout.read() + stderr.read()).decode("utf-8", errors="replace")
+            raise RuntimeError(f"{args[0]} exceeded the unchanged {timeout}s limit:\n" + detail) from error
+        stdout.seek(0)
+        stderr.seek(0)
+        detail = (stdout.read() + stderr.read()).decode("utf-8", errors="replace")
     if result.returncode:
-        raise RuntimeError(f"{args[0]} failed ({result.returncode}):\n" + result.stdout + result.stderr)
-    return result.stdout
+        raise RuntimeError(f"{args[0]} failed ({result.returncode}):\n" + detail)
+    return detail
 
 
 def verify() -> None:
@@ -77,11 +93,17 @@ def verify() -> None:
         compose(upstream, s.ROOT)
         (upstream / "global.json").write_bytes(s.encoded({"sdk": {"version": sdk}}))
         command([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], upstream)
-        executable = godot.install()  # Existing official SHA256-verified installer.
+        # Reuse the installer without exporting a soon-to-be-cleaned path into
+        # later shared workflow steps. No job-wide environment is modified.
+        with environment({"GITHUB_ENV": None}):
+            executable = godot.install()
         try:
             output = command([str(executable), "--headless", "--path", str(upstream),
                               "--editor", "--import", "--quit"], upstream)
             # Preserve import diagnostics; a successful native run is still required.
+            for line in output.splitlines():
+                if "ERROR:" in line or "WARNING:" in line:
+                    print(line)
             print("PRO05_IMPORT_EXIT:0")
             runtime_input = home / "runtime-only"
             runtime_input.mkdir()
@@ -132,7 +154,7 @@ def verify() -> None:
                     # Same native scene and original fixture as the launcher. The
                     # existing test drives original ERB and requires clean shutdown.
                     smoke = native.execute(str(target / "godot" / executable.name), target / "project",
-                        target / "project/Next/fixture", "NEXT_READY", user / "appearance.json", "fresh")
+                        target / "project/Next/fixture", "NEXT_READY", user / "appearance.json", "write")
                 print("PRO05_NATIVE_TRIAL:PASS " + json.dumps({"pathCase": index,
                     "native": smoke, "stagedSdkCount": 0, "platform": "Windows",
                     "sdkUsedOnlyToBuild": sdk, "runtime": runtime.name,

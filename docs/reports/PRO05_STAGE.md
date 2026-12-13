@@ -52,6 +52,10 @@
 上一轮四文件本地原型：管理检查 296 文件；272 项 unittest 中 267 通过、5 跳过；30 项专项通过。
 这是历史文件操作证据，不是 Windows/Godot 实机结果。本轮恢复后先原样重跑 30 项，退出 0。
 
+实际 Draft PR：[#151](https://github.com/Derstedt/EraTW-Next/pull/151)。首提交 `ef8c4e87f67668706d003f951ae8281f1131d9b5` 的 Bootstrap run `49113987349`：Ubuntu job `151079970589` 通过；Windows job `151079970895` 失败（277 项：270 通过、1 failure、1 error、5 skip）。实际完成固定公开源码构建与官方 Godot 摘要校验，但导入在 240 秒超时，未进入真实试装。另在 PowerShell 5.1 复现 `Get-FileHash` 不可用；PowerShell 7 的同路径检查通过，不能据日志末尾无条件标记宣称两个 shell 都过。首轮错误和后续修正分开保留。
+
+后续修正：用两端内置 .NET SHA256 消除继承 PSModulePath 的模块依赖；子进程退出码不受调用者 PS7 非零退出偏好影响；完整性测试任何断言失败都不再打印成功标记。另以系统 `whoami.exe`（只读控制探针，不是游戏）验证两端实际非零退出与环境恢复，不运行结构替身。验证器使用文件日志而非可能被子进程继承的管道，仍要求原进程在 240 秒内退出；保留成功/失败 stderr，不把超时改成通过，也不宣称解决 #97。Godot 安装不再将临时路径写进后续共享 job 环境；原生外观模式纠正为既有入口的 `write`，不更改原生断言。
+
 本轮发现并修复两个真实预检遗漏：移除 `GodotPlugins.dll`、只留 `_console.exe` 而无主引擎，旧版均错误放行；新增反例先失败、修复后通过。
 加载器依据为固定 Godot 源码 `modules/mono/mono_gd/gd_mono.cpp` 的 `initialize_hostfxr_and_godot_plugins`。
 
@@ -61,7 +65,7 @@
 2. Windows PowerShell 5.1/7 实际解释执行 `-CheckOnly`：中文空格路径成功，篡改、缺件、incomplete、空清单均拒绝，文件字节不变；从不运行替身 EXE。
 3. `NativeTrialTests` 在现有 Windows GitHub Actions 测试作业执行真实验证；本地显式入口如下。只在新临时目录取固定公开源码，调用现有装配和 Godot 安装器，使用 SDK 9 构建、240 秒原导入上限。之后复制独立运行库，暂存到普通和中文空格路径，清除运行 PATH 中的 SDK、核实 staged dotnet 的 SDK 列表为空；复用 `tools.ci.native.execute` 的原生 ERB、资源、状态变化与完整关闭判据，150 秒原运行上限不放宽。没有游戏/模型私有输入，不上传构建产物。
 
-Linux 不能运行新增的两项 Windows 验证，明确 skip；现有跳过项和断言不修改。Windows CI 成绩必须以本 PR 精确提交的日志为准，失败保留真实原因，不用结构替身顶替。
+Linux 不能运行新增的三项 Windows 验证，明确 skip；现有跳过项和断言不修改。Windows CI 成绩必须以本 PR 精确提交的日志为准，失败保留真实原因，不用结构替身顶替。
 
 ```powershell
 python tools/check_repo.py
@@ -81,7 +85,7 @@ B02/Q01、独立人审与 Snow 的普通权限/无 SDK 设备验收仍是整体 
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true # PowerShell 7.4+；旧版逐条检查 LASTEXITCODE
+$PSNativeCommandUseErrorActionPreference = $false # 下列预检有预期非零；每步检查 LASTEXITCODE
 $Project = 'D:\Local Build\gemuera'
 $Godot = 'D:\Trusted Tools\Godot_v4.7-stable_mono_win64'
 $Dotnet = 'D:\Trusted Tools\runtime-only'
@@ -91,7 +95,8 @@ $Review = 'D:\Local Trials\review-local.json'
 $args = @('--project', $Project, '--godot', $Godot, '--dotnet', $Dotnet,
           '--godot-exe', $Exe, '--target', $Target)
 python -m tools.release.pro05.stage @args
-# 初次默认退出 2：从报告的 review_template 制作私有审阅文件。
+# 初次默认退出 2：核对为 review-required / unapproved-component，保留其他真实错误。
+# 从报告的 review_template 制作私有审阅文件。
 # 实际逐项核对摘要/来源/本地用途后填写 decision 和 evidence，不能把 unknown 批量改绿。
 python -m tools.release.pro05.stage @args --review $Review
 # 预检应为 0，目标仍不存在；缺件先补齐受信输入，再重新审阅摘要。

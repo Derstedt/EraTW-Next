@@ -5,6 +5,7 @@ binary is executed, shipped or evidence that an actual runtime can start.
 """
 from __future__ import annotations
 
+import base64
 import errno
 import hashlib
 import json
@@ -231,44 +232,79 @@ class StageTests(unittest.TestCase):
         self.assertTrue(all(shells), "Install Windows PowerShell 5.1 and PowerShell 7 for this check")
         before = {k: snapshot(v) for k, v in self.sources.items()}
         for index, shell in enumerate(shells):
-            with self.subTest(shell=Path(shell).name):
-                target = self.home / ("中文 空格 trial " + str(index))
-                self.assert_code(self.run_stage(target=target, apply=True), 0)
-                command = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-                           str(target / s.LAUNCHER), "-CheckOnly"]
-                def invoke(expected):
-                    result = subprocess.run(command, capture_output=True, encoding="utf-8",
-                                            errors="replace", timeout=30, check=False)
-                    self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
-                    return result.stdout
-                copied = snapshot(target)
-                self.assertIn("PRO05_PRECHECK_OK", invoke(0))
-                self.assertEqual(copied, snapshot(target))  # Also no userdata/cache creation.
-                victim = target / "dotnet/dotnet.exe"
-                original = victim.read_bytes()
-                for damage in ("changed", "missing", "incomplete", "empty-inventory"):
-                    with self.subTest(damage=damage):
-                        record = (target / s.READY).read_bytes()
-                        if damage == "changed":
-                            victim.write_bytes(b"unexpected changed original stand-in")
-                        elif damage == "missing":
-                            victim.unlink()
-                        elif damage == "incomplete":
-                            (target / s.INCOMPLETE).write_text("not complete", encoding="utf-8")
-                        else:
-                            value = s.read_json(target / s.READY)
-                            value["files"] = {}
-                            (target / s.READY).write_bytes(s.encoded(value))
-                        damaged = snapshot(target)
-                        self.assertNotIn("PRO05_PRECHECK_OK", invoke(2))
-                        self.assertEqual(damaged, snapshot(target))
-                        victim.write_bytes(original)
-                        (target / s.INCOMPLETE).unlink(missing_ok=True)
-                        (target / s.READY).write_bytes(record)
-                self.assertIn("PRO05_PRECHECK_OK", invoke(0))
-                self.assertEqual(copied, snapshot(target))
+            target = self.home / ("中文 空格 trial " + str(index))
+            self.assert_code(self.run_stage(target=target, apply=True), 0)
+            command = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                       str(target / s.LAUNCHER), "-CheckOnly"]
+            def invoke(expected):
+                result = subprocess.run(command, capture_output=True, encoding="utf-8",
+                                        errors="replace", timeout=30, check=False)
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                return result.stdout
+            copied = snapshot(target)
+            self.assertIn("PRO05_PRECHECK_OK", invoke(0))
+            self.assertEqual(copied, snapshot(target))  # Also no userdata/cache creation.
+            victim = target / "dotnet/dotnet.exe"
+            original = victim.read_bytes()
+            for damage in ("changed", "missing", "incomplete", "empty-inventory"):
+                record = (target / s.READY).read_bytes()
+                if damage == "changed":
+                    victim.write_bytes(b"unexpected changed original stand-in")
+                elif damage == "missing":
+                    victim.unlink()
+                elif damage == "incomplete":
+                    (target / s.INCOMPLETE).write_text("not complete", encoding="utf-8")
+                else:
+                    value = s.read_json(target / s.READY)
+                    value["files"] = {}
+                    (target / s.READY).write_bytes(s.encoded(value))
+                damaged = snapshot(target)
+                self.assertNotIn("PRO05_PRECHECK_OK", invoke(2))
+                self.assertEqual(damaged, snapshot(target))
+                victim.write_bytes(original)
+                (target / s.INCOMPLETE).unlink(missing_ok=True)
+                (target / s.READY).write_bytes(record)
+            self.assertIn("PRO05_PRECHECK_OK", invoke(0))
+            self.assertEqual(copied, snapshot(target))
         self.assertEqual(before, {k: snapshot(v) for k, v in self.sources.items()})
         print("PRO05_POWERSHELL:PASS shells=5.1,7 paths=unicode-space damage=4 integrityOnly=true")
+
+    @unittest.skipUnless(os.name == "nt", "Windows native exit forwarding requires Windows")
+    def test_powershell_forwards_real_native_exit_and_restores_environment(self):
+        # Exercise only launcher control flow with the trusted, read-only Windows
+        # whoami utility. This is NOT Godot acceptance; no structural PE is run.
+        whoami = Path(os.environ["SystemRoot"]) / "System32/whoami.exe"
+        for index, name in enumerate(("powershell.exe", "pwsh.exe")):
+            shell = shutil.which(name)
+            self.assertIsNotNone(shell)
+            target = self.home / ("退出码 中文 " + str(index))
+            self.assert_code(self.run_stage(target=target, apply=True), 0)
+            executable = target / "godot" / self.exe
+            shutil.copyfile(whoami, executable)
+            ready = s.read_json(target / s.READY)
+            ready["files"]["godot/" + self.exe] = {
+                "bytes": executable.stat().st_size, "sha256": s.digest(executable)}
+            (target / s.READY).write_bytes(s.encoded(ready))
+            launcher = str(target / s.LAUNCHER).replace("'", "''")
+            script = """
+$names = 'DOTNET_ROOT','DOTNET_ROOT_X64','DOTNET_MULTILEVEL_LOOKUP','APPDATA','LOCALAPPDATA'
+$before = @{}
+foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+$PSNativeCommandUseErrorActionPreference = $true
+& '%s'
+$code = $LASTEXITCODE
+foreach ($name in $names) {
+    if ([Environment]::GetEnvironmentVariable($name, 'Process') -cne $before[$name]) { exit 99 }
+}
+exit $code
+""" % launcher
+            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+            result = subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive",
+                                     "-EncodedCommand", encoded], capture_output=True,
+                                    encoding="utf-8", errors="replace", timeout=30)
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertTrue((target / "userdata/roaming").is_dir())
+        print("PRO05_LAUNCHER_EXIT:PASS shells=5.1,7 exit=1 restored=true control=whoami nativeGame=false")
 
     def test_fixed_original_fixture_cannot_be_replaced(self):
         self.put("project", "Next/fixture/ERB/MAIN.ERB", b"; unreviewed replacement")

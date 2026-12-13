@@ -4,10 +4,26 @@
 param([switch]$CheckOnly)
 
 $ErrorActionPreference = 'Stop'
+# Preserve the child's exit code even when the caller enables this PS 7 option.
+# On Windows PowerShell 5.1 this is an ordinary, harmless local variable.
+$PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath($PSScriptRoot)
 $baseline = '7d5ed067f6b590c5b9757f23d3bfe88395bb96f6'
 $oldEnvironment = @{}
 $exitCode = 2
+
+# SHA256 is in both built-in runtimes; do not depend on inherited PSModulePath
+# resolving a PowerShell 7 module inside Windows PowerShell 5.1.
+function Get-CopyHash([string]$path) {
+    $stream = [IO.File]::OpenRead($path)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $algorithm.Dispose()
+        $stream.Dispose()
+    }
+}
 
 function Get-LocalPath([string]$relative) {
     if ([string]::IsNullOrWhiteSpace($relative) -or
@@ -57,7 +73,7 @@ try {
             throw ('Missing copied file: ' + $entry.Name)
         }
         if ((Get-Item -LiteralPath $file).Length -ne $entry.Value.bytes -or
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Value.sha256) {
+            (Get-CopyHash $file) -ne $entry.Value.sha256) {
             throw ('Changed copied file: ' + $entry.Name)
         }
     }
