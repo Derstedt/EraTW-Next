@@ -30,7 +30,8 @@ public partial class NextRegionMap : VBoxContainer
     private Label _currentContext = null!;
     private NativeAtlasPlot? _plot;
     private Button? _focusView;
-    private Label? _atlasLegend;
+    private Label? _atlasLegend, _selectedLandmark;
+    private PanelContainer? _landmarkPaper;
     private bool _nearby;
     private readonly HashSet<MapPlace> _crowded = new();
     private readonly record struct ProjectedMarker(MapPlace Place, Button Button, Rect2 Bounds, bool InView);
@@ -185,6 +186,14 @@ public partial class NextRegionMap : VBoxContainer
 
         if (view.NativeGeometry)
         {
+            _landmarkPaper = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+            _landmarkPaper.AddThemeStyleboxOverride("panel", Surface(Ink, Copper, 5));
+            _selectedLandmark = Caption("", Paper, 15);
+            _selectedLandmark.Name = "SelectedAtlasLandmark";
+            _selectedLandmark.MouseFilter = MouseFilterEnum.Ignore;
+            _landmarkPaper.AddChild(_selectedLandmark);
+            _chart.AddChild(_landmarkPaper);
+
             var viewTools = new HBoxContainer();
             viewTools.AddThemeConstantOverride("separation", 12);
             AddChild(viewTools);
@@ -288,6 +297,7 @@ public partial class NextRegionMap : VBoxContainer
             if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
                 row.AddThemeStyleboxOverride("normal",
                     Surface(Ink, id == _selection?.CandidateId ? Copper : Tone(item.Access), 9));
+        PlaceSelectedLandmark();
         _chartInk.QueueRedraw();
     }
 
@@ -372,7 +382,54 @@ public partial class NextRegionMap : VBoxContainer
             current.Size = current.GetCombinedMinimumSize();
             current.Position = ClipToChart(ChartPoint(origin) + new Vector2(-current.Size.X * .5f, -34), current.Size);
         }
+        PlaceSelectedLandmark();
         _chartInk.QueueRedraw();
+    }
+
+    private void PlaceSelectedLandmark()
+    {
+        if (_landmarkPaper is not { } paper || _selectedLandmark is not { } label) return;
+        if (_plot is not { } plot || _selection is not { Destination: { } place, Marker: { } cell } ||
+            !_markers.TryGetValue(place, out var marker) || !marker.Visible ||
+            plot.Landmarks.Where(observed => observed.Place == place && observed.Cell == cell)
+                .Take(2).ToArray() is not [{ Name: { } source }])
+        {
+            paper.Hide();
+            return;
+        }
+        var name = source.Trim();
+        if (name.Length is 0 or > 36 || name.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029' ||
+            char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
+        {
+            paper.Hide();
+            return;
+        }
+        label.Text = name;
+        var size = paper.GetCombinedMinimumSize();
+        var pin = marker.GetRect();
+        const float gap = 5;
+        var center = pin.GetCenter();
+        Vector2[] positions =
+        [
+            new(center.X - size.X / 2, pin.End.Y + gap),
+            new(center.X - size.X / 2, pin.Position.Y - size.Y - gap),
+            new(pin.End.X + gap, center.Y - size.Y / 2),
+            new(pin.Position.X - size.X - gap, center.Y - size.Y / 2),
+        ];
+        var chartBounds = new Rect2(Vector2.Zero, _chart.Size).Grow(-5);
+        foreach (var position in positions)
+        {
+            var bounds = new Rect2(position, size);
+            if (!chartBounds.Encloses(bounds) ||
+                (_currentLocation is { Visible: true } current && bounds.Intersects(current.GetRect().Grow(3))) ||
+                _markers.Values.Any(other => other.Visible && bounds.Intersects(other.GetRect().Grow(3))))
+                continue;
+            paper.Position = position;
+            paper.Size = size;
+            paper.Show();
+            return;
+        }
+        paper.Hide(); // Never let an annotation win over usable markers.
     }
 
     private Vector2 ClipToChart(Vector2 location, Vector2 content) => location.Clamp(new(8, 8),

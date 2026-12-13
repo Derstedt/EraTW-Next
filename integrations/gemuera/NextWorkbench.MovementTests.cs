@@ -269,6 +269,43 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_ATLAS_CROWD:PASS nativeAdjacent=true listFocus=true zoomRestores=true noCommit=true");
     }
 
+    private async Task TestW1SelectedLandmarkAsync(NativeFrame frame, Control chart, Control current, Button marker)
+    {
+        var label = FindChild("SelectedAtlasLandmark", true, false) as Label;
+        AssertNative(label is not null, "No selected landmark annotation on original map.");
+        var bubble = (Control)label!.GetParent();
+        var originalSize = GetWindow().Size;
+        bool dense = W1DenseAtlas;
+        var zoom = W1Button("AtlasFocus");
+        if (dense)
+        {
+            AssertNative(!bubble.IsVisibleInTree() && !marker.IsVisibleInTree() && _depart.IsVisibleInTree(),
+                "A crowded landmark annotation covered the original chart.");
+            PressW1Button(zoom);
+        }
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var box = bubble.GetGlobalRect();
+            AssertNative(bubble.IsVisibleInTree() && label.Text == "Riverside" &&
+                chart.GetGlobalRect().Encloses(box) && !marker.GetGlobalRect().Intersects(box) &&
+                !current.GetGlobalRect().Intersects(box) && bubble.MouseFilter == MouseFilterEnum.Ignore &&
+                AccentContrast(label.GetThemeColor("font_color"),
+                    ((StyleBoxFlat)bubble.GetThemeStylebox("panel")).BgColor) >= 4.5 &&
+                !chart.GetChildren().OfType<Button>().Any(button => button.IsVisibleInTree() &&
+                    button.GetGlobalRect().Intersects(box)) &&
+                NextBridge.Latest?.SessionId == frame.SessionId &&
+                NextBridge.Latest?.DecisionId == frame.DecisionId && NextBridge.Latest?.Receipt == frame.Receipt &&
+                _depart.IsVisibleInTree(),
+                $"The selected observed place wasn't annotated safely at {size}.");
+        }
+        if (dense) PressW1Button(zoom);
+        GetWindow().Size = originalSize;
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GD.Print("ERATW_W1_ATLAS_LANDMARK:PASS observedName=true noOverlap=true twoSizes=true sameDecision=true");
+    }
+
     private async Task TestW1AtlasFocusAsync(NativeFrame map, Control chart, Control current, Button exit)
     {
         var zoom = FindChild("AtlasFocus", true, false) as Button;
@@ -572,9 +609,14 @@ public partial class NextWorkbench
                 ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                 "Departure hint inherits unreadable text on a dark surface.");
             RequireW1SharedBackdrop("AtlasSceneImage", lanternArt);
+            await TestW1SelectedLandmarkAsync(map, chart!, currentSpot!, riverside);
             if (!W1DenseAtlas) await TestW1AtlasFocusAsync(map, chart!, currentSpot!, riverside);
+            if (capture is not null && W1DenseAtlas) PressW1Button(W1Button("AtlasFocus"));
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
+            if (capture is not null && W1DenseAtlas) PressW1Button(W1Button("AtlasFocus"));
             PressW1Button(W1Button("CancelWorldExit"));
+            AssertNative(!(FindChild("SelectedAtlasLandmark", true, false) is Control name && name.IsVisibleInTree()),
+                "Cancelling a route left its annotation on the chart.");
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
             PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
