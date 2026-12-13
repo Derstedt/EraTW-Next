@@ -191,6 +191,7 @@ public partial class NextWorkbench
         if (_worldAtlas is not null) _worldAtlas.Visible = page == WorldPage.Atlas;
         if (_worldRoster is not null) _worldRoster.Visible = page == WorldPage.People;
         UpdateDepartureControl();
+        UpdateTargetAction();
         Array.Clear(_pressedChoices);
         ApplyNativeSurface();
         RenderChoices();

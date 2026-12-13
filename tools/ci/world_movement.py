@@ -19,6 +19,14 @@ def run(project):
         shutil.copytree(project / "Next/fixture", game)
         for source in (ROOT / "tests/fixtures/region_native").iterdir():
             shutil.copyfile(source, game / ("CSV" if source.suffix.lower() == ".csv" else "ERB") / source.name)
+        main = game / "ERB/MAIN.ERB"
+        script = main.read_bytes()
+        # Variant of our original fixture, so selecting the gardener requires
+        # a real target change, rather than re-selecting the initial target.
+        old = b"TARGET = 1"
+        if script.count(old) != 1:
+            raise RuntimeError("Original target setup changed; review this fixture.")
+        main.write_bytes(script.replace(old, b"TARGET = 0", 1))
         profile = root / "region.json"
         profile.write_text(json.dumps({
             "Adapter": "tw-a-4910", "Id": "original-neutral-W1",

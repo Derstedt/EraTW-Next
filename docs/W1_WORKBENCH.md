@@ -67,3 +67,9 @@ fixture; no private assets or dialogue are included here.
 `python tools/ci/world_movement.py .local/gemuera` uses original neutral
 ERB through this same Godot workbench. It is not an actual A playthrough or
 a rendered-window check.
+
+When the original menu advertises a unique target for the inspected person,
+**设为交互目标** sends that original choice once. Inspection does not select a
+target. The target label changes only after the native observation changes,
+and this control sends no separate conversation command or inferred cost.
+If a matching original choice is not visible and unique, use **原生菜单**.

@@ -32,6 +32,7 @@ public partial class NextWorkbench
         _depart = new Button { Name = "ConfirmWorldExit", Text = "确认出发", Disabled = true, Visible = false };
         _depart.Pressed += ConfirmObservedExit;
         bar.AddChild(_depart);
+        BuildTargetAction(bar);
         host.AddChild(bar);
     }
 
@@ -39,6 +40,7 @@ public partial class NextWorkbench
     {
         _exitIntent = null;
         _submittedExit = null;
+        _shownTargetIntent = _submittedTarget = null;
         _lastObservedMap = null;
         _observedSession = Guid.Empty;
     }
@@ -69,6 +71,7 @@ public partial class NextWorkbench
         PresentObservedWorld(frame);
         _worldStatus.Text = ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
+        UpdateTargetAction();
     }
 
     private void PresentObservedWorld(NativeFrame frame)
@@ -127,6 +130,7 @@ public partial class NextWorkbench
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.People };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
+            _worldRoster.InspectionChanged += UpdateTargetAction;
         }
         _worldRoster.Present(frame.SessionId, observed.People.Select(p =>
         {

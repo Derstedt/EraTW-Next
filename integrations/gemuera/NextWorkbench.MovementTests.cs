@@ -56,16 +56,29 @@ public partial class NextWorkbench
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
             Press(ButtonByName("WorldPeople"));
-            var target = arrived.Region!.People.Single(p => p.IsTarget);
-            Press(_worldRoster!.Entry(target.Id));
-            AssertNative(_worldRoster.InspectedName == "Gardener" &&
-                NextBridge.Latest?.RequestId == arrived.RequestId, "Viewing a real projected actor advanced the VM.");
+            Press(ButtonByName("WorldOriginal"));
+            EmueraThread.instance.Input("500", true);
+            var targetMenu = await WaitFor(f => f.FunctionName == "TARGET_CHANGE" && f.RequestId >= 0 &&
+                f.Region?.Candidates.Any(c => c.Kind == "target" && c.Character == 1) == true);
+            await WaitForPresentationAsync(targetMenu);
+            Press(ButtonByName("InlineNativeToggle"));
+            var gardener = targetMenu.Region!.People.Single(p => p.Index == 1 && p.Name == "Gardener");
+            Press(_worldRoster!.Entry(gardener.Id));
+            AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
+                NextBridge.Latest?.RequestId == targetMenu.RequestId, "Viewing a real projected actor advanced the VM.");
+            Press(ButtonByName("ConfirmWorldTarget"));
+            var chosen = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId != targetMenu.RequestId &&
+                f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == true);
+            await WaitForPresentationAsync(chosen);
+            AssertNative(chosen.Receipt?.Value == "1" && !NextBridge.Choose(targetMenu.DecisionId!, "1") &&
+                _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal),
+                "Target change was not an authoritative one-time native choice.");
             Press(ButtonByName("WorldOriginal"));
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
             EmueraThread.instance.Input("300", true);
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
-                f.RequestId != arrived.RequestId && f.FunctionName == "MENU" &&
+                f.RequestId != chosen.RequestId && f.FunctionName == "MENU" &&
                 f.Region?.Action is { Function: "COM300", Progress: "function-returned" });
             await WaitForPresentationAsync(talked);
             AssertNative(ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
@@ -75,7 +88,7 @@ public partial class NextWorkbench
             Press(ButtonByName("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true nativeTalk=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true nativeTalk=true");
             await CloseAsync(0);
         }
         catch (Exception error)

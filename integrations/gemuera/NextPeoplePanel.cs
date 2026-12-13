@@ -27,6 +27,7 @@ public partial class NextPeoplePanel : VBoxContainer
     private Label _heading = null!, _name = null!, _context = null!, _state = null!, _target = null!;
 
     internal string? InspectedId { get; private set; }
+    internal event Action? InspectionChanged;
     internal bool IsStacked => _columns.Vertical;
     internal Control FocusAnchor => _heading;
     internal string InspectedName => _name.Text;
@@ -161,6 +162,7 @@ public partial class NextPeoplePanel : VBoxContainer
                     if (!_buttons.TryGetValue(id, out var active) || active != row) return;
                     InspectedId = id;
                     RefreshDetails();
+                    InspectionChanged?.Invoke();
                 };
                 _buttons.Add(id, row);
                 _roster.AddChild(row);
