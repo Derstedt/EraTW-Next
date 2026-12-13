@@ -25,6 +25,7 @@ public partial class NextWorkbench
     private string? _backdropValue;
     private long _backdropGeneration, _backdropRevealStart;
     private bool _backdropArrival;
+    private (Guid Session, long Request)? _seenBackdropArrival;
     private float _backdropOpacity = 1;
     private const double BackdropRevealSeconds = .22;
     private BackdropJob? _pendingBackdrop;
@@ -125,9 +126,17 @@ public partial class NextWorkbench
         if (_backdropProfile is not { } profile) return;
         string? value = ReadBackdropValue(frame, profile);
         var session = frame?.SessionId ?? Guid.Empty;
+        bool newArrival = false;
+        if (frame is { Ended: false, RequestId: >= 0 } && ObservedCurrentArrival(frame.Region) is { } arrival)
+        {
+            var stamp = (session, arrival.RequestId);
+            newArrival = _seenBackdropArrival != stamp;
+            // Consume the observation even if the author reuses the same
+            // image. A future scene change must not replay this arrival.
+            _seenBackdropArrival = stamp;
+        }
         if (_backdropSession == session && _backdropValue == value) return;
-        _backdropArrival = session == _backdropSession && _backdropValue is not null &&
-            frame?.Region is { Status: "observed", Movement.Progress: "arrived" };
+        _backdropArrival = session == _backdropSession && _backdropValue is not null && newArrival;
         _backdropSession = session;
         _backdropValue = value;
         _backdropGeneration++;

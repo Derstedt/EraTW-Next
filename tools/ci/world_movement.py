@@ -88,6 +88,7 @@ def original_backdrop_profile(root):
     for room, width, upper, lower in (
         (53, 192, (34, 32, 47), (143, 101, 64)),
         (22, 256, (37, 70, 87), (55, 101, 98)),
+        (122, 320, (61, 45, 81), (129, 78, 98)),
     ):
         height = width * 9 // 16
         scanlines = bytearray()
@@ -100,8 +101,8 @@ def original_backdrop_profile(root):
             chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
         scenes[str(room)] = filename
     watch = root / "original-watch.json"
-    watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "CFLAG", "Character": "master",
-                                  "Indices": [300]}]), encoding="utf-8")
+    watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "FLAG", "Indices": [89]}]),
+                     encoding="utf-8")
     backdrops = root / "original-backdrops.json"
     backdrops.write_text(json.dumps({"observation": "w1_room", "scenes": scenes}), encoding="utf-8")
     return watch, backdrops
@@ -192,6 +193,14 @@ DO
 LOOP 1
 ADDCHARA 0"""
             script = normalized.replace(marker, opening.encode("utf-8"), 1)
+        if observed_backdrops:
+            # Original author-owned key: two areas may use the same room number.
+            normalized = script.replace(b"\r\n", b"\n")
+            marker = b"@INFO_GPS\n"
+            if normalized.count(marker) != 1:
+                raise RuntimeError("Review original backdrop key source.")
+            script = normalized.replace(marker, marker +
+                b"FLAG:89 = MAIN_MAP * 100 + CFLAG:MASTER:300\n", 1)
         declaration = None
         if kojo_history_preview:
             script, declaration = history_fixture(script, live_wait=kojo_live_preview, speaker_portrait=speaker_portrait)

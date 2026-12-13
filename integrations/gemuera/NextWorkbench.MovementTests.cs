@@ -601,6 +601,11 @@ public partial class NextWorkbench
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
             RequireW1SharedBackdrop("AtlasSceneImage", riverArt);
+            if (W1ObservedBackdrop)
+            {
+                arrived = await TestW1ArrivalContextAsync(arrived);
+                riverArt = await RequireW1BackdropAsync(arrived, 256);
+            }
             PressW1Button(W1Button("WorldBack"));
             foreach (var size in new[] { new Vector2I(1280,720), new Vector2I(720,600) })
             {

@@ -59,13 +59,20 @@ public partial class NextWorkbench
         position is { Name: { } name } && !string.IsNullOrWhiteSpace(name) && !name.Any(char.IsControl)
             ? name : position?.Room is { } room ? $"地点 {NativeNumber(room)}" : "未确认";
 
+    private static RegionAction? ObservedCurrentArrival(NativeRegionFrame? region) =>
+        region is { Status: "observed", Current: { Area: { } area, Room: { } room },
+            Movement: { Function: "SKIP_MOVE", Progress: "arrived", After.Position: {
+                Area: { } arrivedArea, Room: { } arrivedRoom } } arrival } &&
+        arrivedArea == area && arrivedRoom == room && arrival.Destination == room ? arrival : null;
+
     private static string ObservedWorldStatus(NativeRegionFrame? region, WorldPage page) =>
         region is not { Status: "observed" } ? page == WorldPage.Atlas
             ? "尚未取得地图与出口观察。可继续使用原生菜单。" : "尚未取得可见人物与状态。可继续使用原生菜单。"
         : region.Movement?.Progress switch
         {
             "in-progress" => "途中 · 按原生菜单处理，尚未确认到达。",
-            "arrived" => "原生移动已确认到达；位置以当前观察为准。",
+            "arrived" when ObservedCurrentArrival(region) is not null =>
+                $"最近一次原生移动已确认到达：{ObservedTravelPlace(region.Current)}。",
             "interrupted-or-diverted" when page == WorldPage.Atlas =>
                 $"上一次行程已中断或改道。当前位置：{ObservedTravelPlace(region.Current)}。可从原生菜单重新选路。",
             "interrupted-or-diverted" => "途中已停止或改道；位置以当前观察为准。",

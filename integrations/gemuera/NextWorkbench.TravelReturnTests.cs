@@ -7,6 +7,36 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task<NativeFrame> TestW1ArrivalContextAsync(NativeFrame arrival)
+    {
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("602", true);
+        var across = await WaitFor(f => f.SessionId == arrival.SessionId &&
+            f.FunctionName == "MENU" && f.RequestId >= 0 && f.Region?.Current?.Area == 1);
+        await WaitForPresentationAsync(across);
+        var acrossArt = await RequireW1BackdropAsync(across, 320);
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(across.Region?.Movement is { Progress: "arrived", After.Position.Area: 0 } prior &&
+            prior.RequestId == arrival.Region?.Movement?.RequestId && across.Region.Current?.Room == 22 &&
+            _worldAtlas?.IsVisibleInTree() == true && !_worldStatus.Text.Contains("已确认到达", StringComparison.Ordinal) &&
+            !_backdropArrival && _backdropRevealStart == 0,
+            "A stale arrival was applied to an authored area switch with the same room number.");
+        RequireW1SharedBackdrop("AtlasSceneImage", acrossArt);
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("603", true);
+        var back = await WaitFor(f => f.SessionId == arrival.SessionId &&
+            f.FunctionName == "MENU" && f.RequestId >= 0 && f.Region?.Current?.Area == 0);
+        await WaitForPresentationAsync(back);
+        await RequireW1BackdropAsync(back, 256);
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(back.Region?.Movement?.RequestId == arrival.Region?.Movement?.RequestId &&
+            !_backdropArrival && _backdropRevealStart == 0 && _worldAtlas?.IsVisibleInTree() == true &&
+            NextBridge.Latest?.RequestId == back.RequestId && NextBridge.Latest?.Receipt == back.Receipt,
+            "Returning to the original backdrop replayed an already presented arrival or changed input.");
+        GD.Print("ERATW_W1_ARRIVAL_CONTEXT:PASS sameRoomOtherArea=true otherArtImmediate=true noReplay=true sameVM=true");
+        return back;
+    }
+
     private async Task TestW1AtlasContextAsync(Guid session)
     {
         EmueraThread.instance.Input("605", true); // Original dense-atlas clock repro.
