@@ -193,7 +193,7 @@ public partial class NextWorkbench : Control
         GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
         _modern.Visible = !full && !Exploring;
         _worldShell.Visible = Exploring && !NativeSurfaceActive;
-        _worldOpen.Disabled = NativeSurfaceActive || Exploring;
+        RefreshExploreEntry();
         _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
         UpdateExplorationReturn();
         ReflowReadingScene();
@@ -345,6 +345,12 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                if (IsNativeOpening(frame) && Exploring)
+                {
+                    GoToWorld(WorldPage.Reading, false);
+                    _transcript.GrabFocus();
+                }
+                RefreshExploreEntry();
                 ObserveSpeakingWait(frame);
                 SyncLiveRoleToggle();
                 ObserveMovementWorld(frame);

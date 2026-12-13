@@ -127,6 +127,7 @@ public partial class NextWorkbench
     {
         try
         {
+            await ExerciseW1AuthorTitleAsync();
             var fresh = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 &&
                 f.RequestId >= 0);
             await WaitForPresentationAsync(fresh);

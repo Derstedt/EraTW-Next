@@ -432,6 +432,43 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_GAME_AUDIO:PASS godotBus=true previewCancel=true sessionApply=true gainUnchanged=true sameWait=true");
     }
 
+    private async Task ExerciseW1AuthorTitleAsync()
+    {
+        if (!OS.GetCmdlineUserArgs().Contains("--next-w1-author-title")) return;
+        var title = await WaitFor(f => f.FunctionName == "SYSTEM_TITLE" && f.RequestId >= 0);
+        await WaitForPresentationAsync(title);
+        AssertNative(_stageTitle.Text == "游戏开场" && _worldOpen.Disabled &&
+            _transcript.Text.Contains("原创标题 · 河边初见", StringComparison.Ordinal) && !Exploring &&
+            title.Choices.Any(c => c.Label == "开始旅程") && title.Choices.Any(c => c.Label == "留在标题"),
+            "The author-owned title was not distinct from the ordinary world.");
+        GoToWorld(WorldPage.Atlas, true);
+        AssertNative(!Exploring && NextBridge.Latest?.RequestId == title.RequestId,
+            "Exploration bypassed the author title before a native start decision.");
+
+        Button AuthorChoice(string label)
+        {
+            int index = Array.FindIndex(_choiceLabels, control => control.Text == label);
+            if (index < 0) throw new InvalidOperationException("Missing literal author title choice " + label);
+            return _choiceButtons[index];
+        }
+
+        PressW1Button(AuthorChoice("留在标题"));
+        var stayed = await WaitFor(f => f.SessionId == title.SessionId && f.RequestId != title.RequestId &&
+            f.FunctionName == "SYSTEM_TITLE" && f.RequestId >= 0);
+        await WaitForPresentationAsync(stayed);
+        AssertNative(stayed.Receipt is { Value: "711", Outcome: "handled" } && _worldOpen.Disabled &&
+            _stageTitle.Text == "游戏开场" && stayed.Region?.Current?.Room != 53,
+            "Staying on the title was treated as starting a new game.");
+        PressW1Button(AuthorChoice("开始旅程"));
+        var started = await WaitFor(f => f.SessionId == title.SessionId && f.RequestId != stayed.RequestId &&
+            f.FunctionName == "MENU" && f.Region?.Current?.Room == 53);
+        await WaitForPresentationAsync(started);
+        AssertNative(started.Receipt is { Value: "710", Outcome: "handled" } &&
+            !_worldOpen.Disabled && _stageTitle.Text == "Lantern room",
+            "The original start choice did not open the observed world in the same VM.");
+        GD.Print("ERATW_W1_AUTHOR_TITLE:PASS literal=true stayNative=true explicitStart=true sameVM=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -444,6 +481,7 @@ public partial class NextWorkbench
                 AssertNative(Path.IsPathFullyQualified(capture) && Directory.Exists(capture),
                     "W1 window capture requires an existing absolute output directory.");
             }
+            await ExerciseW1AuthorTitleAsync();
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
             AssertNative(FindChild("OfflineReviewOpen", true, false) is null,

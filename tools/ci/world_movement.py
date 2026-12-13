@@ -133,7 +133,7 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
         observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False,
-        dense_atlas=False):
+        dense_atlas=False, author_title=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -164,6 +164,25 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             script = normalized.replace(original, b"COLUMN = 6\nCALL GETMAP(23)\nCOLUMN = 21\nCALL GETMAP(99)", 1)
             script = script.replace(b"53--22--99", b"53--22-23---------------99", 1)
             script = script.replace(b"STR:8099 = Locked store", b"STR:8099 = Locked store\nSTR:8023 = Reed gate")
+        if author_title:
+            marker = b"@SYSTEM_TITLE\nADDCHARA 0"
+            normalized = script.replace(b"\r\n", b"\n")
+            if normalized.count(marker) != 1:
+                raise RuntimeError("Review the original author-title fixture.")
+            opening = """@SYSTEM_TITLE
+DO
+    CLEARLINE LINECOUNT
+    PRINTL 原创标题 · 河边初见
+    PRINTBUTTON "开始旅程", 710
+    PRINTBUTTON "留在标题", 711
+    PRINTL
+    INPUT
+    IF RESULT == 710
+        BREAK
+    ENDIF
+LOOP 1
+ADDCHARA 0"""
+            script = normalized.replace(marker, opening.encode("utf-8"), 1)
         declaration = None
         if kojo_history_preview:
             script, declaration = history_fixture(script, live_wait=kojo_live_preview, speaker_portrait=speaker_portrait)
@@ -199,6 +218,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             args.append("--next-w1-speaker-portrait-test")
         if dense_atlas:
             args.append("--next-w1-dense-atlas")
+        if author_title:
+            args.append("--next-w1-author-title")
         if buffered_person_output:
             args.append("--next-w1-buffered-person-output")
         if window:
@@ -291,6 +312,8 @@ if __name__ == "__main__":
                         help="Display the labeled original portrait on the observed fixture Gardener.")
     parser.add_argument("--buffered-person-output", action="store_true",
                         help="Test raw person output through an original temporary TARGET change.")
+    parser.add_argument("--author-title", action="store_true",
+                        help="Use the original title script's own choices before initializing the world.")
     parser.add_argument("--dense-atlas", action="store_true",
                         help="Use an original atlas with neighboring native exit cells.")
     parser.add_argument("--speaker-portrait", action="store_true",
@@ -303,4 +326,5 @@ if __name__ == "__main__":
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
-        args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas)
+        args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas,
+        args.author_title)

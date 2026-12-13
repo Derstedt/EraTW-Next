@@ -70,7 +70,11 @@ fixture; no private assets or dialogue are included here.
 
 `python tools/ci/world_movement.py .local/gemuera` uses original neutral
 ERB through this same Godot workbench. It is not an actual A playthrough or
-a rendered-window check.
+a rendered-window check. Add `--author-title` to run the original script's
+explicit title choices before world initialization. **留在标题** stays in the
+original menu; **开始旅程** enters the first observed area in the same VM.
+Explore is unavailable at this pre-initialization title; no save slots or
+startup decisions are invented by the client.
 
 Use **查看附近** to magnify the observed cells around the current place.
 When screen-space markers overlap, they become non-interactive dots and

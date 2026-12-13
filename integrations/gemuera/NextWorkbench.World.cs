@@ -10,6 +10,20 @@ public partial class NextWorkbench
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision);
     private ExplorationReturn? _explorationReturn;
     private bool Exploring => _worldPage != WorldPage.Reading;
+
+    // A title function can also initialize or call into other gameplay.
+    // Label only its own observed input before any characters are admitted.
+    private static bool IsNativeOpening(NativeFrame? frame) =>
+        frame is { Ended: false, RequestId: >= 0, FunctionName: "SYSTEM_TITLE", World.CharacterCount: 0 };
+
+    private bool OpeningWait => IsNativeOpening(_shown) || IsNativeOpening(NextBridge.Latest);
+
+    private void RefreshExploreEntry()
+    {
+        bool opening = OpeningWait;
+        _worldOpen.Disabled = opening || NativeSurfaceActive || Exploring;
+        _worldOpen.TooltipText = opening ? "先使用原生开场选项；尚未进入地图。" : "";
+    }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;
     private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
@@ -175,7 +189,7 @@ public partial class NextWorkbench
 
     private void GoToWorld(WorldPage page, bool focus)
     {
-        if (page != WorldPage.Reading && (NativeSurfaceActive || ReadingHistory || EditingPalette ||
+        if (page != WorldPage.Reading && (OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
         var previous = _worldPage;
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)

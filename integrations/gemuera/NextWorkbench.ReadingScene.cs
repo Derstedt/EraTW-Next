@@ -341,11 +341,13 @@ public partial class NextWorkbench
     {
         // The current observation is independent of the selected route and
         // transport receipts. Neither can name the scene before native arrival.
-        var region = frame is { Ended: false, Region.Status: "observed" } ? frame.Region : null;
+        bool opening = IsNativeOpening(frame);
+        var region = !opening && frame is { Ended: false, Region.Status: "observed" } ? frame.Region : null;
         string? actual = region?.Current?.Name?.Trim();
         bool named = !string.IsNullOrEmpty(actual) && !actual.Any(char.IsControl);
-        string title = named ? actual! : ReadingStageLabel;
-        string context = region?.Movement?.Progress == "in-progress" ? "途中 · 尚未确认到达" : named ? "当前位置" : ReadingStageContext;
+        string title = opening ? "游戏开场" : named ? actual! : ReadingStageLabel;
+        string context = opening ? "由原生选项开始" : region?.Movement?.Progress == "in-progress"
+            ? "途中 · 尚未确认到达" : named ? "当前位置" : ReadingStageContext;
         if (_stageTitle.Text == title && _stageEyebrow.Text == context) return;
         _stageTitle.Text = title;
         _stageTitle.AccessibilityName = named || context != ReadingStageContext ? context + " · " + title : title;
