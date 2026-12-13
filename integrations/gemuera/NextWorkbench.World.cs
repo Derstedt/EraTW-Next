@@ -55,6 +55,7 @@ public partial class NextWorkbench
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
         content.AddChild(_worldStatus);
+        BuildMovementControls(content);
         _worldScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true };
         content.AddChild(_worldScroll);
@@ -173,20 +174,23 @@ public partial class NextWorkbench
         if (page != WorldPage.Reading && (NativeSurfaceActive || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
         var previous = _worldPage;
+        if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
+            ClearExitInspection();
         _worldPage = page;
         if (Exploring)
         {
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
+            else PresentObservedWorld(_shown!);
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
             _worldBack.Text = page == WorldPage.People ? "返回地图" : "返回阅读";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
-                : page == WorldPage.Atlas ? "尚未取得此处的地图与出口观察。可继续使用原生菜单。"
-                : "尚未取得可见人物与状态。可继续使用原生菜单。";
+                : ObservedWorldStatus(_shown?.Region, page);
             if (previous != page) _worldScroll.ScrollVertical = 0;
         }
         if (_worldAtlas is not null) _worldAtlas.Visible = page == WorldPage.Atlas;
         if (_worldRoster is not null) _worldRoster.Visible = page == WorldPage.People;
+        UpdateDepartureControl();
         Array.Clear(_pressedChoices);
         ApplyNativeSurface();
         RenderChoices();

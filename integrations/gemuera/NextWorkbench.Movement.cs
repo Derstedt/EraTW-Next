@@ -1,0 +1,199 @@
+#nullable enable
+using System;
+using System.Globalization;
+using System.Linq;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private sealed record ExitIntent(Guid Session, string Decision, RegionPosition Origin, RegionCandidate Candidate);
+    private MapView? _lastObservedMap;
+    private Guid _observedSession;
+    private ExitIntent? _exitIntent;
+    private string? _submittedExit;
+    private Button _depart = null!, _cancelDeparture = null!;
+    private Label _departureStatus = null!;
+
+    private void BuildMovementControls(VBoxContainer host)
+    {
+        var bar = new HBoxContainer();
+        _departureStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = false };
+        bar.AddChild(_departureStatus);
+        _cancelDeparture = new Button { Name = "CancelWorldExit", Text = "取消选路", Visible = false };
+        _cancelDeparture.Pressed += () =>
+        {
+            ClearExitInspection();
+            UpdateDepartureControl();
+            _worldHeading.GrabFocus();
+        };
+        bar.AddChild(_cancelDeparture);
+        _depart = new Button { Name = "ConfirmWorldExit", Text = "确认出发", Disabled = true, Visible = false };
+        _depart.Pressed += ConfirmObservedExit;
+        bar.AddChild(_depart);
+        host.AddChild(bar);
+    }
+
+    private void ResetMovementWorld()
+    {
+        _exitIntent = null;
+        _submittedExit = null;
+        _lastObservedMap = null;
+        _observedSession = Guid.Empty;
+    }
+
+    private static string NativeNumber(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "未确认";
+
+    private static string ObservedWorldStatus(NativeRegionFrame? region, WorldPage page) =>
+        region is not { Status: "observed" } ? page == WorldPage.Atlas
+            ? "尚未取得地图与出口观察。可继续使用原生菜单。" : "尚未取得可见人物与状态。可继续使用原生菜单。"
+        : region.Movement?.Progress switch
+        {
+            "in-progress" => "途中 · 按原生菜单处理，尚未确认到达。",
+            "arrived" => "原生移动已确认到达；位置以当前观察为准。",
+            "interrupted-or-diverted" => "途中已停止或改道；位置以当前观察为准。",
+            _ => page == WorldPage.Atlas && region.Candidates.All(c => c.Kind != "exit")
+                ? "已观察当前位置。要选择路线，请先在原生菜单打开移动。"
+                : "来自当前原生观察，查看不消耗行动。"
+        };
+
+    private void ObserveMovementWorld(NativeFrame frame)
+    {
+        _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
+            ? "途中 · 当前选择由原生处理" : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
+        if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
+            ClearExitInspection();
+        if (frame.DecisionId != _submittedExit) _submittedExit = null;
+        if (!Exploring || _originalWorld) return;
+        PresentObservedWorld(frame);
+        _worldStatus.Text = ObservedWorldStatus(frame.Region, _worldPage);
+        UpdateDepartureControl();
+    }
+
+    private void PresentObservedWorld(NativeFrame frame)
+    {
+        if (frame.Region is not { Status: "observed", Current: { } position } observed)
+        {
+            if (_worldAtlas is not null) { WorldPages.RemoveChild(_worldAtlas); _worldAtlas.QueueFree(); _worldAtlas = null; }
+            if (_worldRoster is not null) { WorldPages.RemoveChild(_worldRoster); _worldRoster.QueueFree(); _worldRoster = null; }
+            ResetMovementWorld();
+            return;
+        }
+
+        Vector2? Marker(long? area, long? room, string? value)
+        {
+            if (area is null || room is null || observed.Tiles.IsDefaultOrEmpty) return null;
+            var coordinates = observed.Tiles.Where(t => t.Area == area && t.Room == room &&
+                (value is null || t.Value == value)).Select(t => (t.Column, t.Row)).Distinct().Take(2).ToArray();
+            if (coordinates.Length != 1) return null;
+            var (col, row) = coordinates[0];
+            float px = .14f + .68f * ((float)col - observed.Tiles.Min(t => t.Column)) /
+                Math.Max(1f, (float)observed.Tiles.Max(t => t.Column) - observed.Tiles.Min(t => t.Column));
+            float py = .26f + .48f * ((float)row - observed.Tiles.Min(t => t.Row)) /
+                Math.Max(1f, (float)observed.Tiles.Max(t => t.Row) - observed.Tiles.Min(t => t.Row));
+            return new(px, py);
+        }
+
+        var exits = observed.Candidates.Where(c => c.Kind == "exit").Select(c => new MapExit(
+            c.Area is { } area && c.Room is { } room ? new MapPlace(NativeNumber(area), room) : null,
+            c.Label, Marker(c.Area, c.Room, c.Value),
+            c.Availability == "gate-denied" ? ExitAccess.Blocked : ExitAccess.Unknown,
+            c.Availability == "gate-denied" ? "原生已记录拒绝；没有已核实的消耗。" :
+                c.Availability == "gate-accepted-at-sample" ? "原生门禁曾放行；全路线与消耗仍由原生判定。" :
+                "原生菜单已提供；通行与消耗尚未核实。",
+            c.Unambiguous && c.Area is not null && c.Room is not null ? $"native_{c.ChoiceIndex}" : null)).ToArray();
+        var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
+            position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
+            $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
+            $"已显示人物：{observed.People.Length}", exits,
+            Marker(position.Area, position.Room, null), NativeGeometry: true);
+        if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
+            last.Region != view.Region || last.Location != view.Location || last.Time != view.Time ||
+            last.People != view.People || last.Origin != view.Origin || !last.Exits.SequenceEqual(exits))
+        {
+            if (_worldAtlas is not null) { WorldPages.RemoveChild(_worldAtlas); _worldAtlas.QueueFree(); }
+            _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.Atlas };
+            WorldPages.AddChild(_worldAtlas);
+            _worldAtlas.Build(view);
+            _worldAtlas.CandidateSelected += SelectObservedExit;
+            _lastObservedMap = view;
+            _observedSession = frame.SessionId;
+        }
+        if (_worldRoster is null)
+        {
+            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.People };
+            WorldPages.AddChild(_worldRoster);
+            _worldRoster.Build();
+        }
+        _worldRoster.Present(frame.SessionId, observed.People.Select(p =>
+        {
+            var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
+                (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
+                    $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
+            var detail = string.Join(" · ", states);
+            return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, detail.Length == 0 ? null : detail);
+        }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id);
+        ShareExplorationBackdrop(_localBackdrop.Texture);
+    }
+
+    private void SelectObservedExit(string? id)
+    {
+        _exitIntent = null;
+        if (_shown is { DecisionId: { } decision, Region: { Status: "observed", Current: { } place } data } frame &&
+            data.Candidates.FirstOrDefault(c => $"native_{c.ChoiceIndex}" == id && c.Kind == "exit") is { } candidate &&
+            candidate is { Unambiguous: true, Area: not null, Room: not null } &&
+            candidate.Availability is "not-evaluated" or "gate-accepted-at-sample")
+            _exitIntent = new(frame.SessionId, decision, place, candidate);
+        UpdateDepartureControl();
+    }
+
+    private void ClearExitInspection()
+    {
+        _exitIntent = null;
+        if (!_originalWorld) _worldAtlas?.ClearSelection();
+    }
+
+    private void UpdateDepartureControl()
+    {
+        bool selected = !_originalWorld && _worldPage == WorldPage.Atlas && _exitIntent is not null;
+        _departureStatus.Visible = selected;
+        _cancelDeparture.Visible = selected;
+        _depart.Visible = selected;
+        _depart.Disabled = !selected || _exitIntent?.Decision == _submittedExit;
+        if (selected)
+        {
+            _departureStatus.Text = $"{_exitIntent!.Candidate.Label} · 通行与消耗由原生判定";
+            _depart.Text = "确认出发";
+        }
+    }
+
+    private void ConfirmObservedExit()
+    {
+        if (_worldPage != WorldPage.Atlas || _exitIntent is not { } intent || _submittedExit == intent.Decision ||
+            ReadingHistory || EditingPalette || NativeSurfaceActive || _transitioning || _closing) return;
+
+        var latest = NextBridge.Latest;
+        if (latest is not { Ended: false, RequestId: >= 0, Region: { Status: "observed", Current: { } from } data } ||
+            latest.SessionId != intent.Session || latest.DecisionId != intent.Decision ||
+            from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
+            !data.Candidates.Contains(intent.Candidate) || !NextBridge.Choose(intent.Decision, intent.Candidate.Value))
+        {
+            ClearExitInspection();
+            UpdateDepartureControl();
+            _worldStatus.Text = "此选项未提交；请重新查看当前路线或使用原生菜单。";
+            _worldHeading.GrabFocus();
+            return;
+        }
+
+        // Queueing is transport only. Preserve the native wait and use
+        // observations, not the requested destination, for later display.
+        _submittedExit = intent.Decision;
+        _exitIntent = null;
+        _explorationReturn = new(WorldPage.Atlas, latest.SessionId, latest.RequestId, latest.DecisionId);
+        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+        _inlineNativeNotice.Text = "已提交出发请求 · 等待原生确认";
+    }
+}

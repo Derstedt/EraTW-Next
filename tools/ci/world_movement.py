@@ -1,0 +1,42 @@
+"""Run the #53 scene-tree movement check through the original H04 ERB."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run(project):
+    project = project.resolve()
+    with tempfile.TemporaryDirectory(prefix="next-world-movement-") as folder:
+        root = Path(folder)
+        game = root / "game"
+        shutil.copytree(project / "Next/fixture", game)
+        for source in (ROOT / "tests/fixtures/region_native").iterdir():
+            shutil.copyfile(source, game / ("CSV" if source.suffix.lower() == ".csv" else "ERB") / source.name)
+        profile = root / "region.json"
+        profile.write_text(json.dumps({
+            "Adapter": "tw-a-4910", "Id": "original-neutral-W1",
+            "Files": {"ERB/MAIN.ERB": hashlib.sha256((game / "ERB/MAIN.ERB").read_bytes()).hexdigest()},
+        }), encoding="utf-8")
+        completed = subprocess.run([os.environ["GODOT_BIN"], "--headless", "--path", str(project),
+                                    "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
+                                    "--next-region=" + str(profile), "--next-w1-movement-test"],
+                                   cwd=project, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", timeout=60)
+        print(completed.stdout)
+        print(completed.stderr)
+        completed.check_returncode()
+        if "ERATW_W1_MOVEMENT:PASS" not in completed.stdout or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr:
+            raise RuntimeError("Did not obtain a real workbench movement result.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    run(parser.parse_args().project)

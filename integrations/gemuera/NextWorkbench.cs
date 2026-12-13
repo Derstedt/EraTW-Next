@@ -133,6 +133,7 @@ public partial class NextWorkbench : Control
         _viewport.AddChild(_nativeMain);
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
+        else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();
     }
 
     public override void _ExitTree()
@@ -237,6 +238,7 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
+                ResetMovementWorld();
                 UpdateExplorationReturn();
                 ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
@@ -319,6 +321,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                ObserveMovementWorld(frame);
                 UpdateExplorationReturn();
                 ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";

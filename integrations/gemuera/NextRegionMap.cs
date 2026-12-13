@@ -7,21 +7,23 @@ using Godot;
 namespace EraTW.Next.GEmuera;
 
 // Private presentation data, not route rules or a public transport contract.
-internal readonly record struct MapPlace(string Region, int LocalId);
+internal readonly record struct MapPlace(string Region, long LocalId);
 internal enum ExitAccess { Available, Blocked, Unknown }
-internal sealed record MapExit(MapPlace Destination, string Name, Vector2 Marker, ExitAccess Access, string Detail, string? CandidateId);
-internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits);
+internal sealed record MapExit(MapPlace? Destination, string Name, Vector2? Marker, ExitAccess Access, string Detail, string? CandidateId);
+internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits, Vector2? Origin = null, bool NativeGeometry = false);
 
 public partial class NextRegionMap : VBoxContainer
 {
     private static readonly Color Ink = new("#111f23"), PanelInk = new("#18282e"), Grid = new("#293a3d");
     private static readonly Color Paper = new("#f1e5ca"), Mist = new("#abbfbc"), Copper = new("#e6b87c");
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
-    private static readonly Vector2 Origin = new(.30f, .67f);
+    private Vector2? _origin;
+    private bool _nativeGeometry;
     private readonly Dictionary<MapPlace, Button> _markers = new();
     private readonly Dictionary<string, Button> _candidateRows = new(StringComparer.Ordinal);
     private IGrouping<MapPlace, MapExit>[] _destinations = [];
     private MapExit? _selection;
+    private IReadOnlyList<MapExit> _visibleExits = Array.Empty<MapExit>();
     private BoxContainer _layout = null!;
     private Control _chart = null!, _chartInk = null!;
     private TextureRect _chartBackdrop = null!;
@@ -30,10 +32,15 @@ public partial class NextRegionMap : VBoxContainer
     private Label _detail = null!;
     internal MapPlace? Selection => _selection?.Destination;
     internal bool IsStacked => _layout.Vertical;
+    internal event Action<string?>? CandidateSelected;
 
     internal void Build(MapView view)
     {
-        _destinations = view.Exits.GroupBy(exit => exit.Destination).ToArray();
+        _visibleExits = view.Exits;
+        _origin = view.NativeGeometry ? view.Origin : new Vector2(.30f, .67f);
+        _nativeGeometry = view.NativeGeometry;
+        _destinations = view.Exits.Where(exit => exit.Destination is not null && exit.Marker is not null)
+            .GroupBy(exit => exit.Destination!.Value).ToArray();
         AddThemeConstantOverride("separation", 12);
         AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
         AddChild(Caption(view.Region, Paper, 37));
@@ -156,19 +163,30 @@ public partial class NextRegionMap : VBoxContainer
         _chartBackdrop.Visible = image is not null;
     }
 
+    internal void ClearSelection()
+    {
+        _selection = null;
+        UpdateSelectionStyles();
+        _detail.Text = "选择路线可查看出口信息，不会移动。";
+    }
+
     private void Select(MapExit exit)
     {
         _selection = exit;
+        UpdateSelectionStyles();
+        _detail.Text = $"{exit.Name}   ·   {Title(exit.Access)}   /   {exit.Detail}";
+        CandidateSelected?.Invoke(exit.CandidateId);
+    }
+
+    private void UpdateSelectionStyles()
+    {
         foreach (var place in _destinations)
-        {
             _markers[place.Key].AddThemeStyleboxOverride("normal",
                 Surface(Ink, place.Key == Selection ? Copper : Tone(RouteTone(place)), 9));
-            foreach (var item in place)
-                if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
-                    row.AddThemeStyleboxOverride("normal",
-                        Surface(Ink, item.CandidateId == _selection.CandidateId ? Copper : Tone(item.Access), 9));
-        }
-        _detail.Text = $"{exit.Name}   ·   {Title(exit.Access)}   /   {exit.Detail}";
+        foreach (var item in _visibleExits)
+            if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
+                row.AddThemeStyleboxOverride("normal",
+                    Surface(Ink, id == _selection?.CandidateId ? Copper : Tone(item.Access), 9));
         _chartInk.QueueRedraw();
     }
 
@@ -186,7 +204,7 @@ public partial class NextRegionMap : VBoxContainer
         {
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            var point = place.First().Marker * _chart.Size - button.Size / 2;
+            var point = place.First().Marker!.Value * _chart.Size - button.Size / 2;
             button.Position = point.Clamp(new Vector2(8, 8),
                 new Vector2(Math.Max(8, _chart.Size.X - button.Size.X - 8), Math.Max(8, _chart.Size.Y - button.Size.Y - 8)));
         }
@@ -218,10 +236,12 @@ public partial class NextRegionMap : VBoxContainer
             }
             _chartInk.DrawPolyline(points, new Color("#36545a"), 1, true);
         }
-        foreach (var place in _destinations)
+        if (_origin is not { } origin) return;
+        // H04 observes marker coordinates, not route polylines.
+        foreach (var place in _nativeGeometry ? Array.Empty<IGrouping<MapPlace, MapExit>>() : _destinations)
         {
-            var end = place.First().Marker * size;
-            var start = Origin * size;
+            var end = place.First().Marker!.Value * size;
+            var start = origin * size;
             var bend = new Vector2(end.X * .6f + start.X * .4f, start.Y);
             var access = place.Key == Selection ? _selection!.Access : RouteTone(place);
             var color = place.Key == Selection ? Copper : Tone(access);
@@ -233,9 +253,9 @@ public partial class NextRegionMap : VBoxContainer
                 _chartInk.DrawDashedLine(bend, end, color, 2, 6);
             }
         }
-        _chartInk.DrawCircle(Origin * size, 17, Copper, false, 2, true);
-        _chartInk.DrawCircle(Origin * size, 6, Copper, true, -1, true);
-        _chartInk.DrawString(GetThemeDefaultFont(), Origin * size + new Vector2(-20, 39), "此处",
+        _chartInk.DrawCircle(origin * size, 17, Copper, false, 2, true);
+        _chartInk.DrawCircle(origin * size, 6, Copper, true, -1, true);
+        _chartInk.DrawString(GetThemeDefaultFont(), origin * size + new Vector2(-20, 39), "此处",
             HorizontalAlignment.Left, -1, 16, Paper);
     }
 

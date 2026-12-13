@@ -1,0 +1,81 @@
+#nullable enable
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private async Task TestMovementWorkbenchAsync()
+    {
+        Button ButtonByName(string name) => FindChild(name, true, false) as Button
+            ?? throw new InvalidOperationException("Missing native movement workbench control: " + name);
+        void Press(Button button)
+        {
+            AssertNative(button.IsVisibleInTree() && !button.Disabled, button.Name + " is not available.");
+            button.GrabFocus();
+            foreach (var down in new[] { true, false })
+                GetWindow().PushInput(new InputEventKey { Keycode = Key.Enter, Pressed = down }, true);
+        }
+        try
+        {
+            var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
+            await WaitForPresentationAsync(first);
+            EmueraThread.instance.Input("400", true);
+            var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
+            await WaitForPresentationAsync(map);
+            Press(ButtonByName("WorldOpen"));
+            var current = NextBridge.Latest;
+            AssertNative(current?.DecisionId == map.DecisionId && current.Region?.Current?.Room == 53,
+                "Opening the atlas consumed input or predicted movement.");
+            var ambiguous = map.Region!.Candidates.Where(c => !c.Unambiguous).ToArray();
+            AssertNative(ambiguous.Length == 2 && !ButtonByName("ConfirmWorldExit").IsVisibleInTree() &&
+                ambiguous.All(c => FindChild($"List_native_{c.ChoiceIndex}", true, false) is null),
+                "Same native value produced an unsafe selectable exit.");
+            var exit = map.Region.Candidates.Single(c => c.Value == "22");
+            Press(ButtonByName($"List_native_{exit.ChoiceIndex}"));
+            AssertNative(NextBridge.Latest?.Region?.Current?.Room == 53 && NextBridge.Latest?.Receipt == map.Receipt,
+                "Inspecting the exit consumed input.");
+            Press(ButtonByName("CancelWorldExit"));
+            AssertNative(!ButtonByName("ConfirmWorldExit").IsVisibleInTree() &&
+                NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
+            Press(ButtonByName($"List_native_{exit.ChoiceIndex}"));
+            // Submit once just after a verified harmless timer redraw, not by retrying.
+            await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
+            Press(ButtonByName("ConfirmWorldExit"));
+            var encounter = await WaitFor(f => f.Region?.Movement?.Progress == "in-progress");
+            await WaitForPresentationAsync(encounter);
+            AssertNative(encounter.Region?.Current?.Room == 53 && encounter.SessionId == first.SessionId &&
+                _native.IsVisibleInTree() && !NextBridge.Choose(map.DecisionId!, "22"),
+                "Queued travel skipped the native encounter or accepted a repeated decision.");
+            EmueraThread.instance.Input("1", true);
+            var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
+            await WaitForPresentationAsync(arrived);
+            Press(ButtonByName("InlineNativeToggle"));
+            AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
+                NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
+            Press(ButtonByName("WorldPeople"));
+            var target = arrived.Region!.People.Single(p => p.IsTarget);
+            Press(_worldRoster!.Entry(target.Id));
+            AssertNative(_worldRoster.InspectedName == "Gardener" &&
+                NextBridge.Latest?.RequestId == arrived.RequestId, "Viewing a real projected actor advanced the VM.");
+            Press(ButtonByName("WorldOriginal"));
+            EmueraThread.instance.Input("300", true);
+            var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
+                f.RequestId != arrived.RequestId && f.FunctionName == "MENU" && Transcript(f).Contains("The gardener says the river is calm today."));
+            await WaitForPresentationAsync(talked);
+            Press(ButtonByName("InlineNativeToggle"));
+            Press(ButtonByName("WorldBack"));
+            AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
+                "Native interaction did not return through the existing atlas.");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true nativeTalk=true");
+            await CloseAsync(0);
+        }
+        catch (Exception error)
+        {
+            GD.PushError("ERATW_W1_MOVEMENT:FAIL " + error);
+            await CloseAsync(1);
+        }
+    }
+}

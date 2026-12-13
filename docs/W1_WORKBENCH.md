@@ -50,3 +50,20 @@ atlas keeps route lines and controls above a dimmed copy; the character
 page fits very narrow images to avoid cutting a sliver. Inspecting a
 route never changes the image. A missing or unmapped scene falls back
 across all panels. This does not identify any location omitted by H04.
+
+## H04 original or verified local play
+Use the existing launcher with an exact locally reviewed H04 region profile
+(`--region`; see [H04 region notes](H04_NATIVE_REGION.md)). First use the
+native **Move** command, then **探索** to inspect the currently drawn atlas.
+Only a unique advertised exit can be confirmed; unknown passability and
+cost remain native decisions. If native values are ambiguous, use the original
+menu. Cancelling a selection does not move. Confirming enters the native
+surface for any intermediate choice. **返回探索** uses the next already
+observed location, never the chosen destination as a prediction. The people
+page presents only observed actors and state, with interactions still in the
+native menu. Cold-save and ownership checks are handled by the existing H04
+fixture; no private assets or dialogue are included here.
+
+`python tools/ci/world_movement.py .local/gemuera` uses original neutral
+ERB through this same Godot workbench. It is not an actual A playthrough or
+a rendered-window check.
