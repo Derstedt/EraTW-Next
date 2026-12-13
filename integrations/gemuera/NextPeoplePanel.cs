@@ -44,6 +44,7 @@ public partial class NextPeoplePanel : VBoxContainer
     internal string? InspectedId { get; private set; }
     internal event Action? InspectionChanged;
     internal bool IsStacked => _columns.Vertical;
+    internal void SetNativeActionsForeground(bool compactExpanded) => _art.Visible = !compactExpanded;
     internal Control FocusAnchor => _heading;
     internal string InspectedName => _name.Text;
     internal string VisibleStateText => _state.Text;
