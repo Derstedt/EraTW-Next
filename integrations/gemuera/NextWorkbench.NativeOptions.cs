@@ -17,21 +17,25 @@ public partial class NextWorkbench
 
     private void BuildOtherNativeOptions(NextPeoplePanel roster)
     {
-        var section = new VBoxContainer();
+        var section = new VBoxContainer { Visible = false };
         roster.AddChild(section);
+        // Keep the disclosure above the roster/stage without putting the
+        // expanded list over a portrait or replacing the people page.
+        roster.MoveChild(section, 1);
         _nativeOptionsContext = null;
         _nativeOptionPreview = null;
         _nativeOptionRows.Clear();
         _otherNativeOptions = new Button
         {
             Name = "OtherNativeOptions", Text = "查看其他原生选项", ToggleMode = true,
-            SizeFlagsHorizontal = SizeFlags.ShrinkBegin, Visible = false
+            SizeFlagsHorizontal = SizeFlags.ShrinkBegin, Visible = false,
+            TooltipText = "只查看当前原生菜单；按 Esc 收起。"
         };
         section.AddChild(_otherNativeOptions);
         _nativeOptionsCard = new PanelContainer { Name = "OtherNativeOptionsCard", Visible = false };
         _nativeOptionsCard.AddThemeStyleboxOverride("panel", NextRegionMap.Surface(WorkbenchSurface.World,
             WorkbenchSurface.WorldBorder, 12));
-        section.AddChild(_nativeOptionsCard);
+        roster.AddChild(_nativeOptionsCard);
         var contents = new VBoxContainer();
         contents.AddThemeConstantOverride("separation", 8);
         _nativeOptionsCard.AddChild(contents);
@@ -57,6 +61,11 @@ public partial class NextWorkbench
             if (expanded)
                 (_nativeOptionRows.FirstOrDefault(e => e.Choice == _nativeOptionPreview).Row ??
                     _nativeOptionRows.FirstOrDefault().Row)?.GrabFocus();
+            else
+            {
+                _nativeOptionPreview = null;
+                RenderNativeOptionPreview();
+            }
         };
         _openObservedNativeOptions.Pressed += () =>
         {
@@ -64,6 +73,18 @@ public partial class NextWorkbench
                 OpenOriginalFromExploration();
         };
         PaintOtherNativeOptions();
+    }
+
+    private bool DismissOtherNativeOptions()
+    {
+        if (_worldPage != WorldPage.People || NativeSurfaceActive ||
+            !GodotObject.IsInstanceValid(_otherNativeOptions) ||
+            _otherNativeOptions is not { ButtonPressed: true } toggle || !toggle.IsVisibleInTree() ||
+            !GodotObject.IsInstanceValid(_nativeOptionsCard) || !_nativeOptionsCard.IsVisibleInTree())
+            return false;
+        toggle.ButtonPressed = false;
+        toggle.GrabFocus();
+        return true;
     }
 
     private static Label OptionNote(string text)
@@ -173,6 +194,7 @@ public partial class NextWorkbench
             }
         }
         toggle.Visible = key is not null;
+        if (toggle.GetParent() is Control disclosure) disclosure.Visible = key is not null;
         _nativeOptionMore.Visible = observed.Length > shownLimit;
         RefreshNativeOptionRows(observed.Take(shownLimit).ToArray());
     }

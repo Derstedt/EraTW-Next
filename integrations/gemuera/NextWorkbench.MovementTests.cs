@@ -192,6 +192,14 @@ public partial class NextWorkbench
         var toggle = W1Button("OtherNativeOptions");
         var list = FindChild("OtherNativeOptionsList", true, false) as VBoxContainer;
         AssertNative(list is not null && !list.IsVisibleInTree(), "Original actions need a closed, keyboard-browsable tray.");
+        var entrySize = GetWindow().Size;
+        GetWindow().Size = new Vector2I(720, 600);
+        _worldScroll.ScrollVertical = 0;
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_worldScroll.GetGlobalRect().Grow(1).Encloses(toggle.GetGlobalRect()),
+            "The original menu preview entry was below the visible narrow people view.");
+        GetWindow().Size = entrySize;
+        var inspected = _worldRoster?.InspectedId;
         PressW1Button(toggle);
         var rows = list!.GetChildren().OfType<Button>().ToArray();
         var save = rows.SingleOrDefault(row => row.Text.StartsWith("Save  ·  ", StringComparison.Ordinal));
@@ -222,7 +230,18 @@ public partial class NextWorkbench
                 "Resizing the action tray lost selection, focus, or the native wait.");
         }
         GetWindow().Size = originalSize;
-        await CaptureW1SurfaceAsync(capture, "options", load!, _worldScroll);
+        using var escapeDown = new InputEventKey { Keycode = Key.Escape, Pressed = true };
+        using var escapeUp = new InputEventKey { Keycode = Key.Escape, Pressed = false };
+        GetWindow().PushInput(escapeDown, true);
+        GetWindow().PushInput(escapeUp, true);
+        AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId == inspected &&
+            !list.IsVisibleInTree() && !toggle.ButtonPressed && toggle.HasFocus() &&
+            !load!.ButtonPressed && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt,
+            "Escape from the original menu preview did not close only the tray and restore the disclosure focus.");
+        PressW1Button(toggle);
+        PressW1Button(load);
+        await CaptureW1SurfaceAsync(capture, "options", load, _worldScroll);
         PressW1Button(W1Button("OpenObservedNativeOptions"));
         AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
             NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
@@ -237,7 +256,7 @@ public partial class NextWorkbench
         AssertNative(!list!.GetChildren().OfType<Button>().Any(r => r.ButtonPressed),
             "An inspected action reappeared after handing control to the original menu.");
         PressW1Button(toggle);
-        GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true previewRows=true focusStable=true sameWait=true focusReturned=true noCommit=true");
+        GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true previewRows=true focusStable=true sameWait=true focusReturned=true noCommit=true entryInView=true escapeScoped=true");
     }
 
     private static bool W1DenseAtlas => OS.GetCmdlineUserArgs().Contains("--next-w1-dense-atlas");
