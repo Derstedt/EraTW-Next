@@ -243,7 +243,18 @@ public partial class NextWorkbench
             last.Origin != view.Origin ||
             !NativeAtlasPlot.Same(last.Plot, view.Plot) || !last.Exits.SequenceEqual(exits))
         {
-            if (_worldAtlas is not null) { WorldPages.RemoveChild(_worldAtlas); _worldAtlas.QueueFree(); }
+            if (_worldAtlas is { } oldAtlas)
+            {
+                // A rebuilt list can reuse the same choice index for a
+                // different route. Hand keyboard focus to stable map chrome,
+                // never to an uninspected replacement row.
+                if (_worldPage == WorldPage.Atlas && !NativeSurfaceActive &&
+                    oldAtlas.IsVisibleInTree() && _worldHeading.IsVisibleInTree() &&
+                    GetViewport().GuiGetFocusOwner() is { } owner && oldAtlas.IsAncestorOf(owner))
+                    _worldHeading.GrabFocus();
+                WorldPages.RemoveChild(oldAtlas);
+                oldAtlas.QueueFree();
+            }
             _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.Atlas };
             WorldPages.AddChild(_worldAtlas);

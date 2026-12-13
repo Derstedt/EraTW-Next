@@ -215,6 +215,51 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_ATLAS_CONTEXT:PASS nativeClock=true stayedInPlace=true viewPreserved=true focusPreserved=true oldChoiceCleared=true");
     }
 
+    private async Task TestW1WithdrawnAtlasFocusAsync(Guid session)
+    {
+        var oldSize = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            EmueraThread.instance.Input("607", true);
+            var map = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+                f.TimeoutMs == 900 && f.RequestId >= 0 && f.Region?.Candidates.Any(c => c.Value == "22") == true);
+            await WaitForPresentationAsync(map);
+            PressW1Button(W1Button("WorldOpen"));
+            var atlas = _worldAtlas;
+            var candidate = map.Region!.Candidates.Single(c => c.Value == "22");
+            var focusRow = W1Button($"List_native_{candidate.ChoiceIndex}");
+            PressW1Button(focusRow);
+            AssertNative(focusRow.HasFocus() && _depart.IsVisibleInTree() && !_depart.Disabled,
+                "The original withdrawal test did not start with an inspected and focused route.");
+
+            var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+                f.RequestId > map.RequestId && f.Region is { } region && region.Candidates.All(c => c.Value != "22"));
+            await WaitForPresentationAsync(refreshed);
+            AssertNative(!ReferenceEquals(atlas, _worldAtlas) && _worldPage == WorldPage.Atlas &&
+                !NativeSurfaceActive && refreshed.DecisionId != map.DecisionId &&
+                refreshed.Region!.Current!.Room == map.Region.Current?.Room &&
+                refreshed.Region.Current.Time == map.Region.Current?.Time + 1 &&
+                refreshed.Receipt == map.Receipt && _exitIntent is null &&
+                _worldAtlas?.Selection is null && !_depart.IsVisibleInTree(),
+                "The original withdrawal must refresh the map without moving, selecting, or consuming an action.");
+            AssertNative(GetWindow().Size == size && _worldHeading.HasFocus(),
+                $"A withdrawn atlas row left no safe keyboard return at {size}.");
+
+            PressW1Button(W1Button("WorldOriginal"));
+            await WaitForFreshW1TimedMapAsync(refreshed);
+            EmueraThread.instance.Input("100", true);
+            var back = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" &&
+                f.RequestId > refreshed.RequestId);
+            await WaitForPresentationAsync(back);
+            PressW1Button(W1Button("InlineNativeToggle"));
+            PressW1Button(W1Button("WorldBack"));
+        }
+        GetWindow().Size = oldSize;
+        GD.Print("ERATW_W1_ATLAS_WITHDRAW_FOCUS:PASS nativeWithdrawal=true safeHeading=true twoSizes=true noAction=true");
+    }
+
     private async Task TestW1ExpiredExitAsync(Guid session)
     {
         EmueraThread.instance.Input("400", true);

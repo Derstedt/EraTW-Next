@@ -188,7 +188,18 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             # Original read-only stall sample. No prices, inventory or buy
             # rules: the only native outcomes are inspecting and leaving.
             script = script.replace(b"        FLAG:88 = 0\n", b"        FLAG:88 = 0\n"
-                b"    CASE 606\n        CALL SHOW_SHOP\n", 1)
+                b"    CASE 606\n        CALL SHOW_SHOP\n"
+                b"    CASE 607\n        FLAG:88 = 3\n        CALL COM400\n        FLAG:88 = 0\n", 1)
+            # The separate 607 route withdraws one advertised option on its
+            # first native timeout; the 605 clock-only fixture stays unchanged.
+            s_clock = b"        IF RESULT == 999 && FLAG:88 == 1\n            TIME += 1\n            FLAG:88 = 2"
+            s_exit = b"CALL GETMAP(22)"
+            if script.count(s_clock) != 1 or script.count(s_exit) != 1:
+                raise RuntimeError("Review the original atlas withdrawal fixture.")
+            script = script.replace(s_clock,
+                b"        IF RESULT == 999 && (FLAG:88 == 1 || FLAG:88 == 3)\n"
+                b"            TIME += 1\n            FLAG:88 += 1", 1)
+            script = script.replace(s_exit, b"SIF FLAG:88 != 4\n    CALL GETMAP(22)", 1)
             script += """
 @SHOW_SHOP
 DO

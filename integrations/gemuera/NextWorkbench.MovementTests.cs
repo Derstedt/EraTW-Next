@@ -657,6 +657,7 @@ public partial class NextWorkbench
             if (W1DenseAtlas)
             {
                 await TestW1AtlasContextAsync(first.SessionId);
+                await TestW1WithdrawnAtlasFocusAsync(first.SessionId);
                 await TestW1ExpiredExitAsync(first.SessionId);
             }
             EmueraThread.instance.Input("400", true);
