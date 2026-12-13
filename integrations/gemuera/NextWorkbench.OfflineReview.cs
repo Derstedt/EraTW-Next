@@ -26,7 +26,8 @@ public partial class NextWorkbench
     private CancellationTokenSource? _reviewCancel;
     private long _reviewGeneration;
     private string? _reviewFixtureGate, _reviewFixtureOriginal;
-    private bool _reviewFixtureStarted, _reviewFixtureShown;
+    private bool _reviewFixtureStarted, _reviewFixtureShown, _reviewFixtureSlowStarted;
+    private ReviewTicket? _reviewFixtureInFlight;
 
     private void ConfigureOfflineReview()
     {
@@ -206,12 +207,36 @@ public partial class NextWorkbench
             }
             else FinishOfflineReview();
         }
-        if (available && !_reviewFixtureStarted && live?.Region?.ProfileId == "original-neutral-H07" &&
-            _reviewFixtureGate is not null && File.Exists(_reviewFixtureGate))
+        if (_reviewFixtureGate is not null && live?.Region?.ProfileId == "original-neutral-H07")
+            PumpOfflineReviewFixture(live, available, _reviewFixtureGate);
+    }
+
+    private void PumpOfflineReviewFixture(NativeFrame live, bool available, string gate)
+    {
+        if (_reviewFixtureInFlight is { } earlier)
+        {
+            if (live.SessionId == earlier.Frame.SessionId && live.RequestId != earlier.Frame.RequestId &&
+                _reviewTicket is null && _reviewTask is null && !_reviewPane.Visible && _reviewText.Text.Length == 0)
+            {
+                _reviewFixtureInFlight = null;
+                GD.Print("ERATW_OFFLINE_REVIEW_INFLIGHT:PASS sameSessionNewWait=true oldPaneEmpty=true");
+            }
+            return;
+        }
+        if (available && !_reviewFixtureSlowStarted && File.Exists(gate + ".slow"))
+        {
+            _reviewButton!.EmitSignal(BaseButton.SignalName.Pressed);
+            if (_reviewTicket is { } pending)
+            {
+                _reviewFixtureSlowStarted = true;
+                _reviewFixtureInFlight = pending;
+            }
+        }
+        if (available && !_reviewFixtureStarted && File.Exists(gate))
         {
             _reviewFixtureStarted = true;
             _reviewFixtureOriginal = _transcript.Text;
-            _reviewButton.EmitSignal(BaseButton.SignalName.Pressed);
+            _reviewButton!.EmitSignal(BaseButton.SignalName.Pressed);
         }
     }
 }

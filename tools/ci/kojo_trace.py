@@ -170,10 +170,13 @@ def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
             choose(restored, 604)
             ready = wait(lambda f: f["FunctionName"] == "" and f["InputType"] == "IntValue")
             results, sample = [], None
+            options = None
             for mode in range(7):
-                choose(ready, 605)
-                options = at("H07_OPTIONS")
+                if options is None:
+                    choose(ready, 605)
+                    options = at("H07_OPTIONS")
                 choose(options, mode)
+                options = None
                 idle = at("KOJO_MESSAGE_SEND")
                 if enabled:
                     idle_trace = history()[-1].get("Kojo")
@@ -212,6 +215,11 @@ def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
                                 "spirit": field(ready, 0, "BASE", 1)})
                 if probe is not None:
                     probe.event(client, ready, rows, mode)
+                    if mode == 1:
+                        def advance():
+                            choose(ready, 605)
+                            return at("H07_OPTIONS")
+                        options = probe.advance_while_ui_reply_is_held(ready, advance)
                 if not enabled:
                     check(all(not r.get("Kojo") and not r.get("KojoSpans") for r in rows), "Disabled trace emitted metadata.")
                     continue

@@ -71,14 +71,37 @@ class KojoAIProbe:
     def player_ui_arguments(self, log):
         self.ui_log, self.ui_gate = log, self.folder / "approved-ui-ready"
         repository = Path(__file__).resolve().parents[2]
+        # Replace only this fixture's worker root. The wrapper holds a genuine
+        # one-shot stdout reply; production launcher and reader are unchanged.
+        worker = self.folder / "review-worker"
+        (worker / "tools").mkdir(parents=True)
+        self.slow_ready, self.slow_release = (self.folder / f"review-{name}" for name in ("ready", "release"))
+        (worker / "tools/player_offline_once.py").write_text(
+            "import json, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            f"root = {str(repository)!r}\n"
+            f"ready = Path({str(self.slow_ready)!r})\n"
+            f"release = Path({str(self.slow_release)!r})\n"
+            "result = subprocess.run([sys.executable, '-m', 'tools.player_offline_once', *sys.argv[1:]], "
+            "cwd=root, input=sys.stdin.buffer.read(), capture_output=True, timeout=5)\n"
+            "if result.returncode == 0 and not ready.exists():\n"
+            "    answer = json.loads(result.stdout)\n"
+            "    assert answer['status'] == 'ready' and answer['text'] == 'The sound of the river lingers.'\n"
+            "    ready.touch()\n"
+            "    until = time.monotonic() + 5\n"
+            "    while not release.exists() and time.monotonic() < until:\n"
+            "        time.sleep(.01)\n"
+            "sys.stdout.buffer.write(result.stdout)\n"
+            "raise SystemExit(result.returncode)\n",
+            encoding="utf-8")
         return [
-            "--next-review-python=" + sys.executable, "--next-review-root=" + str(repository),
+            "--next-review-python=" + sys.executable, "--next-review-root=" + str(worker),
             "--next-review-database=" + str(self.database), "--next-review-profile=" + str(self.profile),
             "--next-review-library=" + str(self.library), "--next-review-test-gate=" + str(self.ui_gate),
         ]
 
-    def _wait_for_ui(self, marker):
-        end = time.monotonic() + 12
+    def _wait_for_ui(self, marker, *, timeout=12):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             # The host log remains local to the original temporary fixture.
             if marker in self.ui_log.read_text(encoding="utf-8", errors="replace"):
@@ -219,6 +242,23 @@ class KojoAIProbe:
             "historyBytes": len(canonical(records).encode("utf-8")),
             "promptBytes": self.sample["request_body_bytes"] if expected == "generated" else 0})
 
+    def advance_while_ui_reply_is_held(self, frame, advance):
+        Path(str(self.ui_gate) + ".slow").touch()
+        until = time.monotonic() + 6
+        while not self.slow_ready.exists() and time.monotonic() < until:
+            time.sleep(.02)
+        check(self.slow_ready.exists(), "The deliberately held worker did not produce a valid approved reply.")
+        try:
+            started = time.monotonic()
+            next_wait = advance()
+            check(next_wait["SessionId"] == frame["SessionId"] and
+                  next_wait["RequestId"] != frame["RequestId"],
+                  "Native input did not reach another wait in the same game session.")
+            self._wait_for_ui("ERATW_OFFLINE_REVIEW_INFLIGHT:PASS", timeout=4 - (time.monotonic() - started))
+        finally:
+            self.slow_release.touch()
+        return next_wait
+
     def after_route(self, restore):
         """The model is in flight while the real host restarts and LOADs an old save."""
         received, release = threading.Event(), threading.Event()
@@ -273,4 +313,5 @@ class KojoAIProbe:
                 "scope": "original event-only approvals; not persistent memory or cloud model quality",
                 "cases": self.cases, "sample": self.sample,
                 "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True,
-                "offlineOnce": True, "offlineOnceStaleRejected": True, "offlineWorkbenchUi": True}
+                "offlineOnce": True, "offlineOnceStaleRejected": True, "offlineWorkbenchUi": True,
+                "offlineWorkbenchInflightDiscarded": True}
