@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -10,6 +11,9 @@ public partial class NextWorkbench
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
         bool ReviewConversation = false, Button? ReturnFocus = null);
     private ExplorationReturn? _explorationReturn;
+    private sealed record AtlasBrowseReturn(NextRegionMap Atlas, Guid Session, string Decision, Vector2I Window, int Scroll);
+    private AtlasBrowseReturn? _atlasBrowseReturn;
+    private long _worldNavigationVersion;
     private bool Exploring => _worldPage != WorldPage.Reading;
 
     // A title function can also initialize or call into other gameplay.
@@ -254,11 +258,43 @@ public partial class NextWorkbench
 
     private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);
 
+    private AtlasBrowseReturn? RememberAtlasScroll()
+    {
+        if (_originalWorld || _worldScroll.ScrollVertical <= 0 || _worldAtlas is not { } atlas ||
+            !atlas.IsVisibleInTree() || _shown is not { Ended: false, RequestId: >= 0, DecisionId: { } decision } shown ||
+            NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
+            live.DecisionId != decision)
+            return null;
+        return new(atlas, shown.SessionId, decision, GetWindow().Size, _worldScroll.ScrollVertical);
+    }
+
+    private async Task RestoreAtlasScrollAsync(AtlasBrowseReturn saved, long navigation)
+    {
+        // The shared scroll container must first size its newly visible atlas.
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (_closing || _transitioning || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+            _worldNavigationVersion != navigation || _worldPage != WorldPage.Atlas ||
+            !ReferenceEquals(_worldAtlas, saved.Atlas) || !saved.Atlas.IsVisibleInTree() ||
+            GetWindow().Size != saved.Window || _worldScroll.ScrollVertical != 0 ||
+            NextBridge.Latest is not { Ended: false } live || live.SessionId != saved.Session ||
+            live.DecisionId != saved.Decision)
+            return;
+        _worldScroll.ScrollVertical = saved.Scroll;
+    }
+
     private void GoToWorld(WorldPage page, bool focus)
     {
         if (page != WorldPage.Reading && (OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
         var previous = _worldPage;
+        var browse = previous == WorldPage.People && page == WorldPage.Atlas ? _atlasBrowseReturn : null;
+        if (previous != page)
+        {
+            _worldNavigationVersion++;
+            _atlasBrowseReturn = previous == WorldPage.Atlas && page == WorldPage.People
+                ? RememberAtlasScroll() : null;
+        }
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
             ClearExitInspection();
         _worldPage = page;
@@ -282,6 +318,7 @@ public partial class NextWorkbench
         RefreshWorldFallback();
         RenderChoices();
         RenderInput();
+        if (browse is not null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion);
         if (!focus) return;
         if (page == WorldPage.Reading) _worldOpen.GrabFocus();
         else if (previous == WorldPage.People && page == WorldPage.Atlas) _worldPeople.GrabFocus();

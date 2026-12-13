@@ -372,6 +372,49 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_ATLAS_FOCUS:PASS authoredCells=true decisionUnchanged=true exitSelectionPreserved=true offscreenNotFocusable=true");
     }
 
+    private async Task TestW1AtlasBrowseReturnAsync(NativeFrame original, Button exit)
+    {
+        var priorSize = GetWindow().Size;
+        GetWindow().Size = new Vector2I(720, 520);
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        PressW1Button(exit);
+        var scrollbar = _worldScroll.GetVScrollBar();
+        int dwell = Math.Min(64, (int)(scrollbar.MaxValue - scrollbar.Page));
+        AssertNative(dwell > 16, $"Original compact route view did not need scrolling: {scrollbar.MaxValue}/{scrollbar.Page}.");
+        _worldScroll.ScrollVertical = dwell;
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_worldScroll.ScrollVertical == dwell && _depart.IsVisibleInTree(),
+            "The original route was not inspected at a distinct scroll position.");
+
+        PressW1Button(W1Button("WorldPeople"));
+        for (int i = 0; i < 3; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        PressW1Button(W1Button("WorldBack"));
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_worldPage == WorldPage.Atlas && _worldScroll.ScrollVertical == dwell &&
+            _worldPeople.HasFocus() && !_depart.IsVisibleInTree() && _exitIntent is null &&
+            NextBridge.Latest?.SessionId == original.SessionId && NextBridge.Latest?.DecisionId == original.DecisionId &&
+            NextBridge.Latest?.Receipt == original.Receipt,
+            $"Read-only people visit lost atlas scroll {dwell}→{_worldScroll.ScrollVertical} or revived an old departure.");
+
+        PressW1Button(W1Button("WorldBack"));
+        PressW1Button(W1Button("WorldOpen"));
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_worldScroll.ScrollVertical == 0 && !_depart.IsVisibleInTree(),
+            "A new map visit from reading reused a temporary atlas scroll bookmark.");
+        _worldScroll.ScrollVertical = dwell;
+        PressW1Button(W1Button("WorldPeople"));
+        GetWindow().Size = new Vector2I(720, 580);
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        PressW1Button(W1Button("WorldBack"));
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_worldScroll.ScrollVertical == 0 && !_depart.IsVisibleInTree() &&
+            NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
+            "A map with changed viewport dimensions used an outdated scroll bookmark.");
+        GetWindow().Size = priorSize;
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GD.Print("ERATW_W1_ATLAS_BROWSE_RETURN:PASS scroll=true focus=true sameDecision=true noInput=true noOldConfirm=true newEntryTop=true resizedTop=true");
+    }
+
     private async Task TestW1LiveSceneRailAsync(NativeFrame pause, Texture2D? riverArt)
     {
         var band = FindChild("InlinePlaceStrip", true, false) as Control;
@@ -660,6 +703,7 @@ public partial class NextWorkbench
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             if (capture is not null && W1DenseAtlas) PressW1Button(W1Button("AtlasFocus"));
             var selectedRoute = W1Button($"List_native_{exit.ChoiceIndex}");
+            await TestW1AtlasBrowseReturnAsync(map, selectedRoute);
             var preCancelSize = GetWindow().Size;
             foreach (var viewportSize in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
             {
