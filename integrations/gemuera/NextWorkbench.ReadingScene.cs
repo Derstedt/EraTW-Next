@@ -62,9 +62,12 @@ public partial class NextWorkbench
         var toolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 10);
         _toolbarShell.AddChild(toolbar);
-        _wordmark = new Label { Text = "ERA  /  TW", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _wordmark.AddThemeFontSizeOverride("font_size", 16);
-        toolbar.AddChild(_wordmark);
+        // Reuse the previous leading wordmark slot: a second fixed-width
+        // item would push the uninterrupted tools beyond the 640px window.
+        _worldOpen = new Button { Name = "WorldOpen", Text = "探索", Flat = true,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, Alignment = HorizontalAlignment.Left };
+        _worldOpen.Pressed += () => GoToWorld(WorldPage.Atlas, true);
+        toolbar.AddChild(_worldOpen);
         _timedInputNotice = new Label
         {
             Name = "TimedInputNotice", Text = "限时输入", Visible = false, MouseFilter = MouseFilterEnum.Ignore
@@ -442,7 +445,7 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || EditingPalette || ReadingHistory || NativeSurfaceActive || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

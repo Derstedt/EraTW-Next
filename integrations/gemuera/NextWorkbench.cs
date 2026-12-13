@@ -86,6 +86,8 @@ public partial class NextWorkbench : Control
         const string backgroundArg = "--next-background-map=";
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
             ?[backgroundArg.Length..]);
+        BuildWorldNavigation(_hostArea,
+            _test || (rootArg is null && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
         // Keep the same parent and same subtree for the lifespan of the VM.
         // Later sibling order also makes the native overlay receive the hit.
         _hostArea.AddChild(_native);
@@ -140,6 +142,7 @@ public partial class NextWorkbench : Control
     private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false)
     {
         if (_surfaceMode == mode) return;
+        if (mode != SurfaceMode.Reading && Exploring) GoToWorld(WorldPage.Reading, false);
         bool hadNativeFocus = _native.HasFocus();
         _surfaceMode = mode;
         Array.Clear(_pressedChoices);
@@ -160,7 +163,9 @@ public partial class NextWorkbench : Control
     {
         bool full = _surfaceMode == SurfaceMode.FullNative;
         GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
-        _modern.Visible = !full;
+        _modern.Visible = !full && !Exploring;
+        _worldShell.Visible = Exploring && !NativeSurfaceActive;
+        _worldOpen.Disabled = NativeSurfaceActive || Exploring;
         _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
         _inlineToggle.Text = _surfaceMode == SurfaceMode.InlineNative ? "返回阅读" : "局部原生";
         _viewToggle.Text = full ? "返回阅读" : "原生全视图";
@@ -215,6 +220,7 @@ public partial class NextWorkbench : Control
                 _stream = journal;
                 _reader = new PresentationCursor(journal);
                 _presentationFailure = null;
+                if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
                 ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
@@ -325,7 +331,7 @@ public partial class NextWorkbench : Control
     private void RenderInput()
     {
         UpdateStoryKeyCue();
-        bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         string? type = _shown?.InputType;
         string kind = type switch
@@ -352,7 +358,7 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
-        bool canChoose = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !_transitioning && !_closing &&
+        bool canChoose = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && !_transitioning && !_closing &&
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
         int count = frame?.Choices.Length ?? 0;
@@ -387,7 +393,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (EditingPalette || ReadingHistory || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

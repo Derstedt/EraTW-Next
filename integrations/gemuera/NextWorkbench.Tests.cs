@@ -316,6 +316,45 @@ public partial class NextWorkbench
         throw new InvalidOperationException("Stage background did not match the current native observation.");
     }
 
+    // Run through the actual workbench and interpreter, not the two study scenes.
+    private async Task TestWorldNavigationAsync(NativeFrame frame)
+    {
+        Button Named(string name) => FindChild(name, true, false) as Button
+            ?? throw new InvalidOperationException("Workbench navigation missing: " + name);
+        void Activate(Button button)
+        {
+            AssertNative(button.IsVisibleInTree() && !button.Disabled, button.Name + " is not reachable.");
+            button.GrabFocus();
+            foreach (var down in new[] { true, false })
+                GetWindow().PushInput(new InputEventKey { Keycode = Key.Enter, Pressed = down }, true);
+        }
+        Control Page(string name) => FindChild(name, true, false) as Control
+            ?? throw new InvalidOperationException("Workbench page missing: " + name);
+        var journal = NextBridge.Journal;
+        Activate(Named("WorldOpen"));
+        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_modern.IsVisibleInTree(),
+            "Map did not replace reading inside the workbench.");
+        Activate(Named("List_river_7"));
+        Activate(Named("WorldPeople"));
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree(), "People page did not open from the map.");
+        var roster = (NextPeoplePanel)Page("WorldPeopleView");
+        Activate(roster.Entry("keeper"));
+        AssertNative(roster.InspectedId == "keeper", "Keyboard did not inspect the expected person.");
+        Activate(Named("WorldBack"));
+        AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
+            "Return from people did not restore the map and focus.");
+        Activate(Named("WorldOriginal"));
+        AssertNative(_native.IsVisibleInTree() && _native.HasFocus(), "Original VM surface was not reachable.");
+        SetLegacy(false);
+        AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var current = NextBridge.Latest;
+        AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
+            current.Receipt == frame.Receipt && ReferenceEquals(journal, NextBridge.Journal),
+            "Read-only navigation consumed or replaced the native request.");
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true");
+    }
+
     private async Task SelfTestAsync()
     {
         try
@@ -326,6 +365,7 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
+            await TestWorldNavigationAsync(frame);
             await TestBackdropCompositionAsync(frame, portrait: false);
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);

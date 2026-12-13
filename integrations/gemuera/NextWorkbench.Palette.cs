@@ -27,7 +27,7 @@ public partial class NextWorkbench
     private HBoxContainer _appearanceBody = null!;
     private VBoxContainer _appearanceEditors = null!, _compactPreviewColumn = null!;
     private Label _previewHeading = null!, _previewChoice = null!;
-    private Label _themeStatus = null!, _wordmark = null!;
+    private Label _themeStatus = null!;
     private Color? _legacySceneColor;
     private readonly List<Label> _frameTextLabels = new(), _railAccentLabels = new();
     private bool EditingPalette => _themeDrawer is not null && _themeDrawer.Visible;
@@ -222,7 +222,7 @@ public partial class NextWorkbench
         _previewHeading.AddThemeColorOverride("font_color", RailAccent(p));
         _previewChoiceTile.AddThemeStyleboxOverride("panel", Surface(p.Button, 10, 5));
         ReflowAppearancePreview();
-        _wordmark.AddThemeColorOverride("font_color", ChromeAccent(p));
+        _worldOpen.AddThemeColorOverride("font_color", ChromeAccent(p));
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
         foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", RailAccent(p));
         RefreshPaletteStatus();
@@ -299,7 +299,15 @@ public partial class NextWorkbench
     public override void _Input(InputEvent @event)
     {
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
-        if (!EditingPalette) return;
+        if (!EditingPalette)
+        {
+            if (Exploring && IsReadingPanelCancel(@event))
+            {
+                if (!@event.IsEcho()) BackFromWorld();
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
         var viewport = GetViewport();
         var focused = viewport.GuiGetFocusOwner();
         bool composing = focused == _accentInput && _accentInput.HasImeText();

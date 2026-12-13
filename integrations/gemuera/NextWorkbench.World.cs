@@ -1,0 +1,129 @@
+#nullable enable
+using System;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private enum WorldPage { Reading, Atlas, People }
+    private WorldPage _worldPage;
+    private bool Exploring => _worldPage != WorldPage.Reading;
+    private PanelContainer _worldShell = null!;
+    private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
+    private Label _worldStatus = null!, _worldHeading = null!;
+    private ScrollContainer _worldScroll = null!;
+    private NextRegionMap? _worldAtlas;
+    private NextPeoplePanel? _worldRoster;
+    private bool _originalWorld;
+    private Guid _worldSession;
+
+    private static readonly SeenPerson[] OriginalPeople =
+    [
+        new("keeper", "青岚", "守渡人", "守在河边，等雾散去。"),
+        new("traveller", "白芷", "行旅", null)
+    ];
+
+    private void BuildWorldNavigation(Control host, bool original)
+    {
+        _originalWorld = original;
+        _worldShell = new PanelContainer { Name = "WorldWorkspace", Theme = _readingTheme, Visible = false };
+        _worldShell.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _worldShell.AddThemeStyleboxOverride("panel",
+            NextRegionMap.Surface(new Color("#111f23"), new Color("#293a3d"), 16));
+        host.AddChild(_worldShell);
+        var content = new VBoxContainer();
+        content.AddThemeConstantOverride("separation", 10);
+        _worldShell.AddChild(content);
+        var tabs = new HBoxContainer();
+        tabs.AddThemeConstantOverride("separation", 10);
+        content.AddChild(tabs);
+        _worldBack = new Button { Name = "WorldBack", Text = "返回阅读" };
+        _worldBack.Pressed += BackFromWorld;
+        tabs.AddChild(_worldBack);
+        _worldPeople = new Button { Name = "WorldPeople", Text = "同场人物" };
+        _worldPeople.Pressed += () => GoToWorld(WorldPage.People, true);
+        tabs.AddChild(_worldPeople);
+        _worldHeading = new Label { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.All };
+        _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
+        tabs.AddChild(_worldHeading);
+        var originalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
+        originalMenu.Pressed += () => SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+        tabs.AddChild(originalMenu);
+        _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
+        content.AddChild(_worldStatus);
+        _worldScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true };
+        content.AddChild(_worldScroll);
+    }
+
+    private void PrepareOriginalWorld(Guid session)
+    {
+        if (_worldAtlas is not null && _worldSession == session) return;
+        _worldSession = session;
+        if (_worldAtlas is not null)
+        {
+            WorldPages.RemoveChild(_worldAtlas);
+            _worldAtlas.QueueFree();
+        }
+        _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
+        // Separate scroll child slots as ScrollContainer manages one content child.
+        WorldPages.AddChild(_worldAtlas);
+        _worldAtlas.Build(new("青雾河谷", "闻雨渡", "暮前 · 16:20", "同场：两人",
+        [
+            new(new MapPlace("river", 7), "望潮桥", new(.59f, .37f), ExitAccess.Available, "原创示例，当前只查看。"),
+            new(new MapPlace("ridge", 4), "听松栈道", new(.79f, .7f), ExitAccess.Unknown, "无原生通行观测。")
+        ]));
+        if (_worldRoster is null)
+        {
+            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
+            WorldPages.AddChild(_worldRoster);
+            _worldRoster.Build();
+        }
+        _worldRoster.Present(session, OriginalPeople, null);
+    }
+
+    private VBoxContainer WorldPages
+    {
+        get
+        {
+            if (_worldScroll.GetChildCount() == 0)
+                _worldScroll.AddChild(new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                    SizeFlagsVertical = SizeFlags.ExpandFill });
+            return (VBoxContainer)_worldScroll.GetChild(0);
+        }
+    }
+
+    private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);
+
+    private void GoToWorld(WorldPage page, bool focus)
+    {
+        if (page != WorldPage.Reading && (NativeSurfaceActive || ReadingHistory || EditingPalette ||
+            _transitioning || _closing || _shown is not { Ended: false })) return;
+        var previous = _worldPage;
+        _worldPage = page;
+        if (Exploring)
+        {
+            if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
+            _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
+            _worldBack.Text = page == WorldPage.People ? "返回地图" : "返回阅读";
+            _worldPeople.Visible = page == WorldPage.Atlas;
+            _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
+                : page == WorldPage.Atlas ? "尚未取得此处的地图与出口观察。可继续使用原生菜单。"
+                : "尚未取得可见人物与状态。可继续使用原生菜单。";
+            if (previous != page) _worldScroll.ScrollVertical = 0;
+        }
+        if (_worldAtlas is not null) _worldAtlas.Visible = page == WorldPage.Atlas;
+        if (_worldRoster is not null) _worldRoster.Visible = page == WorldPage.People;
+        Array.Clear(_pressedChoices);
+        ApplyNativeSurface();
+        RenderChoices();
+        RenderInput();
+        if (!focus) return;
+        if (page == WorldPage.Reading) _worldOpen.GrabFocus();
+        else if (previous == WorldPage.People && page == WorldPage.Atlas) _worldPeople.GrabFocus();
+        else _worldHeading.GrabFocus();
+    }
+}

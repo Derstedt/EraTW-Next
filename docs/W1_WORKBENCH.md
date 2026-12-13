@@ -1,0 +1,14 @@
+# W1 shared Godot workbench
+
+This checkpoint stacks pinned #28 `22f988b`, #47 `6c43707`, #50 `040cea2`, and #51 `28f6674` (combined baseline tree `0b2e95bef3708f16743fb6e53ec29bc549de3991`). It does not merge those drafts or modify the native engine, rules, or saves.
+
+**Window check for Snow:** use a separate copy of the pinned [gEmuera compose/build](NATIVE_PLAYABLE.md) setup from this branch. Run these commands after compose, .NET build, and asset import (PowerShell, with `$godot` and `$project` pointing at your binaries and composed test project):
+
+```powershell
+& $godot --path $project --resolution 1280x720 res://Next/NextWorkbench.tscn -- --next-w1-original
+& $godot --path $project --resolution 720x600 res://Next/NextWorkbench.tscn -- --next-w1-original
+```
+
+Wait for the bundled original ERB to start. Open **探索**, pick an exit to read its details, open **同场人物**, inspect a person, then return to the atlas. Try both pointer and Tab/Enter. Escape from the atlas returns to reading; **原生菜单** opens the same native surface and **返回阅读** restores the original story choices. To check the fallback, start the same bundled ERB *without* the original-display flag: the explorer must show unavailable facts rather than sample names. The fixture flag never supplies data when an explicit game root is passed on a normal launch.
+
+Keep screenshots at 1280×720 and 720×600. For actual A data, do not share it or its saves or visuals here; this checkpoint has no H04 producer binding. The native boundary test in `tools/ci/native.py` exercises the real workbench and original ERB in headless Godot and compares session, request, receipt and journal after navigation. It is not a physical input, rendered window, movement, or actual A acceptance.
