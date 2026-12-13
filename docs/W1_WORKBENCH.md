@@ -103,7 +103,9 @@ confirming the target and **执行：Talk**. The relationship section shows only
 the inspected person's observed values. The original target list exposes
 the Gardener's affection but not trust; after native target confirmation,
 the native status can supply trust. Inspecting another person never reuses
-the Gardener's values.
+the Gardener's values. The notebook's **本场观察 · 原文摘录** shows a
+source-bound original description only for the inspected person. It is an
+excerpt; it does not identify a speaker or choose portrait layers.
 Filled accent buttons commit original input only when available: departure,
 target selection and the currently supported interaction. Navigation, cancel
 and history remain subdued; disabled actions lose the fill.

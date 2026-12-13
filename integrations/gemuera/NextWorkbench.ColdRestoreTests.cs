@@ -81,6 +81,11 @@ public partial class NextWorkbench
                 relationship.Text.Contains("信任：7", StringComparison.Ordinal) &&
                 NextBridge.Latest?.RequestId == restored.RequestId,
                 "Cold restore did not display the new session's native relationship values.");
+            var observation = FindChild("ObservedPersonAppearance", true, false) as Label;
+            AssertNative(observation is not null && observation.IsVisibleInTree() &&
+                observation.Text == "The gardener wears a plain coat and carries a watering can." &&
+                NextBridge.Latest?.RequestId == restored.RequestId,
+                "The reloaded person's description did not come from the new original session.");
             GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
             await CloseAsync(0);
         }

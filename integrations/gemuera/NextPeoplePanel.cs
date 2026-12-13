@@ -10,7 +10,7 @@ namespace EraTW.Next.GEmuera;
 // Private, read-only view models. Identity is supplied by the observation producer.
 internal sealed record PersonRelationships(long? Affection, long? Trust);
 internal sealed record SeenPerson(string Id, string Name, string? Role, string? VisibleState,
-    PersonRelationships? Relationships = null);
+    PersonRelationships? Relationships = null, string? ObservedAppearance = null);
 
 public partial class NextPeoplePanel : VBoxContainer
 {
@@ -40,6 +40,8 @@ public partial class NextPeoplePanel : VBoxContainer
 
     private VBoxContainer _relationships = null!;
     private Label _relationshipValues = null!;
+    private VBoxContainer _appearanceObservation = null!;
+    private Label _appearanceText = null!;
 
     internal string? InspectedId { get; private set; }
     internal event Action? InspectionChanged;
@@ -111,6 +113,14 @@ public partial class NextPeoplePanel : VBoxContainer
         _target = LabelFor("", 17, Paper);
         targetCard.AddChild(_target);
         _dossier.AddChild(targetCard);
+
+        _appearanceObservation = new VBoxContainer { Visible = false };
+        _appearanceObservation.AddThemeConstantOverride("separation", 5);
+        _dossier.AddChild(_appearanceObservation);
+        _appearanceObservation.AddChild(LabelFor("本场观察 · 原文摘录", 15, Copper));
+        _appearanceText = LabelFor("", 18, Paper);
+        _appearanceText.Name = "ObservedPersonAppearance";
+        _appearanceObservation.AddChild(_appearanceText);
 
         _dossier.AddChild(new HSeparator());
         _dossier.AddChild(LabelFor("已观察状态", 15, Copper));
@@ -213,6 +223,8 @@ public partial class NextPeoplePanel : VBoxContainer
         FitPortraitComposition();
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
+        _appearanceText.Text = inspected?.ObservedAppearance ?? "";
+        _appearanceObservation.Visible = _appearanceText.Text.Length != 0;
         _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
         _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
         var relationships = inspected?.Relationships;
