@@ -44,9 +44,9 @@ public partial class NextMapStudy : Control
         scroll.AddChild(_map);
         _map.Build(new("青雾河谷", "闻雨渡", "暮前 · 16:20", "同场：守渡人（样例）",
         [
-            new(UpperFord, "上谷 · 望潮桥", new(.51f, .39f), ExitAccess.Available, "样例路径。这里只查看，不结算。"),
-            new(LowerFord, "下谷 · 白石桥", new(.76f, .74f), ExitAccess.Unknown, "尚不确认能否通行；接入游戏后保留原生入口。"),
-            new(new MapPlace("upper", 9), "北坡 · 栈道", new(.77f, .28f), ExitAccess.Blocked, "样例中的断桥。")
+            new(UpperFord, "上谷 · 望潮桥", new(.51f, .39f), ExitAccess.Available, "样例路径。这里只查看，不结算。", "upper_7"),
+            new(LowerFord, "下谷 · 白石桥", new(.76f, .74f), ExitAccess.Unknown, "尚不确认能否通行；接入游戏后保留原生入口。", "lower_7"),
+            new(new MapPlace("upper", 9), "北坡 · 栈道", new(.77f, .28f), ExitAccess.Blocked, "样例中的断桥。", "upper_9")
         ]));
         if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--next-map-check") >= 0) _ = CheckStudy();
     }

@@ -12,3 +12,10 @@ This checkpoint stacks pinned #28 `22f988b`, #47 `6c43707`, #50 `040cea2`, and #
 Wait for the bundled original ERB to start. Open **探索**, pick an exit to read its details, open **同场人物**, inspect a person, then return to the atlas. Try both pointer and Tab/Enter. Escape from the atlas returns to reading; **原生菜单** opens the same native surface and **返回阅读** restores the original story choices. To check the fallback, start the same bundled ERB *without* the original-display flag: the explorer must show unavailable facts rather than sample names. The fixture flag never supplies data when an explicit game root is passed on a normal launch.
 
 Keep screenshots at 1280×720 and 720×600. For actual A data, do not share it or its saves or visuals here; this checkpoint has no H04 producer binding. The native boundary test in `tools/ci/native.py` exercises the real workbench and original ERB in headless Godot and compares session, request, receipt and journal after navigation. It is not a physical input, rendered window, movement, or actual A acceptance.
+
+For the candidate-identity follow-up, inspect the two routes to 望潮桥. They
+must show different details without submitting anything. Activating the one
+map marker moves focus to its routes but does not pick one. The route marked
+身份未明 must leave a native-menu fallback and not become a selectable action.
+The sample identities just exercise lookup and focus; only H04 can identify
+actual game candidates, and H03 is still responsible for submission.

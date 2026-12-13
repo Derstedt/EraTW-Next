@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace EraTW.Next.GEmuera;
@@ -8,7 +9,7 @@ namespace EraTW.Next.GEmuera;
 // Private presentation data, not route rules or a public transport contract.
 internal readonly record struct MapPlace(string Region, int LocalId);
 internal enum ExitAccess { Available, Blocked, Unknown }
-internal sealed record MapExit(MapPlace Destination, string Name, Vector2 Marker, ExitAccess Access, string Detail);
+internal sealed record MapExit(MapPlace Destination, string Name, Vector2 Marker, ExitAccess Access, string Detail, string? CandidateId);
 internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits);
 
 public partial class NextRegionMap : VBoxContainer
@@ -17,19 +18,21 @@ public partial class NextRegionMap : VBoxContainer
     private static readonly Color Paper = new("#f1e5ca"), Mist = new("#abbfbc"), Copper = new("#e6b87c");
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
     private static readonly Vector2 Origin = new(.30f, .67f);
-    private readonly Dictionary<MapPlace, (Button Map, Button List)> _controls = new();
+    private readonly Dictionary<MapPlace, Button> _markers = new();
+    private readonly Dictionary<string, Button> _candidateRows = new(StringComparer.Ordinal);
+    private IGrouping<MapPlace, MapExit>[] _destinations = [];
+    private MapExit? _selection;
     private BoxContainer _layout = null!;
     private Control _chart = null!;
     private ScrollContainer _scroll = null!;
     private VBoxContainer _rows = null!;
     private Label _detail = null!;
-    private IReadOnlyList<MapExit> _exits = Array.Empty<MapExit>();
-    internal MapPlace? Selection { get; private set; }
+    internal MapPlace? Selection => _selection?.Destination;
     internal bool IsStacked => _layout.Vertical;
 
     internal void Build(MapView view)
     {
-        _exits = view.Exits;
+        _destinations = view.Exits.GroupBy(exit => exit.Destination).ToArray();
         AddThemeConstantOverride("separation", 12);
         AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
         AddChild(Caption(view.Region, Paper, 37));
@@ -57,17 +60,48 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
-        foreach (var exit in _exits)
+        // Action identity is independent of geometry. Rows for missing or
+        // repeated IDs remain visible, but they cannot be selected as actions.
+        var unique = view.Exits.Where(exit => !string.IsNullOrWhiteSpace(exit.CandidateId))
+            .GroupBy(exit => exit.CandidateId!, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < view.Exits.Count; i++)
         {
-            string key = $"{exit.Destination.Region}_{exit.Destination.LocalId}";
-            var marker = Entry($"Map_{key}", exit.Name, exit);
-            var row = Entry($"List_{key}", $"{Title(exit.Access)}  ·  {exit.Name}", exit);
-            _chart.AddChild(marker);
+            var exit = view.Exits[i];
+            if (exit.CandidateId is not { } id || !unique.Contains(id))
+            {
+                var uncertain = Caption($"{exit.Name}  ·  无法区分，请用原生菜单", Mist, 16);
+                uncertain.Name = $"UnresolvedExit_{i}";
+                uncertain.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                _rows.AddChild(uncertain);
+                continue;
+            }
+            var row = Entry($"List_{id}", $"{Title(exit.Access)}  ·  {exit.Name}", exit);
+            row.Pressed += () => Select(exit);
             _rows.AddChild(row);
-            _controls.Add(exit.Destination, (marker, row));
+            _candidateRows.Add(id, row);
         }
 
-        _detail = Caption("选择地点可查看出口信息，不会移动。", Mist, 16);
+        foreach (var place in _destinations)
+        {
+            var first = place.First();
+            var count = place.Count();
+            var marker = Entry($"Map_{place.Key.Region}_{place.Key.LocalId}",
+                count == 1 ? first.Name : $"{first.Name}  ·  {count} 条路线", first);
+            marker.AccessibilityName = count == 1 ? marker.AccessibilityName : $"{first.Name}，{count} 条路线，查看列表";
+            marker.Pressed += () =>
+            {
+                var known = place.Where(exit => exit.CandidateId is { } id && unique.Contains(id)).ToArray();
+                if (count == 1 && known.Length == 1) Select(known[0]);
+                else if (known.Length > 0) _candidateRows[known[0].CandidateId!].GrabFocus();
+                else _detail.Text = "无法区分这里的行动，请用原生菜单。";
+            };
+            _chart.AddChild(marker);
+            _markers.Add(place.Key, marker);
+        }
+
+        _detail = Caption("选择路线可查看出口信息，不会移动。", Mist, 16);
+        _detail.Name = "ExitDetail";
         _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         AddChild(_detail);
         Resized += Reflow;
@@ -102,19 +136,20 @@ public partial class NextRegionMap : VBoxContainer
         button.AddThemeStyleboxOverride("pressed", Surface(Grid, Copper, 9));
         button.AddThemeStyleboxOverride("focus", Surface(new Color(0, 0, 0, 0), Copper, 9));
         button.AddThemeStyleboxOverride("normal", Surface(Ink, Tone(exit.Access), 9));
-        button.Pressed += () => Select(exit);
         return button;
     }
 
     private void Select(MapExit exit)
     {
-        Selection = exit.Destination;
-        foreach (var item in _exits)
+        _selection = exit;
+        foreach (var place in _destinations)
         {
-            var pair = _controls[item.Destination];
-            var color = item.Destination == Selection ? Copper : Tone(item.Access);
-            pair.Map.AddThemeStyleboxOverride("normal", Surface(Ink, color, 9));
-            pair.List.AddThemeStyleboxOverride("normal", Surface(Ink, color, 9));
+            _markers[place.Key].AddThemeStyleboxOverride("normal",
+                Surface(Ink, place.Key == Selection ? Copper : Tone(RouteTone(place)), 9));
+            foreach (var item in place)
+                if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
+                    row.AddThemeStyleboxOverride("normal",
+                        Surface(Ink, item.CandidateId == _selection.CandidateId ? Copper : Tone(item.Access), 9));
         }
         _detail.Text = $"{exit.Name}   ·   {Title(exit.Access)}   /   {exit.Detail}";
         _chart.QueueRedraw();
@@ -130,11 +165,11 @@ public partial class NextRegionMap : VBoxContainer
 
     private void PlaceMarkers()
     {
-        foreach (var exit in _exits)
+        foreach (var place in _destinations)
         {
-            var button = _controls[exit.Destination].Map;
+            var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            var point = exit.Marker * _chart.Size - button.Size / 2;
+            var point = place.First().Marker * _chart.Size - button.Size / 2;
             button.Position = point.Clamp(new Vector2(8, 8),
                 new Vector2(Math.Max(8, _chart.Size.X - button.Size.X - 8), Math.Max(8, _chart.Size.Y - button.Size.Y - 8)));
         }
@@ -167,13 +202,14 @@ public partial class NextRegionMap : VBoxContainer
             }
             _chart.DrawPolyline(points, new Color("#36545a"), 1, true);
         }
-        foreach (var exit in _exits)
+        foreach (var place in _destinations)
         {
-            var end = exit.Marker * size;
+            var end = place.First().Marker * size;
             var start = Origin * size;
             var bend = new Vector2(end.X * .6f + start.X * .4f, start.Y);
-            var color = exit.Destination == Selection ? Copper : Tone(exit.Access);
-            if (exit.Access == ExitAccess.Available)
+            var access = place.Key == Selection ? _selection!.Access : RouteTone(place);
+            var color = place.Key == Selection ? Copper : Tone(access);
+            if (access == ExitAccess.Available)
                 _chart.DrawPolyline([start, bend, end], color, 2, true);
             else
             {
@@ -186,6 +222,10 @@ public partial class NextRegionMap : VBoxContainer
         _chart.DrawString(GetThemeDefaultFont(), Origin * size + new Vector2(-20, 39), "此处",
             HorizontalAlignment.Left, -1, 16, Paper);
     }
+
+    private static ExitAccess RouteTone(IEnumerable<MapExit> exits) =>
+        exits.Any(exit => exit.Access == ExitAccess.Available) ? ExitAccess.Available :
+        exits.Any(exit => exit.Access == ExitAccess.Unknown) ? ExitAccess.Unknown : ExitAccess.Blocked;
 
     private static string Title(ExitAccess access) => access switch
     {

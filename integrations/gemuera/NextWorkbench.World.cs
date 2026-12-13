@@ -72,8 +72,10 @@ public partial class NextWorkbench
         WorldPages.AddChild(_worldAtlas);
         _worldAtlas.Build(new("青雾河谷", "闻雨渡", "暮前 · 16:20", "同场：两人",
         [
-            new(new MapPlace("river", 7), "望潮桥", new(.59f, .37f), ExitAccess.Available, "原创示例，当前只查看。"),
-            new(new MapPlace("ridge", 4), "听松栈道", new(.79f, .7f), ExitAccess.Unknown, "无原生通行观测。")
+            new(new MapPlace("river", 7), "望潮桥", new(.59f, .37f), ExitAccess.Available, "原创示例，当前只查看。", "river_7"),
+            new(new MapPlace("river", 7), "望潮桥 · 岸边小路", new(.59f, .37f), ExitAccess.Unknown, "岸边小路通行未确认。", "river_bank"),
+            new(new MapPlace("ridge", 4), "听松栈道", new(.79f, .7f), ExitAccess.Unknown, "无原生通行观测。", "ridge_4"),
+            new(new MapPlace("ridge", 4), "听松栈道 · 身份未明", new(.79f, .7f), ExitAccess.Unknown, "没有可核实的绑定。", null)
         ]));
         if (_worldRoster is null)
         {

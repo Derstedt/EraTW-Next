@@ -334,7 +334,20 @@ public partial class NextWorkbench
         Activate(Named("WorldOpen"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_modern.IsVisibleInTree(),
             "Map did not replace reading inside the workbench.");
+        var detail = Page("WorldAtlas").FindChild("ExitDetail", true, false) as Label;
         Activate(Named("List_river_7"));
+        AssertNative(detail?.Text.Contains("当前只查看", StringComparison.Ordinal) == true,
+            "First candidate lost its detail.");
+        Activate(Named("List_river_bank"));
+        AssertNative(detail?.Text.Contains("岸边小路通行未确认", StringComparison.Ordinal) == true,
+            "Same destination collapsed two different exit candidates.");
+        Activate(Named("Map_river_7"));
+        AssertNative(Named("List_river_7").HasFocus() &&
+            detail?.Text.Contains("岸边小路通行未确认", StringComparison.Ordinal) == true,
+            "A multi-route map marker selected a route instead of exposing the list.");
+        var fallback = Page("WorldAtlas").FindChild("UnresolvedExit_3", true, false) as Label;
+        AssertNative(fallback?.Text.Contains("请用原生菜单", StringComparison.Ordinal) == true,
+            "Candidate without identity did not leave a native fallback.");
         Activate(Named("WorldPeople"));
         AssertNative(Page("WorldPeopleView").IsVisibleInTree(), "People page did not open from the map.");
         var roster = (NextPeoplePanel)Page("WorldPeopleView");
@@ -352,7 +365,7 @@ public partial class NextWorkbench
         AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
             current.Receipt == frame.Receipt && ReferenceEquals(journal, NextBridge.Journal),
             "Read-only navigation consumed or replaced the native request.");
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true");
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true");
     }
 
     private async Task SelfTestAsync()
