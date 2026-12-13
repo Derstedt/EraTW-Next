@@ -46,6 +46,7 @@ public partial class NextWorkbench
         _submittedExit = null;
         _recentExitSubmission = null;
         _shownTargetIntent = _submittedTarget = null;
+        _recentTargetSelection = null;
         _shownConversation = _submittedConversation = null;
         _conversationBookmark = null;
         _lastObservedMap = null;
@@ -76,6 +77,7 @@ public partial class NextWorkbench
     private void ObserveMovementWorld(NativeFrame frame)
     {
         AdvanceConversationHistory(frame);
+        ObserveTargetSelection(frame);
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
             ? "途中 · 当前选择由原生处理"
             : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
@@ -85,7 +87,7 @@ public partial class NextWorkbench
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
-        _worldStatus.Text = ObservedWorldStatus(frame.Region, _worldPage);
+        _worldStatus.Text = ConfirmedTargetNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();
     }

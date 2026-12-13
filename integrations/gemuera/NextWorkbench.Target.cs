@@ -7,7 +7,9 @@ using Godot;
 public partial class NextWorkbench
 {
     private sealed record TargetIntent(Guid Session, string Decision, string PersonId, RegionCandidate Choice);
+    private sealed record TargetSelection(TargetIntent Intent, long Request, long Revision, long? ResultWait = null);
     private TargetIntent? _submittedTarget, _shownTargetIntent;
+    private TargetSelection? _recentTargetSelection;
     private Button _confirmTarget = null!;
 
     private static TargetIntent? BindObservedTarget(NativeFrame? frame, string? personId)
@@ -52,6 +54,48 @@ public partial class NextWorkbench
         }
     }
 
+    private static RegionPerson? ConfirmedTargetFrom(NativeFrame frame, TargetSelection selection)
+    {
+        if (frame.Region is not { Status: "observed" } region ||
+            frame.Receipt is not { Origin: "external", Outcome: "handled", IntentId: not null } receipt ||
+            receipt.SessionId != selection.Intent.Session || receipt.RequestId != selection.Request ||
+            receipt.Revision != selection.Revision || receipt.DecisionId != selection.Intent.Decision ||
+            receipt.Value != selection.Intent.Choice.Value)
+            return null;
+        // A handled input alone doesn't show what the author did with it.
+        return region.People.Where(person => person.IsTarget).Take(2).ToArray()
+            is [var confirmed] && confirmed.Id == selection.Intent.PersonId ? confirmed : null;
+    }
+
+    private void ObserveTargetSelection(NativeFrame frame)
+    {
+        if (_recentTargetSelection is not { } sent) return;
+        if (frame.Ended || frame.SessionId != sent.Intent.Session ||
+            sent.ResultWait is { } wait && frame.RequestId != wait)
+        {
+            _recentTargetSelection = null;
+            return;
+        }
+        if (frame.RequestId < 0 || frame.RequestId == sent.Request) return;
+        _recentTargetSelection = ConfirmedTargetFrom(frame, sent) is not null
+            ? sent with { ResultWait = frame.RequestId } : null;
+    }
+
+    private string? ConfirmedTargetNotice()
+    {
+        if (_originalWorld || _worldPage != WorldPage.People ||
+            _recentTargetSelection is not { ResultWait: { } wait } sent ||
+            _shown is not { Ended: false } shown || shown.SessionId != sent.Intent.Session ||
+            shown.RequestId != wait ||
+            NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
+            live.RequestId != shown.RequestId || live.Revision != shown.Revision ||
+            ConfirmedTargetFrom(shown, sent) is not { } confirmed)
+            return null;
+        var name = confirmed.Name?.Trim();
+        return name is { Length: > 0 and <= 64 } && !name.Any(char.IsControl)
+            ? $"原生已确认交互目标：{name}。" : "原生已确认交互目标。";
+    }
+
     private void ConfirmWorldTarget()
     {
         if (_worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
@@ -60,7 +104,8 @@ public partial class NextWorkbench
 
         // A view row uses the observed person ID; it is never a transport
         // credential. A fresh, unique native choice with the same decision is.
-        if (BindObservedTarget(NextBridge.Latest, _worldRoster?.InspectedId) != intent ||
+        var latest = NextBridge.Latest;
+        if (latest is null || BindObservedTarget(latest, _worldRoster?.InspectedId) != intent ||
             !NextBridge.Choose(intent.Decision, intent.Choice.Value))
         {
             _shownTargetIntent = null;
@@ -71,6 +116,7 @@ public partial class NextWorkbench
         }
 
         _submittedTarget = intent;
+        _recentTargetSelection = new(intent, latest.RequestId, latest.Revision);
         _confirmTarget.Disabled = true;
         _worldStatus.Text = "已提交目标选择，等待原生确认。";
         _worldHeading.GrabFocus();

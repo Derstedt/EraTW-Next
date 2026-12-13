@@ -647,19 +647,27 @@ public partial class NextWorkbench
                 "Inspecting the original target menu should show observed affection without guessing trust.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
+            const string confirmedTarget = "原生已确认交互目标";
+            AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),
+                "A viewed person was described as the confirmed target before any input.");
             PressW1Button(W1Button("ConfirmWorldTarget"));
+            AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),
+                "A queued target choice was described as confirmed before an observed result.");
             var chosen = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId != targetMenu.RequestId &&
                 f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == true);
             await WaitForPresentationAsync(chosen);
             AssertNative(chosen.Receipt?.Value == "1" && !NextBridge.Choose(targetMenu.DecisionId!, "1") &&
-                _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal),
+                _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal) &&
+                _worldStatus.Text == confirmedTarget + "：Gardener。",
                 "Target change was not an authoritative one-time native choice.");
             AssertNative(relation!.Text.Contains("信任：7", StringComparison.Ordinal),
                 "Confirmed native target did not expose its observed trust on the same person's card.");
             RequireW1UnattributedPersonOutput(chosen);
             PressW1Button(otherButton);
             RequireW1Portrait(false, chosen);
-            AssertNative(!relation.IsVisibleInTree() && NextBridge.Latest?.RequestId == chosen.RequestId,
+            AssertNative(!relation.IsVisibleInTree() && NextBridge.Latest?.RequestId == chosen.RequestId &&
+                _worldStatus.Text == confirmedTarget + "：Gardener。" &&
+                _departureStatus.Text.Contains("正在查看：Visitor", StringComparison.Ordinal),
                 "Inspecting another person reused the former relationship values or consumed input.");
             RequireW1UnattributedPersonOutput(chosen);
             await TestW1NativeMenuScopeAsync(chosen, other.Id);
@@ -765,6 +773,9 @@ public partial class NextWorkbench
                 "Returning after the actual original conversation did not identify the destination and focus its review.");
             AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
                 "A previous native scene still occupied the rail after returning to exploration.");
+            AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),
+                "A later real interaction carried an old target confirmation as a new result.");
+            GD.Print("ERATW_W1_TARGET_CONFIRMATION:PASS queuedNotSuccess=true observedOnce=true inspectionIndependent=true laterCleared=true");
             var nativeAction = talked.Region!.Action!;
             AssertNative(nativeAction.Before.Spirit is { } beforeSpirit && nativeAction.After?.Spirit is { } afterSpirit &&
                 beforeSpirit != afterSpirit && summary!.IsVisibleInTree() &&
