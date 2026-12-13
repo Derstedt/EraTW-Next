@@ -19,7 +19,8 @@ internal sealed partial class EmueraConsole
 
     // Hooks capture values only. Journal append cannot call Godot or wait for a
     // consumer, including when deleteLine is nested under addDisplayLine's lock.
-    private void NextRecord(string kind, string text = "", int count = 0)
+    private void NextRecord(string kind, string text = "", int count = 0, ImmutableArray<KojoSpan>? spans = null,
+        NativeLineShape? line = null)
     {
         if (!NextBridge.IsRecording) return;
         // Boot-time clear happens before Process.State exists. Preserve that
@@ -28,7 +29,7 @@ internal sealed partial class EmueraConsole
         var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.CurrentLine : null;
         NextBridge.Record(kind, text, count, new NativeSource(
             code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
-            code?.ParentLabelLine?.LabelName ?? ""));
+            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line);
     }
 
     private void NextRecordLine(ConsoleDisplayLine line)
@@ -36,7 +37,9 @@ internal sealed partial class EmueraConsole
         if (NextBridge.IsRecording)
         {
             string text = LineText(line);
-            NextRecord("append", text);
+            var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
+            NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
+                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null);
             NativeRegion.Printed(text);
         }
     }

@@ -31,6 +31,7 @@ internal static partial class NativeRegion
 
     private static object? Read(string variable, params long[] indices) =>
         Read(GlobalStatic.IdentifierDictionary?.GetVariableToken(variable, null, false), indices);
+    internal static object? ReadValue(string variable, params long[] indices) => Read(variable, indices);
     private static long? Number(string variable, params long[] indices) => Read(variable, indices) as long?;
     private static string? Text(string variable, params long[] indices) => Read(variable, indices) as string;
     private static long? PrivateNumber(CalledFunction call, string name) =>

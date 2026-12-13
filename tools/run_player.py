@@ -25,7 +25,11 @@ def main() -> int:
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit native NPC input points bound to source revisions (JSON).")
     parser.add_argument("--region", type=Path, help="Opt-in, revision-bound TW region observation profile.")
+    parser.add_argument("--history-performance-preview", action="store_true",
+                        help="Show the optional H07 history view; requires a reviewed --region profile.")
     args = parser.parse_args()
+    if args.history_performance_preview and args.region is None:
+        parser.error("--history-performance-preview requires --region")
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
@@ -54,6 +58,8 @@ def main() -> int:
         options.append("--next-background-map=" + str(args.background_map.resolve(strict=True)))
     if args.region is not None:
         options.append("--next-region=" + str(args.region.resolve(strict=True)))
+    if args.history_performance_preview:
+        options.append("--next-h07-history-preview")
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

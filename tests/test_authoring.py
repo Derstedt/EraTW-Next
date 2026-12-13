@@ -114,7 +114,7 @@ class DocumentTests(unittest.TestCase):
                                  [line for _, _, line in spans])
 
     def test_function_index_preserves_duplicates_and_unicode_offsets(self):
-        raw = "\ufeff; @not_function\n@挨拶(ARG)\nPRINTL 🙂\n@挨拶\n".encode()
+        raw = "\ufeff; @not_function\n@挨拶(ARG)\nPRINTL 🙂\n@挨拶, ARG\n".encode()
         d = SourceDocument.load(raw)
         functions = d.functions()
         self.assertEqual([("挨拶", 0), ("挨拶", 1)],

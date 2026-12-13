@@ -12,7 +12,29 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(project, window=None):
+def history_fixture(script):
+    """Extend only the original W1 fixture; bind every annotation to its exact ERB line."""
+    talk = b"PRINTL The gardener says the river is calm today."
+    authored = [
+        (talk, "character", 2, "original"),
+        (b"PRINTL Evening mist hangs over the water.", "narrator", None, "unknown"),
+        (b"PRINTL An unlabelled ripple goes by.", None, None, None),
+        (b"PRINT [branch A]", "character", 2, "original"),
+        (b"PRINTL [branch B]", "narrator", None, "unknown"),
+    ]
+    lines = script.splitlines()
+    if lines.count(talk) != 1:
+        raise RuntimeError("Original W1 talk fixture changed; review the annotations.")
+    first = lines.index(talk) + 1
+    newline = b"\r\n" if b"\r\n" in script else b"\n"
+    source = script.replace(talk, newline.join(line for line, *_ in authored), 1)
+    annotations = [{"File": "ERB/MAIN.ERB", "Function": "COM300", "Line": first + i,
+                    "Voice": voice, "CharacterNumber": actor, "Disposition": disposition}
+                   for i, (_, voice, actor, disposition) in enumerate(authored) if voice is not None]
+    return source, {"Annotations": annotations}
+
+
+def run(project, window=None, kojo_history_preview=False):
     project = project.resolve()
     with tempfile.TemporaryDirectory(prefix="next-world-movement-") as folder:
         root = Path(folder)
@@ -27,16 +49,23 @@ def run(project, window=None):
         old = b"TARGET = 1"
         if script.count(old) != 1:
             raise RuntimeError("Original target setup changed; review this fixture.")
-        main.write_bytes(script.replace(old, b"TARGET = 0", 1))
+        script = script.replace(old, b"TARGET = 0", 1)
+        declaration = None
+        if kojo_history_preview:
+            script, declaration = history_fixture(script)
+        main.write_bytes(script)
         profile = root / "region.json"
-        profile.write_text(json.dumps({
-            "Adapter": "tw-a-4910", "Id": "original-neutral-W1",
-            "Files": {"ERB/MAIN.ERB": hashlib.sha256((game / "ERB/MAIN.ERB").read_bytes()).hexdigest()},
-        }), encoding="utf-8")
+        binding = {"Adapter": "tw-a-4910", "Id": "original-neutral-W1",
+                   "Files": {"ERB/MAIN.ERB": hashlib.sha256(script).hexdigest()}}
+        if declaration is not None:
+            binding["Kojo"] = declaration
+        profile.write_text(json.dumps(binding), encoding="utf-8")
         display = ["--resolution", window] if window else ["--headless"]
         args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-region=" + str(profile)]
+        if kojo_history_preview:
+            args.append("--next-h07-history-preview")
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
@@ -74,7 +103,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("--window", metavar="WIDTHxHEIGHT", help="Open the original fixture for manual play.")
+    parser.add_argument("--kojo-history-preview", action="store_true",
+                        help="Use the annotated original fixture and enable its optional history preview.")
     args = parser.parse_args()
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
-    run(args.project, args.window)
+    run(args.project, args.window, args.kojo_history_preview)

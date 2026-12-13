@@ -147,7 +147,7 @@ class SourceDocument:
         result: list[dict] = []
         occurrences: dict[str, int] = {}
         for line_number, (start, end, line) in enumerate(self.lines(), 1):
-            match = re.match(r"^[ \t]*@([^\s(;]+)", line)
+            match = re.match(r"^[ \t]*@([^\s(,;]+)", line)
             if not match:
                 continue
             name = match.group(1)

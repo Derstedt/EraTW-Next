@@ -203,6 +203,33 @@ try
         var entry = log.ReadPage(0)[0];
         Check(entry.Text == text && entry.Source?.Function == "口上", "Unicode/source was truncated.");
     });
+    Test("kojo_metadata_preserves_history_and_old_display_cursor", () =>
+    {
+        using var log = New();
+        var source = new KojoSource("ERB/ORIGINAL.ERB", 4, "SPEAK", 1, new string('A', 64));
+        var trace = new KojoTrace("enter", 1, 1, 1, null, 2, source, 7, "COMMAND", 300,
+            null, "unknown", "unknown");
+        log.Append("append", "before");
+        for (int i = 0; i < 130; i++) log.Append("kojo", kojo: trace);
+        log.Append("append", "after");
+        Check(log.ReadPage(1, 130).Count == 130 && log.ReadPage(1, 1)[0].Kojo == trace,
+            "Ordered semantic evidence disappeared.");
+        using var cursor = new PresentationCursor(log);
+        var seen = new List<string>();
+        var clock = Stopwatch.StartNew();
+        while (cursor.Position < log.Count)
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Metadata blocked display.");
+            if (cursor.TryTake(out var entry)) seen.Add(entry.Text);
+            else Thread.Sleep(1);
+        }
+        Check(seen.SequenceEqual(new[] { "before", "after" }) && cursor.Position == 132,
+            "Diagnostic records changed old display semantics or sequence identity.");
+        log.Append("kojo");
+        Throws<InvalidOperationException>(() => {
+            while (clock.Elapsed.TotalSeconds < 10) { cursor.TryTake(out _); Thread.Sleep(1); }
+        });
+    });
     Test("reopen_closed_session_and_reject_append", () =>
     {
         var log = New();

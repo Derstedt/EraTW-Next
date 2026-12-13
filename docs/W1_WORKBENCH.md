@@ -114,6 +114,19 @@ launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not
 touch it.
 
+To inspect the optional H07 role headings, append
+`--kojo-history-preview` to either original window command. Execute the
+original Talk action, return to the people page, open **回看刚才的原生记录**
+and toggle **演出预览**. Raw history is the default. A fully source-bound
+line with a reviewed voice may display **角色发言** or **旁白**; mixed, wrapped,
+unlabelled or incomplete lines keep their original form. This slice does not
+assign actor names, portraits or wardrobe, infer author intent, or change input.
+Without the preview flag, the same original command does not enable Kojo.
+For a separately reviewed local game and region profile containing the
+explicit H07 annotations, the launcher also accepts
+`--region <profile> --history-performance-preview`. The presentation switch
+does not configure the producer or send data to a network or model.
+
 The headless W1 check also saves using the original fixture menu, closes
 the first Godot process, and opens a separate process against the same
 isolated game copy. After an original **Load**, it checks the map and

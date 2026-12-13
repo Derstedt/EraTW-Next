@@ -17,8 +17,9 @@ public partial class NextWorkbench
     private Control? _historyReturnFocus;
     private bool ReadingHistory => _historyWindow is { Visible: true };
     private OptionButton _historySessions = null!;
-    private CheckButton _historyTechnical = null!;
-    private (string Narrative, string Trace)? _historyViews;
+    private CheckButton _historyTechnical = null!, _historyPerformancePreview = null!;
+    private bool _showHistoryPerformancePreview;
+    private (string Narrative, string Trace, string Preview)? _historyViews;
     private RichTextLabel _historyText = null!;
     private Label _historyLocation = null!;
     private readonly List<string> _historyPaths = new();
@@ -62,6 +63,14 @@ public partial class NextWorkbench
         };
         _historyTechnical.Toggled += _ => ApplyHistoryView();
         filters.AddChild(_historyTechnical);
+        _showHistoryPerformancePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview");
+        _historyPerformancePreview = new CheckButton
+        {
+            Name = "HistoryPerformancePreview", Text = "演出预览", Visible = _showHistoryPerformancePreview,
+            TooltipText = "仅对来源完整、已明确标注为角色发言或旁白的原句加标题。"
+        };
+        _historyPerformancePreview.Toggled += _ => ApplyHistoryView();
+        filters.AddChild(_historyPerformancePreview);
         _historyLocation = new Label { Text = "尚无记录" };
         layout.AddChild(_historyLocation);
         _historyText = new RichTextLabel
@@ -95,7 +104,7 @@ public partial class NextWorkbench
         back.Pressed += CloseHistory;
         row.AddChild(_historyPrevious); row.AddChild(_historyNext);
         row.AddChild(_historyLatest); row.AddChild(back);
-        _historyTabs = [_historySessions, _historyTechnical, _historyText, _historyPrevious, _historyNext,
+        _historyTabs = [_historySessions, _historyTechnical, _historyPerformancePreview, _historyText, _historyPrevious, _historyNext,
             _historyLatest, back];
         GetWindow().SizeChanged += ReflowHistory;
         ReflowHistory();
@@ -124,6 +133,7 @@ public partial class NextWorkbench
         _historyText.AddThemeFontSizeOverride("normal_font_size", _readingType);
         ReflowHistory();
         _historyTechnical.SetPressedNoSignal(false);
+        _historyPerformancePreview.SetPressedNoSignal(false);
         _historyWindow.Show();
         _historyText.GrabFocus();
         _ = RenderHistoryAsync(latest: offset is null, firstOverride: offset);
@@ -185,8 +195,41 @@ public partial class NextWorkbench
     private void ApplyHistoryView()
     {
         if (_historyViews is not { } views) return;
-        _historyText.Text = _historyTechnical.ButtonPressed ? views.Trace : views.Narrative;
+        _historyText.Text = _historyTechnical.ButtonPressed ? views.Trace :
+            _showHistoryPerformancePreview && _historyPerformancePreview.ButtonPressed ? views.Preview : views.Narrative;
         _historyText.ScrollToLine(0);
+    }
+
+    private static string PreviewHistoryLine(NativeEvent entry)
+    {
+        if (entry.Line is not { IsLogicalLine: true, IsLineEnd: true } ||
+            entry.KojoSpans is not { IsDefaultOrEmpty: false } spans || string.IsNullOrWhiteSpace(entry.Text))
+            return entry.Text;
+
+        // A role heading applies to one complete original line only. Mixed
+        // writers, unbound gaps or unsupported records fall back verbatim.
+        KojoVoice? voice = null;
+        int cursor = 0;
+        foreach (var span in spans)
+        {
+            if (span?.Context is not { Source: { } source, Voice: { } role } context)
+                return entry.Text;
+            var revision = source.Revision;
+            if (span.Start != cursor || span.Length <= 0 || span.Length > entry.Text.Length - cursor ||
+                span.OriginOffset < 0 ||
+                (cursor > 0 && char.IsLowSurrogate(entry.Text[cursor]) && char.IsHighSurrogate(entry.Text[cursor - 1])) ||
+                revision is null || revision.Length != 64 || !revision.All(Uri.IsHexDigit) ||
+                source.Line <= 0 || source.DefinitionLine <= 0 || context.Disposition is not ("original" or "unknown") ||
+                role.Evidence != "reviewed-exact-source-statement" ||
+                (role.Kind == "character" ? role.CharacterNumber is null or < 0 :
+                    role.Kind != "narrator" || role.CharacterNumber is not null) ||
+                (voice is not null && voice != role)) return entry.Text;
+
+            cursor += span.Length;
+            voice = role;
+        }
+        if (cursor != entry.Text.Length || voice is null) return entry.Text;
+        return (voice.Kind == "narrator" ? "〔旁白〕" : "〔角色发言〕") + "\n" + entry.Text;
     }
 
     private void UpdateHistoryNavigation(long offset, long count)
@@ -218,6 +261,7 @@ public partial class NextWorkbench
         string path = _historyPaths[_historySessions.Selected];
         var live = NextBridge.Journal;
         long first = firstOverride ?? _historyOffset;
+        bool showPreview = _showHistoryPerformancePreview;
         try
         {
             var result = await Task.Run(() =>
@@ -230,12 +274,14 @@ public partial class NextWorkbench
                 var page = journal.ReadPage(offset, HistoryPageSize);
                 // The reading view shows what was printed, including text later
                 // removed. It is not a replay of the final on-screen state.
-                string narrative = string.Join("\n", page.Where(e => e.Kind == "append").Select(e => e.Text));
+                var printed = page.Where(e => e.Kind == "append");
+                string narrative = string.Join("\n", printed.Select(e => e.Text));
+                string preview = showPreview ? string.Join("\n", printed.Select(PreviewHistoryLine)) : narrative;
                 string trace = string.Join("\n", page.Select(e =>
                     $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
                     (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +
                     (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
-                return (Offset: offset, Count: count, Length: page.Count, Narrative: narrative, Trace: trace);
+                return (Offset: offset, Count: count, Length: page.Count, Narrative: narrative, Trace: trace, Preview: preview);
             });
             if (request != _historyRequest || !IsInsideTree()) return;
             _historyOffset = result.Offset;
@@ -245,7 +291,8 @@ public partial class NextWorkbench
             _historyLocation.TooltipText = path;
             _historyViews = (
                 string.IsNullOrWhiteSpace(result.Narrative) ? "本页没有正文，可翻页或查看技术记录。" : result.Narrative,
-                result.Length == 0 ? "尚无记录。" : result.Trace);
+                result.Length == 0 ? "尚无记录。" : result.Trace,
+                string.IsNullOrWhiteSpace(result.Preview) ? "本页没有正文，可翻页或查看技术记录。" : result.Preview);
             ApplyHistoryView();
         }
         catch (Exception error)

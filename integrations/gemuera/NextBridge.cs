@@ -53,10 +53,12 @@ internal static class NextBridge
         journal.Append("begin");
     }
 
-    public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null, NativeFrame? state = null)
+    public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
+        NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
+        NativeLineShape? line = null)
     {
         if (IsRecording)
-            Journal!.Append(kind, text, count, source, state);
+            Journal!.Append(kind, text, count, source, state, kojo, spans, line);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
@@ -65,7 +67,7 @@ internal static class NextBridge
         var identity = console.NextIdentity();
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
         var frame = console.NextCapture(_session, ++_revision);
-        frame = frame with { Region = NativeRegion.Capture(frame) };
+        frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot() };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {
@@ -80,7 +82,7 @@ internal static class NextBridge
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
-        Record("state", state: frame with { Lines = ImmutableArray<string>.Empty });
+        Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
         global::EmueraThread.instance.PublishNextInput(frame);
     }
 

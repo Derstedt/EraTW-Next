@@ -164,6 +164,34 @@ public partial class NextWorkbench
             AssertNative(ReadingHistory && _historyOffset >= beforeTalk &&
                 _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal),
                 "The history shortcut missed the original conversation records.");
+            if (OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview"))
+            {
+                const string original = "The gardener says the river is calm today.";
+                const string narrator = "Evening mist hangs over the water.";
+                const string mixed = "[branch A][branch B]";
+                const string unknown = "An unlabelled ripple goes by.";
+                var preview = W1Button("HistoryPerformancePreview");
+                string raw = _historyText.Text;
+                AssertNative(raw.Contains(mixed, StringComparison.Ordinal) && raw.Contains(unknown, StringComparison.Ordinal) &&
+                    !raw.Contains("〔角色发言〕", StringComparison.Ordinal), "Raw history should remain the default.");
+                PressW1Button(preview);
+                AssertNative(preview.ButtonPressed &&
+                    _historyText.Text.Contains("〔角色发言〕\n" + original, StringComparison.Ordinal) &&
+                    _historyText.Text.Contains("〔旁白〕\n" + narrator, StringComparison.Ordinal) &&
+                    _historyText.Text.Contains("\n" + unknown + "\n" + mixed, StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("〔角色发言〕\n" + mixed, StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("〔旁白〕\n" + mixed, StringComparison.Ordinal),
+                    "Only fully source-bound original lines may get a role heading.");
+                PressW1Button(_historyTechnical);
+                AssertNative(_historyText.Text.Contains(original, StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("〔角色发言〕", StringComparison.Ordinal),
+                    "Technical history was overwritten by a display heading.");
+                PressW1Button(_historyTechnical);
+                PressW1Button(preview);
+                AssertNative(_historyText.Text == raw && NextBridge.Latest?.RequestId == talked.RequestId,
+                    "Toggling role presentation changed the raw record or consumed input.");
+                GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedPlain=true rawRestored=true sameWait=true");
+            }
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
