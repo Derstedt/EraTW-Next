@@ -285,5 +285,222 @@ class Pro03PracticeTests(unittest.TestCase):
             self.assertTrue(client.close())
 
 
+class Pro03LifecycleTests(unittest.TestCase):
+    """State-machine fault injection; actual windows remain the ui_smoke evidence."""
+    def test_panel_timer_ownership_close_and_nested_reply(self):
+        import queue
+        import tkinter as tk
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+        from integrations.kojo.pro03.panel import Panel
+
+        def panel():
+            value = Panel.__new__(Panel)
+            value.window, value.status, value.client = Mock(), Mock(), Mock()
+            value.client.close.return_value = True
+            value._poll_after, value._layout_after = "poll", "layout"
+            value.closed = value.busy = False
+            value.pending_operation = "read"
+            value._sync = Mock()
+            value._discard_ok = Mock(return_value=True)
+            value._replies = queue.Queue()
+            return value
+
+        for mode in ("close", "destroy", "child-destroy", "cancel", "writer", "nested-writer"):
+            with self.subTest(mode=mode):
+                value = panel()
+                if mode == "destroy":
+                    value._destroyed(SimpleNamespace(widget=value.window))
+                elif mode == "child-destroy":
+                    value._destroyed(SimpleNamespace(widget=object()))
+                else:
+                    if mode == "cancel":
+                        value._discard_ok.return_value = False
+                    if mode == "writer":
+                        value.busy, value.pending_operation = True, "apply"
+                    if mode == "nested-writer":
+                        def start_write():
+                            value.busy, value.pending_operation = True, "restore"
+                            return True
+                        value._discard_ok.side_effect = start_write
+                    value.close(force=(mode == "writer"))
+                if mode in {"close", "destroy"}:
+                    self.assertTrue(value.closed)
+                    self.assertEqual([call("layout"), call("poll")], value.window.after_cancel.call_args_list)
+                    self.assertIsNone(value._poll_after)
+                    self.assertIsNone(value._layout_after)
+                    self.assertTrue(value.close(force=True))  # Idempotent, no new Tk calls.
+                    self.assertEqual(2, value.window.after_cancel.call_count)
+                    with patch("integrations.kojo.pro03.panel.threading.Thread") as thread:
+                        value._submit("read", lambda _: None)
+                        thread.assert_not_called()
+                else:
+                    self.assertFalse(value.closed)
+                    value.window.after_cancel.assert_not_called()
+                    value.window.destroy.assert_not_called()
+                    value.client.close.assert_not_called()
+
+        value = panel()
+        value.busy = True
+        value._replies.put((lambda result: value.close(force=True), {}, None))
+        value._poll()  # Closing inside the reply must not schedule another poll.
+        self.assertTrue(value.closed)
+        value.window.after.assert_not_called()
+        value._sync.assert_not_called()
+        self.assertEqual([call("layout")], value.window.after_cancel.call_args_list)
+        value._poll()
+        value.window.after.assert_not_called()
+
+        value = panel()
+        def bad_callback(result):
+            raise tk.TclError("original callback failure")
+        value._replies.put((bad_callback, {}, None))
+        with self.assertRaisesRegex(tk.TclError, "original callback failure"):
+            value._poll()
+        value.window.after.assert_not_called()  # Do not hide/retry a Tcl error.
+        value.window.after_cancel.side_effect = tk.TclError("cancel failed")
+        with self.assertRaisesRegex(tk.TclError, "cancel failed"):
+            value.close(force=True)
+
+        # A discard modal can destroy its owner before returning False.
+        for action in ("navigate", "line"):
+            with self.subTest(nested_close=action):
+                value = panel()
+                value.nav, value.source, value.view = Mock(), Mock(), Mock()
+                value.nav.selection.return_value = ["new"]
+                value.source.selection.return_value = ["line-2"]
+                value.current_nav, value.line = "old", 1
+                def destroy_in_modal():
+                    value.closed = True
+                    return False
+                value._discard_ok.side_effect = destroy_in_modal
+                (value._navigate if action == "navigate" else value._select_line)()
+                value.nav.exists.assert_not_called()
+                value.nav.selection_set.assert_not_called()
+                value.source.selection_set.assert_not_called()
+
+        value = panel()
+        value.closed = True
+        with patch("integrations.kojo.pro03.panel.AuthorClient") as client:
+            value.open_practice(Path("never-created"))
+            value.open_workspace(Path("never-opened"))
+            client.assert_not_called()
+            client.new_practice.assert_not_called()
+
+    def test_confirmation_backend_cancellation_timeout_and_error(self):
+        import contextlib
+        import io
+        import tkinter as tk
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock, call
+        from integrations.kojo.pro03.ui_smoke import _Confirmation, SmokeBlocked
+
+        def make(backend="x11", *, owner=".", title="确认写入原创练习稿", manual=False):
+            timers, record = {}, []
+            window = MagicMock()
+            window.__str__.return_value = "."
+            def after(delay, callback):
+                handle = f"timer-{len(timers)}"
+                timers[handle] = callback
+                return handle
+            window.after.side_effect = after
+            window.after_cancel.side_effect = lambda handle: timers.pop(handle)
+            def tcl(*args):
+                if args == ("tk", "windowingsystem"):
+                    return backend
+                if args[:2] == ("winfo", "exists"):
+                    return 1
+                if args[:2] == ("wm", "transient"):
+                    return owner
+                if args[:2] == ("wm", "title"):
+                    return title
+                if args == (".__tk__messagebox.yes", "invoke"):
+                    return None
+                raise AssertionError(args)
+            window.tk.call.side_effect = tcl
+            button = Mock()
+            panel = SimpleNamespace(window=window, closed=False, save_button=button)
+            def close(force=False):
+                panel.closed = True
+                return True
+            panel.close = Mock(side_effect=close)
+            def drive():
+                for _ in range(3):
+                    if not timers:
+                        break
+                    handle = next(iter(timers))
+                    timers.pop(handle)()
+            button.invoke.side_effect = drive
+            driver = _Confirmation(panel, button, "yes", record, manual=manual)
+            return driver, panel, timers, record
+
+        for backend in ("win32", "aqua"):
+            with self.subTest(backend=backend):
+                driver, panel, timers, record = make(backend)
+                with self.assertRaisesRegex(SmokeBlocked, "manual-confirmations"):
+                    driver.run()
+                panel.save_button.invoke.assert_not_called()
+                panel.window.after.assert_not_called()
+                self.assertFalse(timers)
+                self.assertFalse(record)
+                driver, panel, timers, record = make(backend, manual=True)
+                with contextlib.redirect_stderr(io.StringIO()) as prompts:
+                    driver.run()  # Boundary double, NOT evidence of a native-window click.
+                self.assertIn("MANUAL", prompts.getvalue())
+                self.assertEqual("manual", record[0]["mode"])
+                self.assertNotIn("answer", record[0])
+                panel.window.after.assert_not_called()
+
+        driver, panel, timers, record = make()
+        driver.run()
+        self.assertEqual("x11-owned-dialog", record[0]["mode"])
+        self.assertFalse(timers)
+        self.assertIsNone(driver.handle)
+        self.assertFalse(driver.active)
+        self.assertIn(call(".__tk__messagebox.yes", "invoke"), panel.window.tk.call.call_args_list)
+
+        for mode in ("early-return", "destroyed", "wrong-owner", "wrong-title", "tcl-error"):
+            with self.subTest(mode=mode):
+                driver, panel, timers, record = make(
+                    owner=".other" if mode == "wrong-owner" else ".",
+                    title="unrelated" if mode == "wrong-title" else "确认写入原创练习稿")
+                if mode == "early-return":
+                    panel.save_button.invoke.side_effect = lambda: None
+                elif mode == "destroyed":
+                    drive = panel.save_button.invoke.side_effect
+                    def destroy_then_drive():
+                        panel.closed = True
+                        drive()
+                    panel.save_button.invoke.side_effect = destroy_then_drive
+                elif mode == "tcl-error":
+                    original_call = panel.window.tk.call.side_effect
+                    def broken_call(*args):
+                        if args[:2] == ("winfo", "exists"):
+                            raise tk.TclError("original dialog error")
+                        return original_call(*args)
+                    panel.window.tk.call.side_effect = broken_call
+                error = tk.TclError if mode == "tcl-error" else AssertionError
+                with patch("integrations.kojo.pro03.ui_smoke.time.monotonic", side_effect=[0, 0, 4]), \
+                        self.assertRaises(error):
+                    driver.run()
+                self.assertFalse(timers)
+                self.assertFalse(driver.active)
+                self.assertIsNone(driver.handle)
+                self.assertFalse(record)
+                self.assertNotIn(call(".__tk__messagebox.yes", "invoke"), panel.window.tk.call.call_args_list)
+
+
+        # A Tcl failure after startup must never be mislabeled as a missing display.
+        from integrations.kojo.pro03 import ui_smoke
+        for error, expected in ((tk.TclError("late Tcl failure"), 1),
+                                (SmokeBlocked("no display"), 2)):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(ui_smoke, "exercise", side_effect=error), \
+                    patch.object(sys, "argv", ["ui_smoke"]), \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(expected, ui_smoke.main())
+            self.assertIn("FAILED:" if expected == 1 else "BLOCKED:", output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

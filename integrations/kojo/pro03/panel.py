@@ -24,6 +24,8 @@ class Panel:
         self.current_nav = ""
         self.busy = self.closed = self.loading = False
         self.pending_operation = ""
+        self._poll_after: str | None = None
+        self._layout_after: str | None = None
         self.last_proposal: dict | None = None
         self.proposal_fields: dict | None = None
         self.restore_fields: dict | None = None
@@ -153,8 +155,30 @@ class Panel:
         self.replacement.trace_add("write", self._edited)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self._sync()
-        window.after_idle(lambda: panes.sashpos(0, 300))
-        window.after(25, self._poll)
+        window.bind("<Destroy>", self._destroyed, add="+")
+        self._layout_after = window.after_idle(self._layout)
+        self._poll_after = window.after(25, self._poll)
+
+    def _layout(self):
+        self._layout_after = None
+        if not self.closed:
+            self.panes.sashpos(0, 300)
+
+    def _cancel_callbacks(self):
+        # Cancel only our timers, while the Tcl interpreter is still available.
+        for field in ("_layout_after", "_poll_after"):
+            handle = getattr(self, field)
+            setattr(self, field, None)
+            if handle is not None:
+                self.window.after_cancel(handle)
+
+    def _destroyed(self, event):
+        # Descendant Destroy events also reach this binding; they are not a close.
+        if event.widget is self.window:
+            self.closed = True
+            self._cancel_callbacks()
+            if self.client is not None:
+                self.client.close()  # The existing client never kills an active writer.
 
     @staticmethod
     def _text(parent, height=12):
@@ -183,10 +207,15 @@ class Panel:
                 self.replacement.get() != self.view.lines[self.line].content)
 
     def _discard_ok(self) -> bool:
-        return not self.dirty() or messagebox.askyesno(
+        if self.closed:
+            return False
+        accepted = not self.dirty() or messagebox.askyesno(
             "未保存缓冲", "这会丢弃当前未保存改动，磁盘不会改变。继续吗？", parent=self.window)
+        return accepted and not self.closed
 
     def _sync(self):
+        if self.closed:
+            return
         active = not self.busy
         self.choose_button.configure(state="normal" if active else "disabled")
         self.practice_button.configure(state="normal" if active else "disabled")
@@ -204,7 +233,7 @@ class Panel:
             self.path or self.restore_fields or self.last_receipt) else "disabled")
 
     def _submit(self, operation, callback, **fields):
-        if self.busy or self.client is None:
+        if self.closed or self.busy or self.client is None:
             return
         self.busy = True
         self.pending_operation = operation
@@ -223,6 +252,7 @@ class Panel:
         threading.Thread(target=work, name="pro03-author-cli", daemon=False).start()
 
     def _poll(self):
+        self._poll_after = None
         if self.closed:
             return
         try:
@@ -252,15 +282,18 @@ class Panel:
                     self.tabs.select(self.receipt_tab)
             else:
                 callback(result)
-            self._sync()
-        self.window.after(25, self._poll)
+            if not self.closed:
+                self._sync()
+        # A reply callback can close the window, including from a nested event loop.
+        if not self.closed:
+            self._poll_after = self.window.after(25, self._poll)
 
     def choose(self):
         if self.busy or not self._discard_ok():
             return
         path = filedialog.askdirectory(title="选择有权读取的独立作者副本，不要选择游戏原件",
                                        parent=self.window, mustexist=True)
-        if path and messagebox.askyesno(
+        if not self.closed and path and messagebox.askyesno(
                 "只读打开", "确认这是独立作者副本且你有权本地读取。\n本操作不授权保存或外发内容。",
                 parent=self.window):
             self.open_workspace(Path(path))
@@ -285,12 +318,12 @@ class Panel:
             return
         path = filedialog.asksaveasfilename(title="输入不存在的新目录名；只复制原创练习稿",
                                            parent=self.window, confirmoverwrite=True)
-        if path and messagebox.askyesno("新建原创副本", "仅此新目录在本次窗口中获准练习保存/恢复。\n"
+        if not self.closed and path and messagebox.askyesno("新建原创副本", "仅此新目录在本次窗口中获准练习保存/恢复。\n"
                                        "不读取私人稿，不覆盖已有目录。继续吗？", parent=self.window):
             self.open_practice(Path(path))
 
     def open_practice(self, path: Path):
-        if self.busy:
+        if self.closed or self.busy:
             return
         try:
             self._open_client(AuthorClient.new_practice(path))
@@ -299,7 +332,7 @@ class Panel:
             self.last_error = error
 
     def open_workspace(self, path: Path):
-        if self.busy:
+        if self.closed or self.busy:
             return
         try:
             self._open_client(AuthorClient(path))
@@ -323,10 +356,11 @@ class Panel:
             self._index()
 
     def _codec_changed(self, _event=None):
-        if self.busy:
+        if self.closed or self.busy:
             return
         if not self._discard_ok():
-            self.codec.set(self.active_codec)
+            if not self.closed:
+                self.codec.set(self.active_codec)
             return
         self.active_codec = self.codec.get()
         if self.client:
@@ -371,12 +405,14 @@ class Panel:
                 self.nav_items[child] = (item, i)
 
     def _navigate(self, _event=None):
+        if self.closed:
+            return
         selected = self.nav.selection()
         if self.busy or not selected or selected[0] == self.current_nav:
             return
         key = selected[0]
         if not self._discard_ok():
-            if self.nav.exists(self.current_nav):
+            if not self.closed and self.nav.exists(self.current_nav):
                 self.nav.selection_set(self.current_nav)
             return
         record, function = self.nav_items[key]
@@ -415,6 +451,8 @@ class Panel:
         self.status.set(view.reason or "完整片段已读入；点击要改的一行。其他内容原样保留。")
 
     def _select_line(self, _event=None):
+        if self.closed:
+            return
         selected = self.source.selection()
         if self.busy or self.view is None or not selected:
             return
@@ -422,7 +460,7 @@ class Panel:
         if line == self.line:
             return
         if not self._discard_ok():
-            if self.line is not None:
+            if not self.closed and self.line is not None:
                 self.source.selection_set(f"line-{self.line}")
             return
         self.line = line
@@ -476,7 +514,7 @@ class Panel:
         self._submit("propose", proposed, **fields)
 
     def save(self):
-        if (self.busy or not self.client or not self.client.writable or self.write_blocked
+        if (self.closed or self.busy or not self.client or not self.client.writable or self.write_blocked
                 or not self.last_proposal or not self.proposal_fields):
             return
         fields, proposal = self.proposal_fields, self.last_proposal
@@ -485,7 +523,9 @@ class Panel:
                 f"当前 revision：{fields['expected_revision']}\n提议 revision：{proposal['revision']}\n"
                 "仅保存当前完整差异；外部变化将被拒绝。确认吗？", parent=self.window):
             return
-        # Modal dialogs run a nested event loop: re-check the exact reviewed object.
+        # Modal dialogs run a nested event loop: re-check lifetime and reviewed object.
+        if self.closed:
+            return
         if self.last_proposal is not proposal or self.proposal_fields is not fields:
             self.status.set("确认期间提议已失效；未提交保存。")
             return
@@ -507,7 +547,7 @@ class Panel:
         self._submit("apply", saved, **fields)
 
     def restore(self):
-        if (self.busy or not self.client or not self.client.writable or self.write_blocked
+        if (self.closed or self.busy or not self.client or not self.client.writable or self.write_blocked
                 or not self.restore_fields):
             return
         fields = self.restore_fields
@@ -516,7 +556,7 @@ class Panel:
                 f"当前必须为：{fields['expected_revision']}\n恢复备份：{fields['backup_revision']}\n"
                 "这会写入磁盘，成功后丢弃未保存缓冲；冲突不自动覆盖。确认吗？", parent=self.window):
             return
-        if self.restore_fields is not fields or self.busy:
+        if self.closed or self.restore_fields is not fields or self.busy:
             return
 
         def restored(result):
@@ -573,13 +613,22 @@ class Panel:
         self._put(self.handoff_text, text)
 
     def close(self, force=False):
+        if self.closed:
+            return True
         if self.busy and self.pending_operation in WRITE_OPERATIONS:
             self.status.set("写入请求仍在执行；不会因关闭窗口杀死写入进程，请待收据返回后关闭。")
             return False
         if not force and not self._discard_ok():
-            return
+            return self.closed
+        if self.closed:
+            return True
+        # The discard dialog can process callbacks. Do not cancel a newly started write.
+        if self.busy and self.pending_operation in WRITE_OPERATIONS:
+            self.status.set("确认关闭期间已开始写入；请待收据返回后关闭。")
+            return False
         if self.client and not self.client.close():
             return False
         self.closed = True
+        self._cancel_callbacks()
         self.window.destroy()
         return True
