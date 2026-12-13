@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench : Control
@@ -27,7 +28,8 @@ public partial class NextWorkbench : Control
     private Exception? _presentationFailure;
     private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
     // Keep only the reviewed display identity, not full interpreter trace or TARGET.
-    private readonly record struct ScreenLine(string Raw, string? RolePreview, long Sequence, StageVoice? Voice);
+    private readonly record struct ScreenLine(string Raw, string? RolePreview, long Sequence, StageVoice? Voice,
+        string? MenuPreview);
     private readonly LinkedList<ScreenLine> _screen = new();
     private bool _showLiveRoles, _startWithLiveRoles;
     private long _cursor, _submittedRevision = -1;
@@ -328,7 +330,7 @@ public partial class NextWorkbench : Control
                 StageVoice? voice = null;
                 var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry, out voice) : entry.Text;
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
-                    entry.Sequence, voice));
+                    entry.Sequence, voice, ModernMenuText(entry)));
                 break;
             case "clear": _screen.Clear(); break;
             case "remove":
@@ -381,6 +383,22 @@ public partial class NextWorkbench : Control
         }
     }
 
+    private static string? ModernMenuText(NativeEvent entry)
+    {
+        if (entry.MenuBreaks is not { IsDefaultOrEmpty: false } breaks) return null;
+        var text = new StringBuilder();
+        int start = 0;
+        foreach (int end in breaks)
+        {
+            if (end <= start || end >= entry.Text.Length ||
+                (char.IsHighSurrogate(entry.Text[end - 1]) && char.IsLowSurrogate(entry.Text[end])))
+                return null;
+            text.Append(entry.Text, start, end - start).Append(" · ");
+            start = end;
+        }
+        return text.Append(entry.Text, start, entry.Text.Length - start).ToString();
+    }
+
     private void RenderScreen()
     {
         // Bound visible layout work, not source/history retention.
@@ -390,7 +408,7 @@ public partial class NextWorkbench : Control
             lines.Add($"〔角色发言 · {speaker}〕\n{newest.Value.Raw}");
         for (var node = lines.Count > 0 ? _screen.Last?.Previous : _screen.Last;
             node is not null && lines.Count < 200; node = node.Previous)
-            lines.Add(showRoles ? node.Value.RolePreview ?? node.Value.Raw : node.Value.Raw);
+            lines.Add((showRoles ? node.Value.RolePreview : null) ?? node.Value.MenuPreview ?? node.Value.Raw);
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);

@@ -656,6 +656,15 @@ public partial class NextWorkbench
             GetWindow().Size = startSize;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             GD.Print("ERATW_W1_ACTION_RAIL:PASS nativeOwnsInput=true sameWait=true focusRestored=true");
+            AssertNative(ReadEvents(NextBridge.Journal!).Any(e => e.Kind == "append" &&
+                e.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal)),
+                "W1_MENU_RAW_CHANGED: fixture must preserve the original unseparated journal text.");
+            AssertNative(_transcript.Text.Contains("Move · Inspect people · Save · Load", StringComparison.Ordinal)
+                && !_transcript.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal)
+                && NextBridge.Latest is { } sameMenu && sameMenu.RequestId == first.RequestId &&
+                sameMenu.Receipt == first.Receipt && sameMenu.DecisionId == first.DecisionId,
+                "W1_MENU_UNSEPARATED: modern reading must separate native button labels without a new decision.");
+            GD.Print("ERATW_W1_MENU_READING:PASS separated=true rawPreserved=true sameWait=true");
             AssertNative(FindChild("OfflineReviewOpen", true, false) is null,
                 "Default play must not create an offline review button.");
             if (first.Kojo is null)
