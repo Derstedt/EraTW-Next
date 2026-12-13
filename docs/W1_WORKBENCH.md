@@ -102,7 +102,11 @@ uses the original menu's label and hands any extra steps back to the same
 native surface. Unknown affordances remain in the original menu. Choosing a
 target never runs this command; submission does not name a speaker, imply
 that the action settled, or predict any cost. The original history retains
-transient dialogue even when native code clears the current menu.
+transient dialogue even when native code clears the current menu. When a
+workbench-started conversation returns, the people page can show changed
+player readings at the native call boundary. A pending wait, missing value,
+or a later load does not supply an observation. These are not costs or a
+claim about later settlement.
 
 ### Snow: original H04 window
 After compose, C# build and the usual Godot asset import, set `GODOT_BIN`

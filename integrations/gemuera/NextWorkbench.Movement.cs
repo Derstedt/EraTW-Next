@@ -35,6 +35,7 @@ public partial class NextWorkbench
         bar.AddChild(_depart);
         BuildTargetAction(bar);
         host.AddChild(bar);
+        BuildConversationObservation(host);
     }
 
     private void ResetMovementWorld()

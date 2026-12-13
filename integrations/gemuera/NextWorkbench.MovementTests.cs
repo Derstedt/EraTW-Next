@@ -645,6 +645,9 @@ public partial class NextWorkbench
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
             AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
+            var summary = FindChild("RecentConversationObservation", true, false) as Label;
+            AssertNative(summary is not null && !summary.Visible,
+                "The native interaction observation did not start empty.");
             PressW1Button(W1Button("ConfirmObservedConversation"));
             bool livePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
             long? liveRequest = null;
@@ -653,6 +656,7 @@ public partial class NextWorkbench
                 var pause = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
                     f.RequestId != chosen.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
                 await WaitForPresentationAsync(pause);
+                AssertNative(!summary!.Visible, "An authored WAIT was mistaken for an observed result.");
                 await TestW1LiveSceneRailAsync(pause, riverArt);
                 AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
                     _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
@@ -721,6 +725,15 @@ public partial class NextWorkbench
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
                 "A previous native scene still occupied the rail after returning to exploration.");
+            var nativeAction = talked.Region!.Action!;
+            AssertNative(nativeAction.Before.Spirit is { } beforeSpirit && nativeAction.After?.Spirit is { } afterSpirit &&
+                beforeSpirit != afterSpirit && summary!.IsVisibleInTree() &&
+                summary.Text.Contains("原生返回时", StringComparison.Ordinal) &&
+                summary.Text.Contains($"玩家精神：调用前 {beforeSpirit}，返回时 {afterSpirit}", StringComparison.Ordinal) &&
+                !summary.Text.Contains("结算", StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                "The returned interaction did not show the actual observed player state without implying settlement.");
+            GD.Print("ERATW_W1_CONVERSATION_OBSERVED:PASS masterValues=true nativeReturn=true sameWait=true");
             var jump = W1Button("RecentConversationHistory");
             PressW1Button(jump);
             var deadline = System.Diagnostics.Stopwatch.StartNew();

@@ -6,9 +6,10 @@ using Godot;
 public partial class NextWorkbench
 {
     private sealed record ConversationBookmark(Guid Session, string Decision,
-        PresentationJournal Journal, long Offset, long? Request = null, bool Ready = false);
+        PresentationJournal Journal, long Offset, long? Request = null, bool Ready = false, long? ObservationWait = null);
     private ConversationBookmark? _conversationBookmark;
     private Button _conversationHistory = null!;
+    private Label _conversationObservation = null!;
 
     private void BuildConversationHistoryAction(HBoxContainer bar)
     {
@@ -16,6 +17,17 @@ public partial class NextWorkbench
             Visible = false, FocusMode = FocusModeEnum.All };
         _conversationHistory.Pressed += JumpToConversationHistory;
         bar.AddChild(_conversationHistory);
+    }
+
+    private void BuildConversationObservation(VBoxContainer host)
+    {
+        _conversationObservation = new Label
+        {
+            Name = "RecentConversationObservation", Visible = false,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart, MouseFilter = MouseFilterEnum.Ignore
+        };
+        WorkbenchSurface.Label(_conversationObservation, WorkbenchSurface.WorldInk, WorkbenchSurface.World);
+        host.AddChild(_conversationObservation);
     }
 
     private void AdvanceConversationHistory(NativeFrame frame)
@@ -41,7 +53,9 @@ public partial class NextWorkbench
         // A receipt tells us which request was handled, not what any text
         // means. This merely bookmarks the already-ordered native journal.
         if (mark.Request is { } request && frame.Region?.Action is { Function: "COM300", After: not null } action &&
-            action.RequestId == request) mark = mark with { Ready = true };
+            action.RequestId == request)
+            mark = mark with { Ready = true, ObservationWait = mark.ObservationWait ??
+                (frame.RequestId >= 0 ? frame.RequestId : (long?)null) };
         else if (mark.Ready)
         {
             _conversationBookmark = null;
@@ -56,6 +70,31 @@ public partial class NextWorkbench
         _conversationHistory.Visible = _worldPage == WorldPage.People &&
             _conversationBookmark is { Ready: true } mark &&
             mark.Session == _shown?.SessionId && ReferenceEquals(mark.Journal, NextBridge.Journal);
+
+        var observation = _conversationHistory.Visible ? DescribeConversationObservation() : "";
+        _conversationObservation.Text = observation;
+        _conversationObservation.Visible = observation.Length != 0;
+    }
+
+    private string DescribeConversationObservation()
+    {
+        var live = NextBridge.Latest;
+        if (_conversationBookmark is not { Request: { } request, ObservationWait: { } wait } ||
+            _shown is not { Ended: false, Region: { Status: "observed",
+                Action: { Function: "COM300", Progress: "function-returned", After: { } after } action } } shown ||
+            action.RequestId != request || shown.RequestId != wait || live?.SessionId != shown.SessionId ||
+            live.RequestId != shown.RequestId || live.Revision != shown.Revision)
+            return "";
+
+        // Values at two native observation points, not a cost, an actor's
+        // identity, or any promise about later authored settlement.
+        static string Change(string label, long? before, long? after) =>
+            before is { } earlier && after is { } returned && earlier != returned
+                ? $"{label}：调用前 {NativeNumber(earlier)}，返回时 {NativeNumber(returned)}" : "";
+        string energy = Change("玩家体力", action.Before.Energy, after.Energy);
+        string spirit = Change("玩家精神", action.Before.Spirit, after.Spirit);
+        if (energy.Length == 0 && spirit.Length == 0) return "";
+        return "原生返回时 · " + (energy.Length == 0 ? spirit : spirit.Length == 0 ? energy : $"{energy}；{spirit}");
     }
 
     private void JumpToConversationHistory()

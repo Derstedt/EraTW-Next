@@ -55,6 +55,8 @@ public partial class NextWorkbench
         // Move the actual native world away from the saved position before
         // loading. Reopening an unchanged menu would not prove rollback.
         PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(FindChild("RecentConversationObservation", true, false) is not Label { Visible: true },
+            "A prior call's player readings survived the next original decision after Save.");
         PressW1Button(W1Button("WorldBack"));
         if (W1ObservedBackdrop)
         {
@@ -115,6 +117,7 @@ public partial class NextWorkbench
         RequireW1SharedBackdrop("PeopleSceneImage", restoredArt);
         AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId is null &&
             FindChild("RecentConversationHistory", true, false) is not Button { Visible: true } &&
+            FindChild("RecentConversationObservation", true, false) is not Label { Visible: true } &&
             NextBridge.Latest?.RequestId == restored.RequestId,
             "Warm load revived an obsolete person selection or recent-conversation shortcut.");
         PressW1Button(W1Button("WorldBack"));
