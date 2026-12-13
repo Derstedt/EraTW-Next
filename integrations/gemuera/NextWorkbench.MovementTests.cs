@@ -61,10 +61,16 @@ public partial class NextWorkbench
             AssertNative(_worldRoster.InspectedName == "Gardener" &&
                 NextBridge.Latest?.RequestId == arrived.RequestId, "Viewing a real projected actor advanced the VM.");
             Press(ButtonByName("WorldOriginal"));
+            var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
+            long beforeTalk = journal.Count;
             EmueraThread.instance.Input("300", true);
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
-                f.RequestId != arrived.RequestId && f.FunctionName == "MENU" && Transcript(f).Contains("The gardener says the river is calm today."));
+                f.RequestId != arrived.RequestId && f.FunctionName == "MENU" &&
+                f.Region?.Action is { Function: "COM300", Progress: "function-returned" });
             await WaitForPresentationAsync(talked);
+            AssertNative(ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
+                e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
+                "Native dialogue did not reach the ordered journal before the menu cleared it.");
             Press(ButtonByName("InlineNativeToggle"));
             Press(ButtonByName("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
