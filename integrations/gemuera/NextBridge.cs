@@ -67,7 +67,8 @@ internal static class NextBridge
         var identity = console.NextIdentity();
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
         var frame = console.NextCapture(_session, ++_revision);
-        frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot() };
+        frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
+            ContentEpoch = NativeKojo.ContentEpoch };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {

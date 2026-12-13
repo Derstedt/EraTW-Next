@@ -39,6 +39,7 @@ internal static class NativeKojo
     private static Call? _last;
     private static long? _settledRequest;
 
+    internal static long ContentEpoch => _epoch;
     internal static bool Enabled => _enabled && NextBridge.IsOwnerThread;
     internal static Call? Current => !Enabled ? null : GlobalStatic.Process?.State?.NextRegionCalls
         .LastOrDefault(c => c.NextKojoCall?.Epoch == _epoch)?.NextKojoCall;
@@ -96,14 +97,21 @@ internal static class NativeKojo
 
     internal static void Enter(CalledFunction called, UserDefinedFunctionArgument? args)
     {
-        if (!Enabled) return;
-        string name = called.CurrentLabel.LabelName.ToUpperInvariant();
-        if (name is "SYSTEM_TITLE" or "EVENTFIRST" or "EVENTLOAD")
+        if (!NextBridge.IsOwnerThread) return;
+        string label = called.CurrentLabel.LabelName;
+        // Lifecycle identity remains observable without enabling detailed kojo tracing.
+        // LOAD can keep the same VM SessionId; resource readers must discard that old epoch.
+        if (label.Equals("SYSTEM_TITLE", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("EVENTFIRST", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("EVENTLOAD", StringComparison.OrdinalIgnoreCase))
         {
-            if (_last is { } previous) Emit(Trace(previous, "reset", Source(called.CurrentLabel), boundary: name));
+            if (_enabled && _last is { } previous)
+                Emit(Trace(previous, "reset", Source(called.CurrentLabel), boundary: label.ToUpperInvariant()));
             _epoch++; _last = null; _settledRequest = null;
             return;
         }
+        if (!_enabled) return;
+        string name = label.ToUpperInvariant();
         var parent = GlobalStatic.Process.State.NextRegionCalls
             .LastOrDefault(c => !ReferenceEquals(c, called) && c.NextKojoCall?.Epoch == _epoch)?.NextKojoCall;
         // A fixed adapter scope, not a general hook language. Helpers use the real stack.

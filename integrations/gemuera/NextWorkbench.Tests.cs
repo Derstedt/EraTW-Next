@@ -459,6 +459,8 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
+            await TestResourceWorkingSetAsync(frame);
+            frame = await TestNativeResourceLoopAsync(frame);
             frame = await TestWorldNavigationAsync(frame);
             await TestBackdropCompositionAsync(frame, portrait: false);
             await TestAppearancePersistenceAsync(frame);
@@ -539,15 +541,17 @@ public partial class NextWorkbench
                 f.SessionId != nextMenu.SessionId);
             var initial = frame;
             await AssertBackdropAsync(frame, new Color("#c0382c"));
-            var lateA = _backdropProfile is { } profile
-                ? ReadBackdrop(new BackdropJob(_backdropGeneration, System.IO.Path.Combine(profile.Folder, "a.png")))
+            using var lateA = _backdropProfile is { } profile
+                ? await System.Threading.Tasks.Task.Run(() => new BackdropWorkingSet(0, 0).Read(
+                    new(_backdropGeneration, System.IO.Path.Combine(profile.Folder, "a.png")),
+                    new System.Collections.Generic.HashSet<string>(), default))
                 : null;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             await AssertBackdropAsync(frame, new Color("#245ca0"));
             await TestBackdropCompositionAsync(frame, portrait: true);
             if (lateA is not null)
             {
-                AssertNative(lateA.Bytes is not null, "Stale result test has no actual A pixels.");
+                AssertNative(lateA.Image is not null && lateA.Digest is not null, "Stale result test has no actual A pixels.");
                 var current = _localBackdrop.Texture;
                 ApplyBackdropResult(lateA);
                 AssertNative(ReferenceEquals(current, _localBackdrop.Texture), "Late A replaced current B.");

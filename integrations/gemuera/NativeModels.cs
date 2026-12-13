@@ -19,6 +19,9 @@ internal sealed record NativeFrame(
     public NativeRegionFrame? Region { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public KojoState? Kojo { get; init; }
+    // Private display-context generation, not game state or a public schema field.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long ContentEpoch { get; init; }
     public long ButtonGeneration { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }
