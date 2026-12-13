@@ -7,6 +7,28 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestW1EncounterRouteAsync(NativeFrame encounter)
+    {
+        var original = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(_inlineNativeNotice.IsVisibleInTree() &&
+                _inlineNativeNotice.Text.Contains("出发：Lantern room", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains("目的地：Riverside", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains("尚未确认到达", StringComparison.Ordinal) &&
+                !_inlineNativeNotice.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
+                _readingRail.GetGlobalRect().Grow(1).Encloses(_inlineNativeNotice.GetGlobalRect()) &&
+                _native.HasFocus() && !_native.InputSuspended && _stageTitle.Text == "Lantern room" &&
+                NextBridge.Latest?.RequestId == encounter.RequestId && NextBridge.Latest?.Receipt == encounter.Receipt,
+                $"The real original encounter lost planned-route context, layout or native input at {size}.");
+        }
+        GetWindow().Size = original;
+        for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GD.Print("ERATW_W1_ENCOUNTER_ROUTE:PASS origin=true intendedNotArrived=true nativeFocus=true twoSizes=true");
+    }
+
     private async Task<NativeFrame> TestW1ArrivalContextAsync(NativeFrame arrival)
     {
         PressW1Button(W1Button("WorldOriginal"));

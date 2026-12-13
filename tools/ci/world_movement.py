@@ -109,7 +109,7 @@ def original_backdrop_profile(root):
 
 
 def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False):
-    scenes = ["atlas", "people", "options"]
+    scenes = ["atlas", "encounter", "people", "options"]
     if include_reading:
         scenes.append("reading")
     if include_portrait:

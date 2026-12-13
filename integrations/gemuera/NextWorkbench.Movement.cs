@@ -9,7 +9,8 @@ using Godot;
 public partial class NextWorkbench
 {
     private sealed record ExitIntent(Guid Session, string Decision, RegionPosition Origin, RegionCandidate Candidate);
-    private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision, string Value);
+    private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision,
+        RegionPosition Origin, RegionCandidate Candidate);
     private ExitSubmission? _recentExitSubmission;
     private MapView? _lastObservedMap;
     private Guid _observedSession;
@@ -86,7 +87,7 @@ public partial class NextWorkbench
         AdvanceConversationHistory(frame);
         ObserveTargetSelection(frame);
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
-            ? "途中 · 当前选择由原生处理"
+            ? EncounterRouteNotice(frame) ?? "途中 · 当前选择由原生处理"
             : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
             : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
         if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
@@ -99,16 +100,42 @@ public partial class NextWorkbench
         UpdateTargetAction();
     }
 
+    private static bool MatchesExitReceipt(ExitSubmission sent, NativeInputReceipt receipt) =>
+        receipt is { Origin: "external", IntentId: not null } &&
+        receipt.SessionId == sent.Session && receipt.RequestId == sent.Request &&
+        receipt.Revision == sent.Revision && receipt.DecisionId == sent.Decision &&
+        receipt.Value == sent.Candidate.Value;
+
+    private string? EncounterRouteNotice(NativeFrame frame)
+    {
+        if (_recentExitSubmission is not { } sent || frame.Ended || frame.SessionId != sent.Session ||
+            frame.Region is not { Status: "observed", Movement: {
+                Function: "SKIP_MOVE", Progress: "in-progress", After: null,
+                Before.Position: { Area: { } area, Room: { } room } origin, Destination: { } destination } moving } ||
+            frame.Receipt is not { Outcome: "handled" } receipt || !MatchesExitReceipt(sent, receipt) ||
+            moving.RequestId != sent.Request || area != sent.Origin.Area || room != sent.Origin.Room ||
+            sent.Candidate.Area != area || sent.Candidate.Room != destination)
+            return null;
+
+        // This is the label of the choice the player confirmed, not a
+        // prediction that the original program will reach this destination.
+        static bool SafeLabel(string value) => value.Length is > 0 and <= 64 &&
+            !value.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029' ||
+                char.GetUnicodeCategory(character) == UnicodeCategory.Format);
+        string from = ObservedTravelPlace(origin);
+        string to = sent.Candidate.Label.Trim();
+        if (!SafeLabel(from) || !SafeLabel(to)) return null;
+        return $"途中 · 尚未确认到达\n出发：{from}   目的地：{to}\n当前选择由原生处理。";
+    }
+
     private bool IsObservedExitExpired(NativeFrame frame)
     {
         if (_recentExitSubmission is not { } sent || frame.Ended || frame.SessionId != sent.Session)
             return false;
         // Only a refusal for this exact workbench submission can explain
         // why nothing began. Nothing here resends it or changes position.
-        return frame.Receipt is { Origin: "external", Outcome: "stale-before-consumption",
-            Progress: "rejected-or-failed", IntentId: not null } refusal &&
-            refusal.SessionId == sent.Session && refusal.RequestId == sent.Request &&
-            refusal.Revision == sent.Revision && refusal.DecisionId == sent.Decision && refusal.Value == sent.Value;
+        return frame.Receipt is { Outcome: "stale-before-consumption", Progress: "rejected-or-failed" } refusal &&
+            MatchesExitReceipt(sent, refusal);
     }
 
     private bool _previewOriginalW1Portrait;
@@ -293,7 +320,7 @@ public partial class NextWorkbench
         // observations, not the requested destination, for later display.
         _submittedExit = intent.Decision;
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
-            intent.Decision, intent.Candidate.Value);
+            intent.Decision, intent.Origin, intent.Candidate);
         _exitIntent = null;
         _explorationReturn = new(WorldPage.Atlas, latest.SessionId, latest.RequestId, latest.DecisionId);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);

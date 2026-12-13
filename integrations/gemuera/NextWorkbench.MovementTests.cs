@@ -592,9 +592,13 @@ public partial class NextWorkbench
             if (W1ObservedBackdrop)
                 AssertNative(ReferenceEquals(_localBackdrop.Texture, lanternArt),
                     "A selected destination loaded while the original encounter still awaited input.");
+            await TestW1EncounterRouteAsync(encounter);
+            await CaptureW1SurfaceAsync(capture, "encounter", _inlineNativeNotice);
             EmueraThread.instance.Input("1", true);
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
+            AssertNative(!_inlineNativeNotice.Text.Contains("目的地：Riverside", StringComparison.Ordinal),
+                "A real arrival retained its earlier unconfirmed encounter route.");
             var riverArt = await RequireW1BackdropAsync(arrived, 256);
             await TestW1ArrivalRevealAsync(arrived, riverArt);
             PressW1Button(W1Button("InlineNativeToggle"));
