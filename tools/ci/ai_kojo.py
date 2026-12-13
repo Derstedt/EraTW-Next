@@ -17,6 +17,7 @@ import threading
 import time
 
 from tools.ai.context import Slot, canonical, live_guard
+from tools.ai.budget import Limits, SharedBudget
 from tools.authoring.document import SourceDocument
 from tools.content.catalog import build
 from tools.ci.hybrid_ai import Sidecar, check, http_reply, ProviderTests
@@ -46,7 +47,10 @@ class KojoAIProbe:
                     hashlib.sha256(source).hexdigest(), coverage="empty")
         self.profile.write_text(canonical({"namespace": "original-A01-event-only",
             "slot": asdict(slot), "character_notes": "Neutral original riverside conversation."}), encoding="utf-8")
-        self.binding = ["--database", str(self.database), "--profile", str(self.profile)]
+        self.budget = SharedBudget(folder/"ai-budget.sqlite", "original-A01-A03")
+        self.budget.configure(Limits(max_calls=4, max_output_tokens=256), expected_revision=0)
+        self.binding = ["--database", str(self.database), "--profile", str(self.profile),
+                        "--budget-database", str(self.budget.path), "--budget-account", self.budget.account]
         self.cases, self.requests = [], 0
         self.last_selection = None
         self.sample = None
@@ -191,8 +195,12 @@ class KojoAIProbe:
                 else:
                     check(sidecar.ask(execution=selection, manual=True)["status"] == expected and not requests,
                           "Manual request overrode protected or unknown native intent.")
-                ledger = sidecar.ask(operation="status")["ledger"]
-                check(ledger["attempts"] == len(requests), "Request accounting differs.")
+                status = sidecar.ask(operation="status")
+                check(status["ledger"]["attempts"] == len(requests), "Request accounting differs.")
+                check(status["shared_budget"]["charged_or_reserved"]["calls"] == self.requests+len(requests),
+                      "A fresh AI process reset shared account usage.")
+                if expected == "generated":
+                    check(reply["budget"]["state"] == "settled", "Reported usage did not settle the reservation.")
             finally:
                 sidecar.close()
             request_count = len(requests)
@@ -299,6 +307,9 @@ class KojoAIProbe:
                 check(repeated["status"] == "fallback" and repeated["error"] == "stale" and len(requests) == 1,
                       "Old event identity was accepted or retried after restore.")
                 self.requests += len(requests)
+                check(result["budget"]["state"] == "settled" and
+                      self.budget.status()["charged_or_reserved"]["calls"] == self.requests,
+                      "Native LOAD or discarded text refunded a sent model request.")
             finally:
                 release.set()
                 thread.join(timeout=16)
@@ -310,6 +321,7 @@ class KojoAIProbe:
               "Incomplete native AI/client acceptance.")
         return {"actualVm": True, "independentJsonl": True, "localHttpRequests": self.requests,
                 "cloudRequests": 0, "lateRestoreRejected": True,
+                "sharedBudget": self.budget.status(),
                 "scope": "original event-only approvals; not persistent memory or cloud model quality",
                 "cases": self.cases, "sample": self.sample,
                 "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True,

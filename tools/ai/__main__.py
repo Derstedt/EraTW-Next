@@ -16,7 +16,8 @@ from tools.native_client import NativeClient
 from .context import Slot, canonical, parse_json
 from .execution import ExecutionSelection
 from .library import approve
-from .providers import Provider, ProviderConfig
+from .providers import Provider, ProviderConfig, ProviderFailure
+from .budget import SharedBudget, Limits
 from .runtime import HybridRuntime, Policy
 
 
@@ -30,7 +31,7 @@ def serve(args) -> int:
         policy = Policy(args.mode, args.network, args.allow_npc_choices,
                         args.allow_player_choices, args.max_calls, args.max_output_budget)
         # Classic mode does not even open optional profiles, keys, catalogs or providers.
-        profile, provider, slot = {}, None, None
+        profile, provider, slot, budget = {}, None, None, None
         if policy.mode != "classic":
             if args.profile is None or args.database is None:
                 raise ValueError("Non-classic modes require an installed profile and catalog.")
@@ -42,7 +43,12 @@ def serve(args) -> int:
             catalog = Catalog(args.database)
             if policy.network and policy.mode != "offline" and args.provider is not None:
                 provider = Provider(ProviderConfig(**load(args.provider)))
-        runtime = HybridRuntime(NativeClient(args.native_endpoint), catalog, policy, provider, args.library)
+            if policy.network and policy.mode != "offline":
+                if bool(args.budget_database) != bool(args.budget_account):
+                    raise ValueError("Provide both shared budget database and account.")
+                if args.budget_database is not None:
+                    budget = SharedBudget(args.budget_database, args.budget_account)
+        runtime = HybridRuntime(NativeClient(args.native_endpoint), catalog, policy, provider, args.library, budget)
         for line in sys.stdin:
             try:
                 request = parse_json(line)
@@ -50,7 +56,8 @@ def serve(args) -> int:
                     raise ValueError("Expected JSON object.")
                 operation = request.get("operation", "narrate")
                 if operation == "status" and set(request) == {"operation"}:
-                    result = {"status": "ready", "policy": asdict(policy), "ledger": asdict(runtime.ledger)}
+                    result = {"status": "ready", "policy": asdict(policy), "ledger": asdict(runtime.ledger),
+                              "shared_budget": budget.status() if budget is not None else None}
                 else:
                     if (operation not in {"narrate", "decide", "bake"} or
                             set(request) - {"operation", "manual", "retry", "memory", "execution"}):
@@ -63,7 +70,7 @@ def serve(args) -> int:
                         bake=operation == "bake", execution=(ExecutionSelection(**request["execution"])
                             if "execution" in request else None))
                 print(canonical(result), flush=True)
-            except (AuthoringError, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
+            except (AuthoringError, ProviderFailure, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
                 print(canonical({"status": "invalid_request", "error": getattr(exc, "code", type(exc).__name__),
                                  "effects": "none"}), flush=True)
         return 0
@@ -78,13 +85,15 @@ def main() -> int:
         stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("serve", help="Serial JSONL; cumulative budgets live for this process.")
+    run = commands.add_parser("serve", help="Serial JSONL; optional shared account budget plus per-process ceilings.")
     run.add_argument("--native-endpoint", type=Path, required=True)
     run.add_argument("--mode", choices=("classic", "offline", "manual", "gaps"), default="classic")
     run.add_argument("--database", type=Path)
     run.add_argument("--profile", type=Path)
     run.add_argument("--provider", type=Path)
     run.add_argument("--library", type=Path)
+    run.add_argument("--budget-database", type=Path, help="Existing local shared allowance ledger; never a save file.")
+    run.add_argument("--budget-account", help="Trusted non-secret account label shared by creation and play.")
     run.add_argument("--network", action="store_true", help="Permit sending selected source and state to this endpoint.")
     run.add_argument("--allow-npc-choices", action="store_true")
     run.add_argument("--allow-player-choices", action="store_true")
@@ -101,8 +110,39 @@ def main() -> int:
     proposal.add_argument("--start", type=int, required=True, help="First byte of complete literal PRINTL line(s).")
     proposal.add_argument("--end", type=int, required=True, help="End byte, including original newline.")
     proposal.add_argument("--encoding")
+    for name in ("budget-configure", "budget-status", "budget-reconcile", "budget-cancel-unsent"):
+        budget_cmd = commands.add_parser(name, help="Local operator accounting; never a model operation.")
+        budget_cmd.add_argument("--database", type=Path, required=True)
+        budget_cmd.add_argument("--account", required=True)
+        if name == "budget-configure":
+            budget_cmd.add_argument("--expected-revision", type=int, required=True)
+            budget_cmd.add_argument("--window-seconds", type=int, required=True)
+            budget_cmd.add_argument("--max-calls", type=int, required=True)
+            budget_cmd.add_argument("--max-input-bytes", type=int, required=True)
+            budget_cmd.add_argument("--max-output-budget", type=int, required=True)
+        elif name == "budget-status":
+            budget_cmd.add_argument("--first", type=int, default=0)
+            budget_cmd.add_argument("--limit", type=int, default=50)
+        else:
+            budget_cmd.add_argument("--reservation", required=True)
+            if name == "budget-reconcile":
+                budget_cmd.add_argument("--usage", type=Path, required=True,
+                                        help="Verified provider counters, not a generated estimate.")
     args = parser.parse_args()
     try:
+        if args.command.startswith("budget-"):
+            budget = SharedBudget(args.database, args.account)
+            if args.command == "budget-configure":
+                result = budget.configure(Limits(args.window_seconds, args.max_calls,
+                    args.max_input_bytes, args.max_output_budget), expected_revision=args.expected_revision)
+            elif args.command == "budget-status":
+                result = budget.status(first=args.first, limit=args.limit)
+            elif args.command == "budget-reconcile":
+                result = budget.settle(args.reservation, load(args.usage))
+            else:
+                result = budget.cancel(args.reservation)
+            print(canonical(result))
+            return 0
         if args.command == "serve":
             return serve(args)
         if args.command == "propose-kojo":
@@ -113,7 +153,7 @@ def main() -> int:
         destination = approve(load(args.draft), args.reviewed_id, args.library)
         print(canonical({"status": "approved", "artifact": destination.name, "effects": "none"}))
         return 0
-    except (AuthoringError, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
+    except (AuthoringError, ProviderFailure, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
         # Do not print endpoint secrets, request content or provider error bodies.
         print(canonical({"status": "error", "error": getattr(exc, "code", type(exc).__name__)}))
         return 1

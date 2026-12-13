@@ -2,9 +2,9 @@ name: Real gEmuera integration
 on:
   push:
     branches: [feat/foundation-integration, feat/T13-native-presentation]
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -74,10 +74,16 @@ jobs:
           path: .local/resource-working-set.jsonl
           if-no-files-found: warn
           retention-days: 7
+      - name: Require both resource reports on success
+        run: |
+          $reports = Get-Content -LiteralPath .local/resource-working-set.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($kind in 'ERATW_RESOURCE_NATIVE', 'ERATW_RESOURCE_WORKING_SET') {
+            if ($reports.kind -notcontains $kind) { throw "Missing resource evidence: $kind" }
+          }
       - name: Execute actual MCP, guarded choice, timed redisplay and native restart
         run: python tools/ci/native_control.py .local/gemuera
-      - name: Execute offline/default and AI decisions through real ERB settlement
-        run: python tools/ci/hybrid_ai.py .local/gemuera
+      - name: Execute native AI decisions and author/play shared last allowance
+        run: python -c "import json; from pathlib import Path; from tools.ci.hybrid_ai import run; Path('.local/a03-shared-budget.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
       - name: Execute original region, interrupted travel, visible people and native settlement
         run: python tools/ci/region_projection.py .local/gemuera
 
@@ -93,11 +99,20 @@ jobs:
           path: .local/h07-original.json
           if-no-files-found: error
           retention-days: 7
-      - name: Execute evidence-bound AI narration, offline review reuse and late LOAD rejection
+      - name: Execute evidence-bound narration, shared budget, offline reuse and late LOAD rejection
         run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/a01-original.json').write_text(json.dumps(run(Path('.local/gemuera'), exercise_ai=True), ensure_ascii=False), encoding='utf-8')"
+      - name: Require nonempty A01 and A03 evidence before upload
+        run: |
+          foreach ($path in '.local/a01-original.json', '.local/a03-shared-budget.json') {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+              throw "Missing or empty evidence: $path"
+            }
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: a01-original-${{ github.run_id }}
-          path: .local/a01-original.json
+          path: |
+            .local/a01-original.json
+            .local/a03-shared-budget.json
           if-no-files-found: error
           retention-days: 7
