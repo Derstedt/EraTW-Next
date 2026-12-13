@@ -1,0 +1,467 @@
+"""PRO05 file-operation checks plus explicit Windows execution checks.
+
+Executable-looking bytes below are ORIGINAL STRUCTURAL STAND-INS. No fixture
+binary is executed, shipped or evidence that an actual runtime can start.
+"""
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.release.pro05 import stage as s
+
+
+def pe(machine: int = 0x8664) -> bytes:
+    data = bytearray(128)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:68] = b"PE\0\0"
+    struct.pack_into("<H", data, 68, machine)
+    return bytes(data)  # Deliberately NOT a valid, runnable executable.
+
+
+def snapshot(path: Path) -> dict:
+    return {p.relative_to(path).as_posix(): p.read_bytes()
+            for p in path.rglob("*") if p.is_file()}
+
+
+class StageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="pro05_")
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.sources = {name: self.home / ("original " + name) for name in s.COMPONENTS}
+        for path in self.sources.values():
+            path.mkdir()
+        self.target = self.home / "中文 trial"
+        self.review = self.home / "local-review.json"
+        self.exe = "Godot Console.exe"
+        project = self.sources["project"]
+        for source in (s.ROOT / "integrations/gemuera").rglob("*"):
+            if not source.is_file():
+                continue
+            rel = source.relative_to(s.ROOT / "integrations/gemuera").as_posix()
+            data = source.read_bytes()
+            if rel.startswith("fixture/"):
+                data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
+            self.put("project", "Next/" + rel, data)
+        self.put("project", "Next/fixture/resources/probe.png", s.fixture_image())
+        self.put("project", "project.godot",
+                 b'[application]\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
+        managed = {p.relative_to(project).as_posix(): s.digest(p)
+                   for p in (project / "Next").rglob("*") if p.is_file()}
+        self.put("project", ".next-overlay.json", s.encoded({"upstream": s.PIN, "files": managed}))
+        for name in [s.ASSEMBLY + ".dll", "GEmuera.Core.dll", "GodotSharp.dll"]:
+            self.put("project", s.BUILD + "/" + name, b"Original managed-file stand-in, never executed.")
+        deps = {"runtimeTarget": {"name": ".NETCoreApp,Version=v8.0"},
+                "targets": {".NETCoreApp,Version=v8.0": {
+                    "Example/1.0": {"runtime": {"GEmuera.Core.dll": {}}, "runtimeTargets": {
+                        "runtimes/win-x64/native/example.dll": {"rid": "win-x64", "assetType": "native"},
+                        "runtimes/linux-x64/native/example.so": {"rid": "linux-x64", "assetType": "native"}}}}}}
+        self.put("project", s.BUILD + "/" + s.ASSEMBLY + ".deps.json", s.encoded(deps))
+        self.put("project", s.BUILD + "/runtimes/win-x64/native/example.dll", pe())
+        self.put("godot", self.exe, pe())
+        self.put("godot", "GodotSharp/Api/Debug/GodotSharp.dll", b"Original API stand-in.")
+        self.put("godot", "GodotSharp/Api/Debug/GodotPlugins.dll", b"Original loader stand-in.")
+        self.put("godot", "GodotSharp/Api/Debug/GodotPlugins.runtimeconfig.json",
+                 s.encoded({"runtimeOptions": {"framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}}}))
+        self.put("dotnet", "dotnet.exe", pe())
+        self.put("dotnet", "host/fxr/8.0.10/hostfxr.dll", pe())
+        for name in ("coreclr.dll", "hostpolicy.dll", "System.Private.CoreLib.dll"):
+            self.put("dotnet", "shared/Microsoft.NETCore.App/8.0.10/" + name, pe())
+        self.approve()
+
+    def put(self, component: str, relative: str, data: bytes):
+        path = self.sources[component] / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def approve(self):
+        report, _ = s.preflight(self.sources, self.target, self.exe, reserve=0)
+        review = report["review_template"]
+        for item in review["components"].values():
+            item.update(decision="approved-local-use",
+                        evidence="Original synthetic test stand-ins and repository originals; NOT engine approval.")
+        self.review.write_bytes(s.encoded(review))
+
+    def run_stage(self, **kwargs):
+        return s.stage(self.sources, kwargs.pop("target", self.target), self.exe,
+                       kwargs.pop("review", self.review), reserve=0, **kwargs)
+
+    def assert_code(self, report: dict, code: int, error: str | None = None):
+        self.assertEqual(code, report["exit_code"], report["errors"])
+        if error:
+            self.assertIn(error, {item["code"] for item in report["errors"]})
+
+    def test_default_dry_run_zero_writes_and_not_runtime_pass(self):
+        before = snapshot(self.home)
+        report = self.run_stage()
+        self.assert_code(report, 0)
+        self.assertEqual("ready-for-local-copy", report["status"])
+        self.assertEqual("not-run", report["runtime_execution"])
+        self.assertFalse(report["distribution_allowed"])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+
+    def test_no_approval_no_write_even_with_apply(self):
+        report = self.run_stage(review=None, apply=True)
+        self.assert_code(report, 2, "review-required")
+        self.assertFalse(self.target.exists())
+        self.assertTrue(all(x["decision"] == "unknown" for x in report["review_template"]["components"].values()))
+
+    def test_unknown_and_empty_evidence_cannot_be_approved(self):
+        for decision, evidence in [("unknown", "unresolved"), ("approved-local-use", " ")]:
+            with self.subTest(decision=decision, evidence=evidence):
+                data = s.read_json(self.review)
+                data["components"]["godot"].update(decision=decision, evidence=evidence)
+                self.review.write_bytes(s.encoded(data))
+                self.assert_code(self.run_stage(apply=True), 2, "unapproved-component")
+                self.assertFalse(self.target.exists())
+
+    def test_review_is_bound_to_exact_inventory(self):
+        self.put("godot", "approved-then-edited.txt", b"new file")
+        self.assert_code(self.run_stage(apply=True), 2, "unapproved-component")
+        self.assertFalse(self.target.exists())
+
+    def test_apply_is_repeatable_under_chinese_and_space_paths(self):
+        before = {k: snapshot(v) for k, v in self.sources.items()}
+        first = self.run_stage(apply=True)
+        self.assert_code(first, 0)
+        second_target = self.home / "第二次 independent copy"
+        second = self.run_stage(target=second_target, apply=True)
+        self.assert_code(second, 0)
+        self.assertEqual(snapshot(self.target), snapshot(second_target))
+        self.assertFalse((self.target / s.INCOMPLETE).exists())
+        self.assertEqual(before, {k: snapshot(v) for k, v in self.sources.items()})
+        ready = s.read_json(self.target / s.READY)
+        for name, expected in ready["files"].items():
+            self.assertEqual(expected["sha256"], s.digest(self.target / name))
+        self.assertEqual(s.SCOPE, ready["scope"])
+
+    def test_existing_install_and_empty_directory_are_never_reused(self):
+        self.target.mkdir()
+        old = self.target / "old-save.txt"
+        old.write_bytes(b"keep the old installation exactly")
+        before = snapshot(self.target)
+        self.assert_code(self.run_stage(apply=True), 3, "target-exists")
+        self.assertEqual(before, snapshot(self.target))
+        empty = self.home / "existing empty"
+        empty.mkdir()
+        self.assert_code(self.run_stage(target=empty, apply=True), 3, "target-exists")
+        self.assertEqual([], list(empty.iterdir()))
+
+    def test_space_shortage_is_before_any_write(self):
+        old = self.home / "old-install"
+        old.mkdir()
+        (old / "save.txt").write_bytes(b"original old save")
+        before = snapshot(self.home)
+        usage = shutil._ntuple_diskusage(100, 100, 0)
+        with patch.object(s.shutil, "disk_usage", return_value=usage):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 4, "insufficient-space")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+        volume = report["space_by_volume"][0]
+        self.assertEqual(0, volume["source_added_bytes"])
+        self.assertGreater(volume["required_bytes"], 0)
+
+    def test_missing_framework_refuses_without_falling_back_to_system_runtime(self):
+        (self.sources["dotnet"] / "shared/Microsoft.NETCore.App/8.0.10/coreclr.dll").unlink()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-framework")
+        self.assertFalse(self.target.exists())
+
+    def test_missing_declared_windows_native_dependency(self):
+        (self.sources["project"] / s.BUILD / "runtimes/win-x64/native/example.dll").unlink()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-dependency")
+        self.assertFalse(self.target.exists())
+
+    def test_architecture_mismatch_is_not_accepted(self):
+        self.put("godot", self.exe, pe(0x14c))
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "not-windows-x64")
+        self.assertFalse(self.target.exists())
+
+    def test_runtime_config_disable_requires_exact_patch(self):
+        name = "GodotSharp/Api/Debug/GodotPlugins.runtimeconfig.json"
+        self.put("godot", name, s.encoded({"runtimeOptions": {
+            "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}, "rollForward": "Disable"}}))
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "missing-framework")
+
+    def test_missing_runtime_config_and_hostfxr_are_reported(self):
+        (self.sources["godot"] / "GodotSharp/Api/Debug/GodotPlugins.runtimeconfig.json").unlink()
+        (self.sources["dotnet"] / "host/fxr/8.0.10/hostfxr.dll").unlink()
+        report = self.run_stage()
+        self.assert_code(report, 2, "missing-runtime-config")
+        self.assertIn("missing-hostfxr", {x["code"] for x in report["errors"]})
+
+
+    def test_missing_godot_loader_is_not_a_usable_runtime(self):
+        (self.sources["godot"] / "GodotSharp/Api/Debug/GodotPlugins.dll").unlink()
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-runtime")
+        self.assertFalse(self.target.exists())
+
+    def test_console_wrapper_requires_its_real_engine(self):
+        self.exe = "Godot_v4.7-stable_mono_win64_console.exe"
+        self.put("godot", self.exe, pe())
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-runtime")
+        self.assertFalse(self.target.exists())
+        self.put("godot", "Godot_v4.7-stable_mono_win64.exe", pe())
+        self.approve()
+        self.assert_code(self.run_stage(), 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell execution requires Windows")
+    def test_powershell_integrity_acceptance_and_rejection(self):
+        # Interpret the real script under both Windows shells. CheckOnly MUST
+        # never execute the deliberately non-runnable structural PE stand-ins.
+        shells = [shutil.which("powershell.exe"), shutil.which("pwsh.exe")]
+        self.assertTrue(all(shells), "Install Windows PowerShell 5.1 and PowerShell 7 for this check")
+        before = {k: snapshot(v) for k, v in self.sources.items()}
+        for index, shell in enumerate(shells):
+            with self.subTest(shell=Path(shell).name):
+                target = self.home / ("中文 空格 trial " + str(index))
+                self.assert_code(self.run_stage(target=target, apply=True), 0)
+                command = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                           str(target / s.LAUNCHER), "-CheckOnly"]
+                def invoke(expected):
+                    result = subprocess.run(command, capture_output=True, encoding="utf-8",
+                                            errors="replace", timeout=30, check=False)
+                    self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                    return result.stdout
+                copied = snapshot(target)
+                self.assertIn("PRO05_PRECHECK_OK", invoke(0))
+                self.assertEqual(copied, snapshot(target))  # Also no userdata/cache creation.
+                victim = target / "dotnet/dotnet.exe"
+                original = victim.read_bytes()
+                for damage in ("changed", "missing", "incomplete", "empty-inventory"):
+                    with self.subTest(damage=damage):
+                        record = (target / s.READY).read_bytes()
+                        if damage == "changed":
+                            victim.write_bytes(b"unexpected changed original stand-in")
+                        elif damage == "missing":
+                            victim.unlink()
+                        elif damage == "incomplete":
+                            (target / s.INCOMPLETE).write_text("not complete", encoding="utf-8")
+                        else:
+                            value = s.read_json(target / s.READY)
+                            value["files"] = {}
+                            (target / s.READY).write_bytes(s.encoded(value))
+                        damaged = snapshot(target)
+                        self.assertNotIn("PRO05_PRECHECK_OK", invoke(2))
+                        self.assertEqual(damaged, snapshot(target))
+                        victim.write_bytes(original)
+                        (target / s.INCOMPLETE).unlink(missing_ok=True)
+                        (target / s.READY).write_bytes(record)
+                self.assertIn("PRO05_PRECHECK_OK", invoke(0))
+                self.assertEqual(copied, snapshot(target))
+        self.assertEqual(before, {k: snapshot(v) for k, v in self.sources.items()})
+        print("PRO05_POWERSHELL:PASS shells=5.1,7 paths=unicode-space damage=4 integrityOnly=true")
+
+    def test_fixed_original_fixture_cannot_be_replaced(self):
+        self.put("project", "Next/fixture/ERB/MAIN.ERB", b"; unreviewed replacement")
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "overlay-mismatch")
+        self.assertFalse(self.target.exists())
+
+    def test_generated_original_import_sidecars_are_retained_not_new_scripts(self):
+        self.put("project", "Next/NextWorkbench.cs.uid", b"uid://originaltest123\n")
+        self.put("project", "Next/fixture/resources/probe.png.import",
+                 b'[remap]\npath="res://.godot/imported/probe.ctex"\n')
+        self.put("project", ".godot/imported/probe.ctex", b"original import stand-in")
+        self.approve()
+        self.assert_code(self.run_stage(), 0)
+        bad = self.put("project", "Next/unreviewed.cs.uid", b"uid://unreviewed123\n")
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+        bad.unlink()
+        self.put("project", "Next/NextWorkbench.cs.uid", b"not a Godot UID")
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+
+    def test_missing_referenced_resource_is_not_silently_removed(self):
+        self.put("project", "example.tscn", b'[ext_resource type="FontFile" path="res://missing-font.ttf" id="1"]\n')
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
+        self.assertFalse(self.target.exists())
+
+    def test_unknown_upstream_is_blocked(self):
+        self.put("project", ".next-overlay.json", s.encoded({"upstream": "unknown", "files": {"Next/x": "x"}}))
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "upstream-mismatch")
+
+    def test_sdk_and_build_files_are_explicitly_excluded(self):
+        self.put("dotnet", "sdk/9.0.100/dotnet.dll", b"original SDK stand-in")
+        self.put("project", "example.csproj", b"<Project/>")
+        self.put("project", "obj/example.tmp", b"intermediate")
+        self.put("godot", "GodotSharp/Tools/example.dll", b"editor tooling")
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 0)
+        self.assertIn("sdk", report["components"]["dotnet"]["excluded_build_only"])
+        self.assertFalse((self.target / "dotnet/sdk").exists())
+        self.assertFalse((self.target / "project/example.csproj").exists())
+        self.assertFalse((self.target / "godot/GodotSharp/Tools").exists())
+
+    def test_private_material_in_runtime_selection_is_rejected(self):
+        for name in ["test.sav", "test.sav.backup", ".env", "endpoint.json", "private.7Z", "ERB/PRIVATE.ERB"]:
+            with self.subTest(name=name):
+                path = self.put("project", name, b"original forbidden-file test bytes")
+                try:
+                    self.assert_code(self.run_stage(apply=True), 2, "invalid-input")
+                    self.assertFalse(self.target.exists())
+                finally:
+                    path.unlink()
+
+    def test_distribution_is_always_blocked(self):
+        self.assert_code(self.run_stage(apply=True, distribution=True), 2, "distribution-blocked")
+        self.assertFalse(self.target.exists())
+
+    def test_invalid_approval_json_is_not_a_traceback(self):
+        self.review.write_text('{"scope":"one","scope":"two"}')
+        self.assert_code(self.run_stage(apply=True), 2, "invalid-input")
+        self.assertFalse(self.target.exists())
+
+    def test_invalid_portable_names_and_traversal(self):
+        for name in ["../x.exe", "/x.exe", "C:/x.exe", "con.exe", "a/../x", "a\\x", "a./x", "a//x"]:
+            with self.subTest(name=name):
+                report = s.stage(self.sources, self.target, name, self.review, apply=True)
+                self.assert_code(report, 2, "invalid-input")
+                self.assertFalse(self.target.exists())
+
+    def test_case_collisions_are_rejected(self):
+        a = self.put("project", "Case.txt", b"A")
+        b = self.sources["project"] / "case.TXT"
+        if b.exists():
+            # A case-insensitive host already cannot create the colliding entry.
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            return
+        b.write_bytes(b"B")
+        self.assert_code(self.run_stage(apply=True), 2, "invalid-input")
+        self.assertFalse(self.target.exists())
+
+    def test_source_target_overlap_is_blocked(self):
+        target = self.sources["project"] / "trial"
+        self.assert_code(self.run_stage(target=target, apply=True), 2, "overlapping-paths")
+        self.assertFalse(target.exists())
+
+    def test_interrupted_copy_leaves_only_new_incomplete_directory(self):
+        before = {k: snapshot(v) for k, v in self.sources.items()}
+        old = self.home / "old"
+        old.mkdir()
+        (old / "data.txt").write_bytes(b"old installation")
+        def fail(source, target):
+            target.write(b"partial")
+            raise OSError(errno.ENOSPC, "original injected disk-full failure")
+        with patch.object(s.shutil, "copyfileobj", side_effect=fail):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 5, "copy-failed")
+        self.assertTrue((self.target / s.INCOMPLETE).exists())
+        self.assertFalse((self.target / s.READY).exists())
+        self.assertFalse((self.target / s.LAUNCHER).exists())
+        self.assertEqual(b"old installation", (old / "data.txt").read_bytes())
+        self.assertEqual(before, {k: snapshot(v) for k, v in self.sources.items()})
+
+    def test_input_added_during_copy_never_becomes_ready(self):
+        copy = shutil.copyfileobj
+        changed = False
+        def mutate(src, dst):
+            nonlocal changed
+            copy(src, dst)
+            if not changed:
+                self.put("project", "late-added.txt", b"concurrent local edit")
+                changed = True
+        with patch.object(s.shutil, "copyfileobj", side_effect=mutate):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 5, "copy-failed")
+        self.assertTrue((self.target / s.INCOMPLETE).exists())
+        self.assertFalse((self.target / s.READY).exists())
+
+    def test_target_creation_race_preserves_the_other_directory(self):
+        original_preflight = s.preflight
+        def concurrent(*args, **kwargs):
+            answer = original_preflight(*args, **kwargs)
+            self.target.mkdir()
+            (self.target / "other.txt").write_bytes(b"not owned by this script")
+            return answer
+        with patch.object(s, "preflight", side_effect=concurrent):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 3, "copy-failed")
+        self.assertEqual({"other.txt": b"not owned by this script"}, snapshot(self.target))
+
+    def test_symlink_source_does_not_copy_outside_data(self):
+        outside = self.home / "outside.txt"
+        outside.write_bytes(b"not part of reviewed inputs")
+        link = self.sources["project"] / "outside-link.txt"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("Creating symlinks requires privileges on this host")
+        self.assert_code(self.run_stage(apply=True), 2, "invalid-input")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(b"not part of reviewed inputs", outside.read_bytes())
+
+    def test_directory_creation_permission_error_has_io_exit_code(self):
+        before = snapshot(self.home)
+        with patch.object(s.Path, "mkdir", side_effect=PermissionError(errno.EACCES, "synthetic denied")):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 5, "copy-failed")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+
+    def test_space_probe_failure_cannot_be_ready(self):
+        before = snapshot(self.home)
+        with patch.object(s, "volume_allocation", side_effect=OSError("synthetic volume probe unavailable")):
+            report = self.run_stage(apply=True)
+        self.assert_code(report, 2, "invalid-input")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+
+    def test_large_cluster_space_estimate_uses_observed_unit(self):
+        with patch.object(s, "volume_allocation", return_value=("synthetic-volume", 65536)):
+            report = self.run_stage()
+        self.assert_code(report, 0)
+        volume = report["space_by_volume"][0]
+        self.assertEqual(65536, volume["allocation_estimate_unit"])
+        file_count = sum(v["files"] for v in report["components"].values()) + 1
+        self.assertGreaterEqual(volume["copy_peak_estimate"], file_count * 65536)
+        self.assertFalse(self.target.exists())
+
+    def test_cli_actual_dry_run_and_missing_inputs_exit_codes(self):
+        base = [sys.executable, "-m", "tools.release.pro05.stage"]
+        args = sum(([f"--{name}", str(path)] for name, path in self.sources.items()), [])
+        args += ["--target", str(self.target), "--godot-exe", self.exe, "--review", str(self.review)]
+        proc = subprocess.run(base + args, cwd=s.ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("ready-for-local-copy", json.loads(proc.stdout)["status"])
+        self.assertFalse(self.target.exists())
+        args[args.index("--dotnet") + 1] = str(self.home / "missing runtime")
+        proc = subprocess.run(base + args, cwd=s.ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(2, proc.returncode, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["errors"])
+        self.assertFalse(self.target.exists())
+
+
+class NativeTrialTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true",
+                         "Native trial runs on Windows CI; locally use verify_native --prepare")
+    def test_actual_windows_native_trial_without_staged_sdk(self):
+        # Reuses fixed official tooling and existing original native acceptance.
+        # Nothing built here is uploaded. Shared workflow files remain untouched.
+        from tools.release.pro05.verify_native import verify
+        verify()
+
+
+if __name__ == "__main__":
+    unittest.main()
