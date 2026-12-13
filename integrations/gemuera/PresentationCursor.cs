@@ -39,6 +39,13 @@ internal sealed class PresentationCursor : IDisposable
             if (entry.SessionId != _journal.SessionId || entry.Sequence != Position + 1)
                 throw new InvalidOperationException("Presentation cursor encountered an identity or sequence gap.");
             Position++;
+            // Semantic records share the ordered journal but do not mutate the old screen.
+            // Full-history readers retain them; unknown operations are still NOT ignored.
+            if (entry.Kind == "kojo")
+            {
+                if (entry.Kojo is null) throw new InvalidOperationException("Missing kojo trace.");
+                return TryTake(out entry); // At most one bounded page before the next async read.
+            }
             return true;
         }
         _page = null;

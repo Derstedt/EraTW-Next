@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace EraTW.Next.GEmuera;
 
@@ -16,6 +17,8 @@ internal sealed record NativeFrame(
     bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
 {
     public NativeRegionFrame? Region { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public KojoState? Kojo { get; init; }
     public long ButtonGeneration { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }
@@ -23,7 +26,15 @@ internal sealed record NativeFrame(
 internal sealed record NativeSource(string File, int Line, string Function);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
-    NativeSource? Source = null, NativeFrame? State = null);
+    NativeSource? Source = null, NativeFrame? State = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public KojoTrace? Kojo { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<KojoSpan>? KojoSpans { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeLineShape? Line { get; init; }
+}
 
 internal sealed record NativeInputReceipt(Guid SessionId, long RequestId, long Revision,
     string Outcome, long ObservedRevision, string Origin = "external")

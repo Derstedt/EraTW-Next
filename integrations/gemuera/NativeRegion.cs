@@ -15,7 +15,7 @@ namespace EraTW.Next.GEmuera;
 
 internal static partial class NativeRegion
 {
-    private sealed record Profile(string Adapter, string Id, Dictionary<string, string> Files);
+    private sealed record Profile(string Adapter, string Id, Dictionary<string, string> Files, KojoProfile? Kojo = null);
     private sealed record BoundFile(string Relative, string Full, string Revision);
     internal sealed class Call(string name, RegionSource source, long[] args, string[] strings)
     {
@@ -58,6 +58,7 @@ internal static partial class NativeRegion
     public static void Begin(Guid session)
     {
         _session = session;
+        NativeKojo.Begin(null);
         Clear();
         Files.Clear(); _profile = null; _error = null; _enabled = false;
         if (_profilePath is null) return;
@@ -88,6 +89,7 @@ internal static partial class NativeRegion
                 Files.Add(basename, new(relative, full, revision.ToUpperInvariant()));
             }
             _profile = profile.Id; _enabled = true;
+            NativeKojo.Begin(profile.Kojo);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             JsonException or ArgumentException)
@@ -103,6 +105,8 @@ internal static partial class NativeRegion
         Presentations.Clear(); _layout = []; _movement = null; _action = null;
         _mapArea = null; _mapFrom = null; _mapMode = null;
     }
+
+    internal static RegionAction? CurrentAction => _action;
 
     private static bool IsCommand(string name) => name.StartsWith("COM", StringComparison.Ordinal) &&
         long.TryParse(name.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out _);

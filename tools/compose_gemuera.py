@@ -25,6 +25,10 @@ READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
 STATE = "Scripts/Emuera/GameProc/Process.State.cs"
 CALLED = "Scripts/Emuera/GameProc/Process.CalledFunction.cs"
 BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
+SCRIPT = "Scripts/Emuera/GameProc/Process.ScriptProc.cs"
+BUFFER = "Scripts/Emuera/GameView/PrintStringBuffer.cs"
+PART = "Scripts/Emuera/GameView/AConsoleDisplayPart.cs"
+STYLED = "Scripts/Emuera/GameView/ConsoleStyledString.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -180,11 +184,15 @@ def patch_region_state(text: str) -> str:
     text = replace_once(text, "internal sealed class ProcessState", "internal sealed partial class ProcessState")
     # Arguments have already been evaluated and assigned by the native VM.
     text = replace_once(text, "functionList.Add(call);",
-        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeRegion.Enter(call, srcArgs);")
+        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeRegion.Enter(call, srcArgs);\n"
+        "            EraTW.Next.GEmuera.NativeKojo.Enter(call, srcArgs);")
     text = replace_once(text, "TryFinalizeEraFlGMapLoad(called);",
-        "EraTW.Next.GEmuera.NativeRegion.Returned(called, ret);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
+        "EraTW.Next.GEmuera.NativeKojo.Returned(called, ret);\n"
+        "            EraTW.Next.GEmuera.NativeRegion.Returned(called, ret);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
     text = replace_once(text, "public void ReturnF(SingleTerm ret)\n\t\t{",
         "public void ReturnF(SingleTerm ret)\n\t\t{\n"
+        "            EraTW.Next.GEmuera.NativeKojo.Returned(functionList[functionList.Count - 1],\n"
+        "                ret != null && ret.GetEraType() == EraType.Integer ? ret.Int : (long?)null);\n"
         "            EraTW.Next.GEmuera.NativeRegion.Returned(functionList[functionList.Count - 1],\n"
         "                ret != null && ret.GetEraType() == EraType.Integer ? ret.Int : (long?)null);")
     return text
@@ -197,6 +205,34 @@ def patch_region_button(text: str) -> str:
         " EraTW.Next.GEmuera.NativeRegion.OutputOrigin();")
     return replace_once(text, "ret.Generation = this.Generation;",
         "ret.Generation = this.Generation;\n            ret.NextOrigin = this.NextOrigin;")
+
+
+def patch_kojo_script(text: str) -> str:
+    marker = "\t\t\t\t\tif (func.Function.Instruction != null)"
+    text = replace_once(text, marker,
+        "\t\t\t\t\tvar nextKojo = EraTW.Next.GEmuera.NativeKojo.BeforeInstruction(func);\n" + marker)
+    marker = "\t\t\t\t\t\tdoNormalFunction(func);\n\t\t\t\t}"
+    return replace_once(text, marker,
+        "\t\t\t\t\t\tdoNormalFunction(func);\n"
+        "\t\t\t\t\tEraTW.Next.GEmuera.NativeKojo.AfterInstruction(nextKojo, func, state.CurrentLine);\n\t\t\t\t}")
+
+
+def patch_kojo_buffer(text: str) -> str:
+    text = replace_once(text, "internal sealed class PrintStringBuffer", "internal sealed partial class PrintStringBuffer")
+    marker = "AddDisplayPart(new ConsoleStyledString(builder.ToString(), lastStringStyle));"
+    if text.count(marker) != 3 or text.count("builder.Append(str);") != 2:
+        raise ValueError("Native print-buffer provenance hooks changed.")
+    text = text.replace(marker, "AddDisplayPart(NextBuffered(new ConsoleStyledString(builder.ToString(), lastStringStyle)));")
+    return text.replace("builder.Append(str);", "builder.Append(str);\n                NextAppended(str);")
+
+
+def patch_kojo_part(text: str) -> str:
+    return replace_once(text, "abstract class AConsoleDisplayPart", "abstract partial class AConsoleDisplayPart")
+
+
+def patch_kojo_styled(text: str) -> str:
+    return replace_once(text, "ret.XsubPixel = this.XsubPixel;",
+        "ret.XsubPixel = this.XsubPixel;\n            NextSplit(ret, index);")
 
 
 def fixture_image() -> bytes:
@@ -219,12 +255,20 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path == STATE:
+        if path == SCRIPT:
+            text = patch_kojo_script(text)
+        elif path == BUFFER:
+            text = patch_kojo_buffer(text)
+        elif path == PART:
+            text = patch_kojo_part(text)
+        elif path == STYLED:
+            text = patch_kojo_styled(text)
+        elif path == STATE:
             text = patch_region_state(text)
         elif path == CALLED:
             text = replace_once(text, "internal sealed class CalledFunction", "internal sealed partial class CalledFunction")

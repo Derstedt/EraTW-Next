@@ -12,4 +12,5 @@ internal sealed partial class ProcessState
 internal sealed partial class CalledFunction
 {
     internal NativeRegion.Call? NextRegionCall;
+    internal NativeKojo.Call? NextKojoCall;
 }
