@@ -50,6 +50,10 @@ public partial class NextWorkbench
 
     private static string NativeNumber(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "未确认";
 
+    private static string ObservedTravelPlace(RegionPosition? position) =>
+        position is { Name: { } name } && !string.IsNullOrWhiteSpace(name) && !name.Any(char.IsControl)
+            ? name : position?.Room is { } room ? $"地点 {NativeNumber(room)}" : "未确认";
+
     private static string ObservedWorldStatus(NativeRegionFrame? region, WorldPage page) =>
         region is not { Status: "observed" } ? page == WorldPage.Atlas
             ? "尚未取得地图与出口观察。可继续使用原生菜单。" : "尚未取得可见人物与状态。可继续使用原生菜单。"
@@ -57,6 +61,8 @@ public partial class NextWorkbench
         {
             "in-progress" => "途中 · 按原生菜单处理，尚未确认到达。",
             "arrived" => "原生移动已确认到达；位置以当前观察为准。",
+            "interrupted-or-diverted" when page == WorldPage.Atlas =>
+                $"上一次行程已中断或改道。当前位置：{ObservedTravelPlace(region.Current)}。可从原生菜单重新选路。",
             "interrupted-or-diverted" => "途中已停止或改道；位置以当前观察为准。",
             _ => page == WorldPage.Atlas && region.Candidates.All(c => c.Kind != "exit")
                 ? "已观察当前位置。要选择路线，请先在原生菜单打开移动。"

@@ -77,6 +77,7 @@ public partial class NextWorkbench
             AssertNative(_stageTitle.Text == "Lantern room" && _stageTitle.IsVisibleInTree(),
                 $"The native opening location did not replace the reading sample title: {_stageTitle.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
+            await TestW1TravelRecoveryAsync(first);
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);

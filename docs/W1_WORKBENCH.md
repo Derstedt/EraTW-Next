@@ -92,8 +92,13 @@ python tools/ci/world_movement.py .local/gemuera --window 1280x720
 python tools/ci/world_movement.py .local/gemuera --window 720x600
 ```
 
-Use **Move** in the native menu, open **探索**, explicitly confirm
-**Riverside**, and choose to continue in the original encounter. Return
+To exercise recovery, the original **Move** menu's ambiguous **Locked store**
+entry is rejected by the native gate; the app never invents an independent
+modern action for it. A confirmed **Riverside** trip offers the native
+**Stop here** during the encounter. Return to **探索** to see the interrupted
+journey and current **Lantern room**, with no stale confirmation. Reopen
+**Move**, explicitly confirm **Riverside** again, and continue in the
+original encounter. Return
 to exploration and select **返回阅读** to check the stage title has changed
 from **Lantern room** to **Riverside**. The original encounter must not
 present **Riverside** as the current location before arrival. Reopen
