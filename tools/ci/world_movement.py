@@ -108,8 +108,11 @@ def original_backdrop_profile(root):
     return watch, backdrops
 
 
-def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False):
+def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False,
+                    include_shop=False):
     scenes = ["atlas", "encounter", "people", "options"]
+    if include_shop:
+        scenes.append("shop")
     if include_reading:
         scenes.append("reading")
     if include_portrait:
@@ -197,8 +200,12 @@ DO
     INPUT
     SIF RESULT == 0
         RETURN
-    SIF RESULT == 706
+    IF RESULT == 706
+        CLEARLINE LINECOUNT
+        PRINTL 河灯隔着纸罩透出暖光。
+        WAIT
         FLAG:87 = 1
+    ENDIF
 LOOP 1
 RETURN
 """.encode("utf-8")
@@ -337,7 +344,8 @@ ADDCHARA 0"""
         if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
             raise RuntimeError("Native load changed the save files.")
         if capture_dir is not None:
-            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview, observed_backdrops, original_portrait)
+            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview, observed_backdrops,
+                            original_portrait, include_shop=dense_atlas)
         print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 

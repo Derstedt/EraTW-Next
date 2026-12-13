@@ -23,6 +23,7 @@ public partial class NextWorkbench
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private Label _authoredShopNote = null!;
+    private (Guid Session, string File)? _authoredShopSource;
     private VBoxContainer _diagnostics = null!;
     private HBoxContainer _sceneToolbar = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
@@ -347,19 +348,33 @@ public partial class NextWorkbench
         _liveRoleToggle.SetPressedNoSignal(available && _showLiveRoles);
     }
 
-    // Only the author's own named function and its observed choices.
-    // Console engine state does not identify the built-in shop lifecycle.
-    private static bool IsAuthoredShopWait(NativeFrame? frame) =>
-        frame is { Ended: false, RequestId: >= 0, FunctionName: "SHOW_SHOP" } &&
-        frame.Choices.Any(choice => choice.Source?.Function == "SHOW_SHOP" &&
-            !string.IsNullOrWhiteSpace(choice.Label));
+    // Open context only from a menu sourced to the author's own function.
+    // Its immediately following prose WAIT can retain that same context.
+    // Console state alone never identifies the built-in shop lifecycle.
+    private bool ObserveAuthoredShopWait(NativeFrame? frame)
+    {
+        if (frame is { Ended: false, RequestId: >= 0, FunctionName: "SHOW_SHOP", SourceFile: { Length: > 0 } file })
+        {
+            var source = (frame.SessionId, file);
+            if (frame.Choices.Any(choice => choice.Source is { Function: "SHOW_SHOP" } origin &&
+                origin.File == file && !string.IsNullOrWhiteSpace(choice.Label)))
+            {
+                _authoredShopSource = source;
+                return true;
+            }
+            if (frame is { InputType: "EnterKey", Choices.Length: 0 } && _authoredShopSource == source)
+                return true;
+        }
+        _authoredShopSource = null;
+        return false;
+    }
 
     private void PresentReadingPlace(NativeFrame? frame)
     {
         // The current observation is independent of the selected route and
         // transport receipts. Neither can name the scene before native arrival.
         bool opening = IsNativeOpening(frame);
-        bool authoredShop = IsAuthoredShopWait(frame);
+        bool authoredShop = ObserveAuthoredShopWait(frame);
         _authoredShopNote.Visible = authoredShop;
         var region = !opening && frame is { Ended: false, Region.Status: "observed" } ? frame.Region : null;
         string? actual = region?.Current?.Name?.Trim();

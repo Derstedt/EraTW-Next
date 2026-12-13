@@ -7,7 +7,7 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private async Task TestW1AuthoredShopSceneAsync(Guid session)
+    private async Task TestW1AuthoredShopSceneAsync(Guid session, string? capture)
     {
         EmueraThread.instance.Input("606", true); // The original authored demonstration, not a product shortcut.
         var opened = await WaitFor(f => f.SessionId == session && f.FunctionName == "SHOW_SHOP" &&
@@ -34,10 +34,24 @@ public partial class NextWorkbench
         }
         PressW1Button(FindOriginal("查看陈列"));
         var viewed = await WaitFor(f => f.SessionId == session && f.FunctionName == "SHOW_SHOP" &&
-            f.RequestId >= 0 && f.RequestId != opened.RequestId && f.Receipt is { Value: "706", Outcome: "handled" });
+            f.InputType == "EnterKey" && f.Choices.Length == 0 && f.RequestId >= 0 &&
+            f.RequestId != opened.RequestId && f.Receipt is { Value: "706", Outcome: "handled" });
         await WaitForPresentationAsync(viewed);
         AssertNative(_transcript.Text.Contains("河灯隔着纸罩透出暖光。", StringComparison.Ordinal) &&
             viewed.Region?.Current == opened.Region?.Current, "Original inspect text or position changed unexpectedly.");
+        var pauseNote = FindChild("AuthoredShopNote", true, false) as Label;
+        AssertNative(pauseNote is { } && pauseNote.IsVisibleInTree() && _stageEyebrow.Text == "原生商店" &&
+            _send.IsVisibleInTree() && !_choiceScroll.IsVisibleInTree() &&
+            NextBridge.Latest?.RequestId == viewed.RequestId && NextBridge.Latest?.Receipt == viewed.Receipt,
+            "The authored no-choice reading wait lost its shop context or offered a non-native choice.");
+        await CaptureW1SurfaceAsync(capture, "shop", pauseNote!);
+        PressW1Button(_send);
+        var returned = await WaitFor(f => f.SessionId == session && f.FunctionName == "SHOW_SHOP" &&
+            f.InputType == "IntValue" && f.Choices.Any(c => c.Label == "离开摊位") &&
+            f.RequestId >= 0 && f.RequestId != viewed.RequestId);
+        await WaitForPresentationAsync(returned);
+        AssertNative(_stageEyebrow.Text == "原生商店" && returned.Receipt?.RequestId == viewed.RequestId,
+            "Continuing the original prose did not return to the same authored shop menu.");
         PressW1Button(FindOriginal("离开摊位"));
         var left = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" && f.RequestId >= 0 &&
             f.Receipt is { Value: "0", Outcome: "handled" });
@@ -47,7 +61,7 @@ public partial class NextWorkbench
             !(FindChild("AuthoredShopNote", true, false) is Control shopNote && shopNote.IsVisibleInTree()) &&
             NextBridge.Latest?.RequestId == left.RequestId,
             "Leaving the original shop retained its context or switched VM.");
-        GD.Print("ERATW_W1_AUTHORED_SHOP:PASS authoredWait=true rawInspect=true rawExit=true sameVM=true twoSizes=true noEconomy=true");
+        GD.Print("ERATW_W1_AUTHORED_SHOP:PASS authoredWait=true rawInspect=true rawExit=true sameVM=true twoSizes=true noEconomy=true authorPause=true");
     }
 
     private async Task TestW1EncounterRouteAsync(NativeFrame encounter)
