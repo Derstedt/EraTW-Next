@@ -35,7 +35,7 @@ internal sealed partial class EmueraConsole
         if (NextBridge.IsRecording)
         {
             string text = LineText(line);
-            var spans = NextKojoSpans(line);
+            var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
             NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
                 ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null);
             NativeRegion.Printed(text);

@@ -111,12 +111,13 @@ internal static class NativeKojo
         var source = Source(called.CurrentLabel);
         long id = ++_callId;
         var action = NativeRegion.CurrentAction;
-        long? command = parent?.CommandRequest ?? action?.RequestId;
+        long? command = parent?.CommandRequest ??
+            (action is { FollowingRequestId: null } ? action.RequestId : null);
         var call = new Call(id, parent?.Root ?? id, parent, source, _epoch, command,
             name == "KOJO_MESSAGE_SEND" ? args?.TransporterStr.FirstOrDefault() : parent?.Event,
             name == "KOJO_MESSAGE_SEND" && args?.TransporterInt.Length > 1 ? args.TransporterInt[1] : parent?.EventNumber);
         call.Author = name == "KOJO_MESSAGE_SEND" ? null : parent?.Author;
-        call.Route = parent?.Route ?? "unknown";
+        call.Route = name == "KOJO_MESSAGE_SEND" ? "unknown" : parent?.Route ?? "unknown";
         if (source.Revision is not null)
         {
             if (AuthorRoute.IsMatch(name)) call.Route = name.EndsWith("_00", StringComparison.Ordinal) ? "author-generic" : "author-specific";
@@ -141,8 +142,12 @@ internal static class NativeKojo
                 if (parent.Source.Function.Equals("KOJO_MESSAGE_SEND", StringComparison.OrdinalIgnoreCase))
                 { parent.Author = selection; break; }
         }
-        Emit(Trace(call, "return", Source(GlobalStatic.Process.State.CurrentLine),
-            result: result, boundary: "function-return-not-settlement"));
+        var line = GlobalStatic.Process.State.CurrentLine;
+        bool explicitReturn = line is InstructionLine instruction &&
+            instruction.Function.Name is "RETURN" or "RETURNF" &&
+            ReferenceEquals(line.ParentLabelLine, called.CurrentLabel);
+        Emit(Trace(call, "return", explicitReturn ? Source(line) : call.Source,
+            result: result, boundary: explicitReturn ? "function-return-not-settlement" : "implicit-return-not-settlement"));
         _last = call.Parent ?? call;
         called.NextKojoCall = null;
     }
@@ -192,9 +197,9 @@ internal static class NativeKojo
         var call = Current ?? _last;
         if (call is null || call.Epoch != _epoch) return null;
         var action = frame.Region?.Action;
-        if (call.CommandRequest != action?.RequestId) return null;
         var source = Source(GlobalStatic.Process.State.CurrentLine);
-        if (action?.FollowingRequestId is { } request && _settledRequest != request)
+        if (call.CommandRequest is not null && call.CommandRequest == action?.RequestId &&
+            action.FollowingRequestId is { } request && _settledRequest != request)
         {
             _settledRequest = request;
             return Trace(call, "settlement", source, boundary: "H04-following-native-train-wait");

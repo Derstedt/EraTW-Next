@@ -81,6 +81,35 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(2, len({r["path"] for r in rows}))
         self.assertEqual({0, 1}, {r["data"]["occurrence"] for r in rows})
 
+    def test_native_locator_preserves_definition_and_original_byte_identity(self):
+        rows = self.catalog.search(kind="kojo", character="1", event="300")["items"]
+        first, second = [r for r in rows if r["path"].endswith("A/HELLO.ERB")]
+        for row in (first, second):
+            result = self.tools.call("locate_native_source", {
+                "path": row["path"], "revision": row["revision"].upper(),
+                "function": row["name"], "definition_line": row["line"], "line": row["line"]+1})
+            data = (self.game/row["path"]).read_bytes()
+            self.assertEqual(data[result["start"]:result["end"]].decode("utf-8"),
+                             self.files[row["path"]].splitlines(keepends=True)[row["line"]])
+            self.assertEqual(result["occurrence"], row["data"]["occurrence"])
+            self.assertEqual(result["id"], row["id"])
+        for kind, name in (("map", "MAP_CAN_MOVE_0"), ("interaction", "COMF300")):
+            row = self.catalog.search(kind=kind, query=name)["items"][0]
+            joined = self.catalog.locate_native(path=row["path"], revision=row["revision"],
+                function=row["name"], definition_line=row["line"], line=row["line"]+1)
+            self.assertEqual(joined["id"], row["id"])
+        with self.assertRaises(AuthoringError):
+            self.catalog.locate_native(path=first["path"], revision=first["revision"],
+                function=first["name"], definition_line=first["line"], line=second["line"]+1)
+        with self.assertRaises(AuthoringError):
+            self.catalog.locate_native(path=first["path"], revision=first["revision"],
+                function="M_KOJO_OTHER_MESSAGE_COM_K1_300", definition_line=first["line"], line=2)
+        source = self.game/first["path"]
+        source.write_bytes(source.read_bytes().replace(b"\n", b"\r\n"))
+        with self.assertRaises(AuthoringError):
+            self.catalog.locate_native(path=first["path"], revision=first["revision"],
+                function=first["name"], definition_line=first["line"], line=2)
+
     def test_keyset_pagination_is_complete(self):
         all_rows = self.catalog.search(limit=500)["items"]
         rows, cursor = [], 0
@@ -240,7 +269,7 @@ class ContentTests(unittest.TestCase):
         self.assertIn("result", call("initialize", {"protocolVersion":"2025-06-18",
                                                   "clientInfo":{"name":"test","version":"1"},"capabilities":{}}))
         self.assertIsNone(server.handle({"jsonrpc":"2.0","method":"notifications/initialized"}))
-        self.assertEqual(8, len(call("tools/list")["result"]["tools"]))
+        self.assertEqual(9, len(call("tools/list")["result"]["tools"]))
         self.assertEqual(-32601, call("not-a-method")["error"]["code"])
         self.assertTrue(call("tools/call", {"name":"read_source","arguments":{}})["result"]["isError"])
 
