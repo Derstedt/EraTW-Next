@@ -72,4 +72,10 @@ jobs:
       - name: Execute original region, interrupted travel, visible people and native settlement
         run: python tools/ci/region_projection.py .local/gemuera
       - name: Execute actual kojo dispatch, source spans and on-off rule parity
-        run: python tools/ci/kojo_trace.py .local/gemuera
+        run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/h07-original.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: h07-original-${{ github.run_id }}
+          path: .local/h07-original.json
+          if-no-files-found: error
+          retention-days: 7
