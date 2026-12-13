@@ -190,14 +190,21 @@ def check_project(source: Path, files: dict, errors: list[dict], build_notes: li
         if name.endswith(".cs.uid") and name[:-4] in expected:
             if re.fullmatch(r"uid://[a-z0-9]+\s*", (source / name).read_text(encoding="utf-8")):
                 generated.add(name)
-        elif name.endswith(".import") and name[:-7] == "Next/fixture/resources/probe.png":
-            generated.add(name)
-        elif name == "Next/fixture/resources/NEXT_DUPLICATES.csv.import":
+        elif name.endswith(".import") and name[:-7] in expected:
+            original = name[:-7]
+            importer = {".png": "texture", ".svg": "texture", ".csv": "csv_translation"}.get(
+                PurePosixPath(original).suffix.casefold())
             metadata = (source / name).read_text(encoding="utf-8-sig")
-            if (re.search(r'^importer="csv_translation"$', metadata, re.M) and
-                    re.search(r'^source_file="res://Next/fixture/resources/NEXT_DUPLICATES\.csv"$',
-                              metadata, re.M)):
+            if (importer and re.search(r'^importer="' + importer + r'"$', metadata, re.M)
+                    and re.search(r'^source_file="res://' + re.escape(original) + r'"$', metadata, re.M)):
                 generated.add(name)
+                # Fixed GAMEBASE has 986430 as its second CSV header. Godot's
+                # CSV importer emits this adjacent translation; allow only the
+                # observed output declared by that unchanged original's import.
+                translated = "Next/fixture/CSV/GAMEBASE.986430.translation"
+                if (original == "Next/fixture/CSV/GAMEBASE.CSV" and translated in observed_next
+                        and '"res://' + translated + '"' in metadata):
+                    generated.add(translated)
     missing = sorted(set(expected) - observed_next)
     unexpected = sorted(observed_next - generated - set(expected))
     changed = sorted(name for name, sha in expected.items()

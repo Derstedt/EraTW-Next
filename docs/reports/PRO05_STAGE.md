@@ -64,6 +64,8 @@
 
 `a57477834219e1087f79a3310a72d9c9d6d30dcc` 在本片区分运行必需与构建期备注，不编辑共享 Godot 配置或引用。依据 [Godot Keep File 说明](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/import_process.html) 和固定上游 `config.toml.import`：keep 仍必须有原文件；其未生成 remap 与 `project.godot` 的 `editor_plugins` 缺件列为 `build_notes`。同一缺失地址在场景或 autoload 中仍阻断；未修改的缺字体反例仍通过。已知原创 `NEXT_DUPLICATES.csv.import` 只接受预期 importer/source_file，不接受新脚本/内容。overlay 不匹配输出缺少、额外、改写的具体文件名。两组正反反例先在旧预检失败、修后通过；本地全量 281 项为 273 passed / 8 skip，专项 39 项为 36 passed / 3 Windows-only skip，管理 297 文件、diff 检查均通过。原生实测结论另以此代码的 Windows 作业及 PR 回填为准。
 
+随后 Windows run `49121055492` / job `151102220090` 保留了真实下一反例：281 项为 275 passed / 1 error / 5 skip。旧预检已不再误报 keep/editor 引用，但固定 Godot 实际生成的原有 SVG、PNG 边车和 `GAMEBASE.986430.translation` 尚未列入库存。本片继续修正导入清单：仅为固定原文件接受匹配 importer/source_file 的 `.import`，仅接受固定 `GAMEBASE.CSV` 导入记录明确声明的 `GAMEBASE.986430.translation`，不按扩展名批量放行。该命名来自固定原创 CSV 的第二列表头和 [Godot 4.7 CSV 导入器](https://github.com/godotengine/godot/blob/4.7-stable/editor/import/resource_importer_csv_translation.cpp) 的派生规则，不改原创 CSV。新增反例在旧版失败，修后正例、错绑、未知导入器、额外文件和缺失声明输出均通过。本地最新全量 282 项为 274 passed / 8 skip，专项 40 项为 37 passed / 3 Windows-only skip；实际原生结果仍须读取精确新头的 CI，不把这些文件操作结果混作原生 PASS。
+
 本轮发现并修复两个真实预检遗漏：移除 `GodotPlugins.dll`、只留 `_console.exe` 而无主引擎，旧版均错误放行；新增反例先失败、修复后通过。
 加载器依据为固定 Godot 源码 `modules/mono/mono_gd/gd_mono.cpp` 的 `initialize_hostfxr_and_godot_plugins`。
 

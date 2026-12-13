@@ -315,7 +315,8 @@ exit $code
     def test_generated_original_import_sidecars_are_retained_not_new_scripts(self):
         self.put("project", "Next/NextWorkbench.cs.uid", b"uid://originaltest123\n")
         self.put("project", "Next/fixture/resources/probe.png.import",
-                 b'[remap]\npath="res://.godot/imported/probe.ctex"\n')
+                 b'[remap]\nimporter="texture"\npath="res://.godot/imported/probe.ctex"\n'
+                 b'[deps]\nsource_file="res://Next/fixture/resources/probe.png"\n')
         self.put("project", ".godot/imported/probe.ctex", b"original import stand-in")
         csv_import = self.put("project", "Next/fixture/resources/NEXT_DUPLICATES.csv.import",
             b'[remap]\nimporter="csv_translation"\n[deps]\n'
@@ -334,6 +335,38 @@ exit $code
         self.put("project", "Next/NextWorkbench.cs.uid", b"not a Godot UID")
         self.approve()
         self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+
+    def test_original_asset_imports_and_declared_translation_are_retained(self):
+        # Actual fixed Godot import produces sidecars for the original SVG/PNG
+        # assets, and treats GAMEBASE's numeric second header as a CSV locale.
+        for relative in ("reading-scene.svg", "w1-original-portrait/sprite-8dc024605abc4782594bf1a37c0ed95ba66db58d6292b1f41cc98b9a237d3953.png"):
+            asset = "Next/" + relative
+            self.put("project", asset + ".import", (
+                '[remap]\nimporter="texture"\n[deps]\nsource_file="res://' + asset + '"\n').encode())
+        translated = "Next/fixture/CSV/GAMEBASE.986430.translation"
+        metadata = (b'[remap]\nimporter="csv_translation"\n[deps]\n'
+                    b'source_file="res://Next/fixture/CSV/GAMEBASE.CSV"\n'
+                    b'dest_files=["res://Next/fixture/CSV/GAMEBASE.986430.translation"]\n')
+        imported = self.put("project", "Next/fixture/CSV/GAMEBASE.CSV.import", metadata)
+        output = self.put("project", translated, b"Original derived-resource stand-in; never executed")
+        self.approve()
+        self.assert_code(self.run_stage(), 0)
+        # It is not an extension-wide exemption: an undeclared extra output,
+        # wrong source/importer, or absent declared output must still fail.
+        extra = self.put("project", "Next/fixture/CSV/other.translation", b"not declared")
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+        extra.unlink()
+        for changed in (metadata.replace(b'csv_translation', b'unknown'),
+                        metadata.replace(b'GAMEBASE.CSV"', b'other.csv"')):
+            imported.write_bytes(changed)
+            self.approve()
+            self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+        imported.write_bytes(metadata)
+        output.unlink()
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
+        self.assertFalse(self.target.exists())
 
     def test_missing_referenced_resource_is_not_silently_removed(self):
         self.put("project", "example.tscn", b'[ext_resource type="FontFile" path="res://missing-font.ttf" id="1"]\n')
