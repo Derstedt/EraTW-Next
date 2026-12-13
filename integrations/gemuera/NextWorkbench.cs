@@ -29,7 +29,7 @@ public partial class NextWorkbench : Control
     // Only projected display text is retained here, not H07 trace/actor evidence.
     private readonly record struct ScreenLine(string Raw, string? RolePreview);
     private readonly LinkedList<ScreenLine> _screen = new();
-    private bool _showLiveRoles;
+    private bool _showLiveRoles, _startWithLiveRoles;
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
     private bool _test;
@@ -46,7 +46,7 @@ public partial class NextWorkbench : Control
     public override void _Ready()
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
-        _showLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
+        _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
         var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root="));
         _gameRoot = Path.GetFullPath(rootArg is null
             ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..]);
@@ -245,6 +245,8 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
+                _showLiveRoles = _startWithLiveRoles;
+                SyncLiveRoleToggle();
                 ResetMovementWorld();
                 UpdateExplorationReturn();
                 PresentReadingPlace(null);
@@ -305,7 +307,8 @@ public partial class NextWorkbench : Control
         {
             case "begin": _screen.Clear(); break;
             case "append":
-                var preview = _showLiveRoles ? RenderVerifiedKojoLine(entry) : entry.Text;
+                // Keep the reviewed alternative ready for a display-only toggle.
+                var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry) : entry.Text;
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview));
                 break;
             case "clear": _screen.Clear(); break;
@@ -332,6 +335,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                SyncLiveRoleToggle();
                 ObserveMovementWorld(frame);
                 UpdateExplorationReturn();
                 PresentReadingPlace(frame);
@@ -353,8 +357,9 @@ public partial class NextWorkbench : Control
     {
         // Bound visible layout work, not source/history retention.
         var lines = new List<string>(200);
+        bool showRoles = _showLiveRoles && LiveRolesAvailable;
         for (var node = _screen.Last; node is not null && lines.Count < 200; node = node.Previous)
-            lines.Add(node.Value.RolePreview ?? node.Value.Raw);
+            lines.Add(showRoles ? node.Value.RolePreview ?? node.Value.Raw : node.Value.Raw);
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);

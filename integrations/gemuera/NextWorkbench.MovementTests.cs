@@ -69,6 +69,9 @@ public partial class NextWorkbench
             }
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
+            if (first.Kojo is null)
+                AssertNative(FindChild("LiveRoleToggle", true, false) is not Control { Visible: true },
+                    "No H07 snapshot should leave the reading controls unchanged.");
             AssertNative(capture is null || first.Region?.ProfileId == "original-neutral-W1",
                 "W1 window capture requires the original fixture profile.");
             AssertNative(GetWindow().Size == new Vector2I(720, 600) &&
@@ -227,6 +230,21 @@ public partial class NextWorkbench
                     "The live reading rail must show only verified roles beside the original WAIT.");
                 AssertNative(pause.Receipt is { Value: "300", Outcome: "handled" },
                     "The live pause must belong to the submitted original conversation.");
+                var liveRoleToggle = W1Button("LiveRoleToggle");
+                var displayed = _transcript.Text;
+                AssertNative(liveRoleToggle.ButtonPressed, "Launch preference did not select the live role view.");
+                PressW1Button(liveRoleToggle);
+                AssertNative(!liveRoleToggle.ButtonPressed &&
+                    _transcript.Text.Contains("[枝声🌿][薄雾]", StringComparison.Ordinal) &&
+                    !_transcript.Text.Contains("〔角色发言〕", StringComparison.Ordinal) &&
+                    NextBridge.Latest?.RequestId == pause.RequestId &&
+                    NextBridge.Latest?.Receipt == pause.Receipt,
+                    "Changing the visible passage to raw must not advance the native wait.");
+                PressW1Button(liveRoleToggle);
+                AssertNative(liveRoleToggle.ButtonPressed && _transcript.Text == displayed &&
+                    NextBridge.Latest?.RequestId == pause.RequestId &&
+                    NextBridge.Latest?.Receipt == pause.Receipt,
+                    "Restoring reviewed roles must only change presentation.");
                 liveRequest = pause.RequestId;
                 await CaptureW1SurfaceAsync(capture, "live-passage", _transcript);
                 _native.GrabFocus();
@@ -241,7 +259,7 @@ public partial class NextWorkbench
                 AssertNative(!_transcript.Text.Contains("[枝声🌿]", StringComparison.Ordinal) &&
                     talked.Receipt?.RequestId == liveRequest,
                     "Leaving the original WAIT did not clear the previous passage from the live rail.");
-                GD.Print("ERATW_H07_LIVE_READING:PASS verifiedRoles=true unknownPlain=true nativeWait=true nativeClear=true");
+                GD.Print("ERATW_H07_LIVE_READING:PASS verifiedRoles=true unknownPlain=true nativeWait=true nativeClear=true liveToggle=true");
             }
             AssertNative((livePreview ? talked.Receipt?.RequestId == liveRequest : talked.Receipt?.Value == "300") &&
                 !NextBridge.Choose(chosen.DecisionId!, "300") &&

@@ -140,6 +140,10 @@ does not configure the producer or send data to a network or model. Add
 `--live-performance-preview` separately to show verified role headings in
 the reading rail during play. The default live rail remains original, and
 the native input surface and original history always remain available.
+When H07 is available, the reading rail's **演出预览** button toggles between
+the current original and its reviewed role captions without consuming input.
+The control is hidden without an observed H07 profile and does not change
+the history view or save a cross-session preference.
 
 For the original W1 fixture, append both `--kojo-history-preview` and
 `--kojo-live-preview` to exercise a real **WAIT** between the original

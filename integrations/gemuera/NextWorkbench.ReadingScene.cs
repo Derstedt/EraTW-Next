@@ -19,6 +19,8 @@ public partial class NextWorkbench
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
     private VBoxContainer _readingColumn = null!;
+    private Button _liveRoleToggle = null!;
+    private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
     private HBoxContainer _sceneToolbar = null!;
@@ -217,7 +219,25 @@ public partial class NextWorkbench
         var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);
-        column.AddChild(title);
+        var heading = new HBoxContainer();
+        title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        heading.AddChild(title);
+        _liveRoleToggle = new Button
+        {
+            Name = "LiveRoleToggle", Text = "演出预览", ToggleMode = true, Visible = false,
+            AccessibilityName = "切换现场演出预览",
+            TooltipText = "关闭回到原文。这只改变正文显示，不推进原生剧情。"
+        };
+        _liveRoleToggle.AddThemeFontSizeOverride("font_size", 14);
+        _liveRoleToggle.Toggled += enabled =>
+        {
+            if (!LiveRolesAvailable) return;
+            _showLiveRoles = enabled;
+            RenderScreen();
+        };
+        heading.AddChild(_liveRoleToggle);
+        column.AddChild(heading);
         column.AddChild(new HSeparator());
         _transcript = new RichTextLabel
         {
@@ -301,6 +321,18 @@ public partial class NextWorkbench
         ApplyPalette();
         RenderChoices();
         RenderInput();
+    }
+
+    private void SyncLiveRoleToggle()
+    {
+        bool available = LiveRolesAvailable;
+        if (!available && _liveRoleToggle.HasFocus())
+        {
+            if (_native.IsVisibleInTree() && !_native.InputSuspended) _native.GrabFocus();
+            else _transcript.GrabFocus();
+        }
+        _liveRoleToggle.Visible = available;
+        _liveRoleToggle.SetPressedNoSignal(available && _showLiveRoles);
     }
 
     private void PresentReadingPlace(NativeFrame? frame)
