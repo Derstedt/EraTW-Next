@@ -7,7 +7,9 @@ using Godot;
 public partial class NextWorkbench
 {
     private sealed record ConversationIntent(Guid Session, string Decision, string Target, RegionCandidate Choice);
+    private sealed record ConversationSubmission(ConversationIntent Intent, long Request, long Revision);
     private ConversationIntent? _shownConversation, _submittedConversation;
+    private ConversationSubmission? _recentConversationSubmission;
     private Button _confirmConversation = null!;
 
     private static ConversationIntent? BindObservedConversation(NativeFrame? frame, string? inspected)
@@ -56,6 +58,14 @@ public partial class NextWorkbench
         PresentOtherNativeOptions();
     }
 
+    private bool IsObservedConversationExpired(NativeFrame frame) =>
+        _recentConversationSubmission is { } sent && !frame.Ended && frame.SessionId == sent.Intent.Session &&
+        frame.RequestId >= 0 && frame.Receipt is {
+            Origin: "external", Outcome: "stale-before-consumption", Progress: "rejected-or-failed", IntentId: not null
+        } receipt && receipt.SessionId == sent.Intent.Session && receipt.RequestId == sent.Request &&
+        receipt.Revision == sent.Revision && receipt.DecisionId == sent.Intent.Decision &&
+        receipt.Value == sent.Intent.Choice.Value && receipt.FollowingRequestId == frame.RequestId;
+
     private void ConfirmObservedConversation()
     {
         if (_worldPage != WorldPage.People || _shownConversation is not { } intent ||
@@ -76,6 +86,7 @@ public partial class NextWorkbench
         }
 
         _submittedConversation = intent;
+        _recentConversationSubmission = new(intent, latest.RequestId, latest.Revision);
         _conversationBookmark = journal is null ? null : new(intent.Session, intent.Decision, journal, offset);
         _confirmConversation.Disabled = true;
         _explorationReturn = new(WorldPage.People, latest.SessionId, latest.RequestId, latest.DecisionId,

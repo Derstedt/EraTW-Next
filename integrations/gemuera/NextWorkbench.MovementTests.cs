@@ -900,6 +900,33 @@ public partial class NextWorkbench
             var summary = FindChild("RecentConversationObservation", true, false) as Label;
             AssertNative(summary is not null && !summary.Visible,
                 "The native interaction observation did not start empty.");
+            var talkBefore = NextBridge.Latest!;
+            var talkButton = W1Button("ConfirmObservedConversation");
+            var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(talkButton));
+            var refusedTalk = await WaitFor(f => f.Receipt?.IntentId == refusedTalkId);
+            await WaitForPresentationAsync(refusedTalk);
+            AssertNative(refusedTalk.SessionId == talkBefore.SessionId &&
+                refusedTalk.RequestId == talkBefore.RequestId && refusedTalk.FunctionName == talkBefore.FunctionName &&
+                refusedTalk.Receipt is { Origin: "external", Value: "300", Outcome: "stale-before-consumption" } &&
+                refusedTalk.Region?.People.Any(person => person.Id == gardener.Id && person.IsTarget) == true &&
+                _native.IsVisibleInTree() && _native.HasFocus() && !summary!.Visible &&
+                FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
+                "A rejected dialogue must remain in the unchanged native wait without a fabricated journal entry.");
+            AssertNative(_inlineNativeNotice.Text.Contains("原生未执行对话", StringComparison.Ordinal),
+                "The inline original surface did not explain the observed dialogue refusal.");
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(NextBridge.Latest?.RequestId == refusedTalk.RequestId &&
+                NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
+                "The displayed refusal submitted another native command automatically.");
+            PressW1Button(W1Button("InlineNativeToggle"));
+            AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
+                NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
+                "Returning to the people page after a refusal consumed a choice.");
+            PressW1Button(_worldRoster!.Entry(gardener.Id));
+            AssertNative(talkButton.IsVisibleInTree() && !talkButton.Disabled,
+                "The player could not explicitly reselect the still-advertised conversation.");
+            beforeTalk = journal.Count;
+            GD.Print("ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true");
             PressW1Button(W1Button("ConfirmObservedConversation"));
             bool livePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
             long? liveRequest = null;

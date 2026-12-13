@@ -45,6 +45,7 @@ public partial class NextWorkbench
         _shownTargetIntent = _submittedTarget = null;
         _recentTargetSelection = null;
         _shownConversation = _submittedConversation = null;
+        _recentConversationSubmission = null;
         _conversationBookmark = null;
         _lastObservedMap = null;
         _observedSession = Guid.Empty;
@@ -85,6 +86,7 @@ public partial class NextWorkbench
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
             ? EncounterRouteNotice(frame) ?? "途中 · 当前选择由原生处理"
             : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
+            : IsObservedConversationExpired(frame) ? "原生未执行对话。原生菜单仍可用，也可返回人物页。"
             : TimedNativeMapNotice(frame) ??
                 "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
         if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
