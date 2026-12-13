@@ -1,6 +1,6 @@
 # PRO05 / 05-D01：原创样例的本地试装前置
 
-状态：实验性、待 Windows 原生证据与维护者复核；不是发行包，不关闭整体 D01。
+状态：实验性本地试装；不是发行包，不关闭整体 D01。精确头提交、Windows 原生验收与最新 CI 结果以 [PR #151 交接](https://github.com/Derstedt/EraTW-Next/pull/151) 为准，不以历史失败或中途复制标记代替最终结果。独立复核仍是未完成门槛。
 任务记录：[#145](https://github.com/Derstedt/EraTW-Next/issues/145)。只做本片，不接管 B02、Q01 或 #97。
 
 ## 基准与范围
@@ -14,7 +14,7 @@
 源码来自 #137 的 `review-source-49103634414`，artifact `16671603770`，ZIP SHA256
 `2a1ba4866feebfb8b4dd1ee9d14b7adcc94fe0935c7b70eaeaeeb939dd594812`。
 归档的 CI checkout 是合并提交 `e6d9b77c7b63f128c004470f24ab853f61a1e4d8`，但其 tree 与上述固定代码完全一致。
-本轮依据公开提交对象恢复并校验了真正的 `7d5ed067`，没有用人工快照冒充它。原有 292 文件不变。
+基准身份以远端提交和 tree 为准，不用本地恢复检查点的 SHA 代替。后续恢复使用 PR #151 的 `review-source-49116769483`（artifact `16677760242`）；外层 ZIP SHA256 `aca1dc1caba35546b1fbdeaac25d903b1fdc674eaae22a148a808fbe9b7b8378`，其 tree `b67a61a693f8a1fe6902bdd7491c49813bd0f2e8` 与头 `2bf98344c0a004d88d77157261b41e3a7eb69c73` 一致。每次提交前剔除本片五个新增文件后重新计算 tree，仍为基准 `9c6ca5a91811881b8592a07f337518c3d3333e48`：原有 292 文件不变。
 
 维护者在收到上一轮隔离补丁、未完成项及 R2 边界后，明确要求补充运行前置并实际提交 PR；#145 保存了有限实验 Plan。
 这不是第三方再分发授权、独立人类审查或正式放行。共用账号不产生额外责任人配额。
@@ -56,6 +56,14 @@
 
 后续修正：用两端内置 .NET SHA256 消除继承 PSModulePath 的模块依赖；子进程退出码不受调用者 PS7 非零退出偏好影响；完整性测试任何断言失败都不再打印成功标记。另以系统 `whoami.exe`（只读控制探针，不是游戏）验证两端实际非零退出与环境恢复，不运行结构替身。验证器使用文件日志而非可能被子进程继承的管道，仍要求原进程在 240 秒内退出；保留成功/失败 stderr，不把超时改成通过，也不宣称解决 #97。Godot 安装不再将临时路径写进后续共享 job 环境；原生外观模式纠正为既有入口的 `write`，不更改原生断言。
 
+`2bf98344` 的 Bootstrap run `49116769529` / Windows job `151088714276`：279 项增加前的 278 项中 272 passed、1 error、5 skip；PowerShell 5.1/7 完整性和退出码/环境恢复均通过。固定原生构建及导入退出 0，但导入 stderr 的 `EditorSettings not instantiated` 仍保留，不声称 #97 已修。原生暂存卡在 `Microsoft.Data.Sqlite.dll`：中间命名空间被 `.sqlite` 私人数据规则误判。
+
+针对该真实失败，`b207513aceaf33344d91720ed58bcdde118fdd53` 先增加回归并记录失败，再仅允许固定 Debug 路径的该程序集；不允许任意 `.sqlite.dll`。同一测试同时验证复制字节、删除声明依赖后仍拒绝；数据库本体/备份/同名其它路径/存档复合后缀继续拒绝。该提交本地管理 297 文件、全量 279 项（271 passed / 8 skip）、专项 37 项（34 passed / 3 Windows-only skip）均退出 0。八项跳过是原有五项加三个 Windows 专项，不是假装本机运行 Windows。
+
+该提交的 Windows run `49120002346` / job `151098902531` 随后实际越过库存，但在资源预检失败（279 项：273 passed / 1 error / 5 skip）：两个 keep-import 的未生成转换路径、缺失的编辑器 MCP 插件，以及原创目录导入附属清单。没有通过这些错误伪造原生结果。
+
+`a57477834219e1087f79a3310a72d9c9d6d30dcc` 在本片区分运行必需与构建期备注，不编辑共享 Godot 配置或引用。依据 [Godot Keep File 说明](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/import_process.html) 和固定上游 `config.toml.import`：keep 仍必须有原文件；其未生成 remap 与 `project.godot` 的 `editor_plugins` 缺件列为 `build_notes`。同一缺失地址在场景或 autoload 中仍阻断；未修改的缺字体反例仍通过。已知原创 `NEXT_DUPLICATES.csv.import` 只接受预期 importer/source_file，不接受新脚本/内容。overlay 不匹配输出缺少、额外、改写的具体文件名。两组正反反例先在旧预检失败、修后通过；本地全量 281 项为 273 passed / 8 skip，专项 39 项为 36 passed / 3 Windows-only skip，管理 297 文件、diff 检查均通过。原生实测结论另以此代码的 Windows 作业及 PR 回填为准。
+
 本轮发现并修复两个真实预检遗漏：移除 `GodotPlugins.dll`、只留 `_console.exe` 而无主引擎，旧版均错误放行；新增反例先失败、修复后通过。
 加载器依据为固定 Godot 源码 `modules/mono/mono_gd/gd_mono.cpp` 的 `initialize_hostfxr_and_godot_plugins`。
 
@@ -76,7 +84,7 @@ python -m tools.release.pro05.verify_native --prepare
 ```
 
 原生验证使用 headless 实际引擎而不是物理显示器；即便通过，也不证明干净机、GPU/字体观感、无网络抓包、完整游戏兼容或正式发行。
-B02/Q01、独立人审与 Snow 的普通权限/无 SDK 设备验收仍是整体 D01 未完成条件。
+B02/Q01、独立人审与 Snow 的普通权限/无 SDK 设备验收仍是整体 D01 未完成条件。仅检查新目录未带 SDK、限制 PATH 并成功运行，不等于物理干净机未装运行库；本片也不是恶意共享目录的安全沙箱。Godot 导入 stderr 的已知诊断单列，不能据一次退出 0 关闭 #97。
 
 ## Snow 的独立试装
 
