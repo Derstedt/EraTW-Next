@@ -89,11 +89,12 @@ def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
         if exercise_ai and enabled:
             from tools.ci.ai_kojo import KojoAIProbe
             probe = KojoAIProbe(folder, game, profile, endpoint)
+        review_args = probe.player_ui_arguments(log) if probe is not None else []
         with log.open("w", encoding="utf-8") as output:
             host = subprocess.Popen([os.environ["GODOT_BIN"], "--headless", "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root="+str(game),
                 "--next-control="+str(endpoint), "--next-watch="+str(watch),
-                "--next-region="+str(profile)], cwd=project, stdout=output, stderr=subprocess.STDOUT)
+                "--next-region="+str(profile), *review_args], cwd=project, stdout=output, stderr=subprocess.STDOUT)
         client = None
         try:
             started = time.monotonic()

@@ -68,6 +68,24 @@ class KojoAIProbe:
         return {"session": frame["SessionId"], "epoch": trace["Epoch"], "root": trace["RootId"],
                 "command_request": trace["CommandRequestId"], "first": records[0]["Sequence"]-1}
 
+    def player_ui_arguments(self, log):
+        self.ui_log, self.ui_gate = log, self.folder / "approved-ui-ready"
+        repository = Path(__file__).resolve().parents[2]
+        return [
+            "--next-review-python=" + sys.executable, "--next-review-root=" + str(repository),
+            "--next-review-database=" + str(self.database), "--next-review-profile=" + str(self.profile),
+            "--next-review-library=" + str(self.library), "--next-review-test-gate=" + str(self.ui_gate),
+        ]
+
+    def _wait_for_ui(self, marker):
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            # The host log remains local to the original temporary fixture.
+            if marker in self.ui_log.read_text(encoding="utf-8", errors="replace"):
+                return
+            time.sleep(.03)
+        raise AssertionError("The real Godot reviewed-supplement control did not reach " + marker)
+
     def _player_once(self, ticket):
         result = subprocess.run(
             [sys.executable, "-m", "tools.player_offline_once", "--native-endpoint", str(self.endpoint),
@@ -190,6 +208,8 @@ class KojoAIProbe:
             wrong = {**self.once_ticket, "wait": {**self.once_ticket["wait"], "Revision": frame["Revision"] + 1}}
             check(self._player_once(wrong) == {"status": "unavailable"},
                   "A stale/incorrect observed revision was accepted at the one-shot boundary.")
+            self.ui_gate.touch()
+            self._wait_for_ui("ERATW_OFFLINE_REVIEW_UI:PASS")
         check(live_guard(native.observe()["frame"]) == live_guard(frame),
               "Reading/AI altered the current native wait, world, receipt or evidence.")
         self.requests += request_count
@@ -228,6 +248,7 @@ class KojoAIProbe:
                 check(self.once_ticket is not None and
                       self._player_once(self.once_ticket) == {"status": "unavailable"},
                       "The offline player bridge replayed an obsolete event after native restore.")
+                self._wait_for_ui("ERATW_OFFLINE_REVIEW_CLEARED:PASS")
                 release.set()
                 result = replies.get(timeout=15)
                 if isinstance(result, Exception):
@@ -252,4 +273,4 @@ class KojoAIProbe:
                 "scope": "original event-only approvals; not persistent memory or cloud model quality",
                 "cases": self.cases, "sample": self.sample,
                 "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True,
-                "offlineOnce": True, "offlineOnceStaleRejected": True}
+                "offlineOnce": True, "offlineOnceStaleRejected": True, "offlineWorkbenchUi": True}

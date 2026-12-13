@@ -252,6 +252,8 @@ public partial class NextWorkbench
             }
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
+            AssertNative(FindChild("OfflineReviewOpen", true, false) is null,
+                "Default play must not create an offline review button.");
             if (first.Kojo is null)
                 AssertNative(FindChild("LiveRoleToggle", true, false) is not Control { Visible: true },
                     "No H07 snapshot should leave the reading controls unchanged.");

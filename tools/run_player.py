@@ -29,7 +29,14 @@ def main() -> int:
                         help="Show the optional H07 history view; requires a reviewed --region profile.")
     parser.add_argument("--live-performance-preview", action="store_true",
                         help="Format verified roles in currently displayed original text; requires --region.")
+    parser.add_argument("--offline-review-database", type=Path, help="Opt-in local source catalog.")
+    parser.add_argument("--offline-review-profile", type=Path, help="Opt-in local reviewed narration profile.")
+    parser.add_argument("--offline-review-library", type=Path, help="Opt-in local approval library.")
     args = parser.parse_args()
+    review = (args.offline_review_database, args.offline_review_profile, args.offline_review_library)
+    if any(p is not None for p in review) and (not all(p is not None for p in review) or
+            args.control is None or args.region is None):
+        parser.error("Offline review requires all three review paths, --control and --region.")
     if args.live_performance_preview and args.region is None:
         parser.error("--live-performance-preview requires --region")
     if args.history_performance_preview and args.region is None:
@@ -66,6 +73,13 @@ def main() -> int:
         options.append("--next-h07-history-preview")
     if args.live_performance_preview:
         options.append("--next-h07-live-preview")
+    if all(p is not None for p in review):
+        paths = [p.resolve(strict=True) for p in review]
+        if not paths[0].is_file() or not paths[1].is_file() or not paths[2].is_dir():
+            parser.error("Expected catalog/profile files and a local approval library directory.")
+        options.extend(["--next-review-python=" + sys.executable, "--next-review-root=" + str(ROOT),
+            *["--next-review-" + key + "=" + str(path)
+              for key, path in zip(("database", "profile", "library"), paths)]])
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

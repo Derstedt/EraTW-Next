@@ -228,19 +228,20 @@ than covering the location mark. A gap, decorative line, or neighboring
 cell does not imply a passable route or distance.
 
 
-### Optional A01 playback boundary
+### Optional reviewed offline supplement
 
-Normal play does not start an AI process. The private Python adoption helper
-accepts only reviewed text from an explicitly supplied offline sidecar. It
-re-observes the native decision and rejects stale native or panel identities.
-The helper has no player UI, cue execution, networking to models or input
-permissions. See [A01 executed context](A01_EXECUTED_CONTEXT.md).
+Normal play does not start a review process or access an approval library.
+To opt in, provide all of `--offline-review-database`,
+`--offline-review-profile`, and `--offline-review-library` with the existing
+local `--control` endpoint and a reviewed `--region` profile. After the
+latest supported original episode actually settles, **本地补充** can open
+its separate reviewed text, without replacing original speech or the
+native menu. In very short windows it yields space to the original
+passage. A different wait, movement, load or leaving the view clears it.
 
-
-The private single-use reader `python -m tools.player_offline_once` is for a
-future opt-in player action. It takes the existing local endpoint, catalog,
-profile and approval library, plus one supplied event and exact native wait
-on stdin. It emits either approved literal text for that wait or
-`{"status":"unavailable"}`. It opens no provider and sends no inputs.
-UI code must still check its captured wait and panel generation before
-displaying the result; the ordinary launcher does not invoke this reader.
+The click runs one private `tools.player_offline_once` process with the
+captured event, exact native wait and view generation. It never configures a
+model provider, executes a cue or submits input. A missing, stale or
+unreviewed result leaves the native game unchanged. Approval is not reusable
+across unrelated sessions; the examples are stamped with expired identities.
+See [A01 executed context](A01_EXECUTED_CONTEXT.md).

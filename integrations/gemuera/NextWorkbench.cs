@@ -74,6 +74,7 @@ public partial class NextWorkbench : Control
         layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(layout);
         ConfigureAppearance();
+        ConfigureOfflineReview();
         BuildSceneToolbar(layout);
 
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
@@ -146,6 +147,7 @@ public partial class NextWorkbench : Control
 
     public override void _ExitTree()
     {
+        _reviewCancel?.Cancel();
         _control?.Dispose(); _control = null;
         _reader?.Dispose();
     }
@@ -242,7 +244,9 @@ public partial class NextWorkbench : Control
                     _reader.Dispose();
                 }
                 _stream = journal;
-                _reader = new PresentationCursor(journal);
+                FinishOfflineReview();
+                _reviewRoot = null;
+                _reader = new PresentationCursor(journal, _reviewTools is null ? null : ObserveReviewRoot);
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
@@ -275,6 +279,7 @@ public partial class NextWorkbench : Control
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
             PumpBackdrop();
+            PumpOfflineReview();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {

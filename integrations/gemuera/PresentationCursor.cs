@@ -16,6 +16,7 @@ internal sealed class PresentationCursor : IDisposable
 {
     private const int PageSize = 64;
     private readonly PresentationJournal _journal;
+    private readonly Action<NativeEvent>? _observeKojo;
     private readonly CancellationTokenSource _stop = new();
     private Task<IReadOnlyList<NativeEvent>>? _loading;
     private IReadOnlyList<NativeEvent>? _page;
@@ -27,7 +28,11 @@ internal sealed class PresentationCursor : IDisposable
     public double MaximumReadMs => Volatile.Read(ref _maximumReadMs);
     internal int LastReadThreadId => Volatile.Read(ref _lastReadThreadId);
 
-    public PresentationCursor(PresentationJournal journal) => _journal = journal;
+    public PresentationCursor(PresentationJournal journal, Action<NativeEvent>? observeKojo = null)
+    {
+        _journal = journal;
+        _observeKojo = observeKojo;
+    }
 
     public bool TryTake(out NativeEvent entry)
     {
@@ -44,6 +49,7 @@ internal sealed class PresentationCursor : IDisposable
             if (entry.Kind == "kojo")
             {
                 if (entry.Kojo is null) throw new InvalidOperationException("Missing kojo trace.");
+                _observeKojo?.Invoke(entry);
                 return TryTake(out entry); // At most one bounded page before the next async read.
             }
             return true;

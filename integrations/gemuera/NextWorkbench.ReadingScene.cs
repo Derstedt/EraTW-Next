@@ -247,6 +247,7 @@ public partial class NextWorkbench
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         column.AddChild(_transcript);
+        BuildOfflineReview(heading, column);
         _transcript.AccessibilityName = "叙事记录";
         _transcript.FocusEntered += UpdateStoryKeyCue;
         _transcript.FocusExited += () => SetStoryKeyCue(false);
