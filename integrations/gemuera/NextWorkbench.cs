@@ -450,10 +450,13 @@ public partial class NextWorkbench : Control
             }
             button.Disabled = !canChoose;
         }
-        _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
-        _actionHeading.Visible = _choiceScroll.Visible;
+        // The native pane already presents this decision. Keep its companion
+        // prose and guidance, not a second disabled copy of its action controls.
+        bool showChoices = !NativeSurfaceActive && count > 0;
+        _choiceScroll.Visible = showChoices;
+        _actionHeading.Visible = showChoices;
         UpdateChoiceReadHint();
-        _pager.Visible = count > ChoicePageSize;
+        _pager.Visible = showChoices && count > ChoicePageSize;
         _previousChoices.Disabled = !canChoose || _choiceOffset == 0;
         _nextChoices.Disabled = !canChoose || _choiceOffset + ChoicePageSize >= count;
         _page.Text = count == 0 ? "" :

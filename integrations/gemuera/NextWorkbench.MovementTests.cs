@@ -637,6 +637,25 @@ public partial class NextWorkbench
             await ExerciseW1AuthorTitleAsync();
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
+            var startSize = GetWindow().Size;
+            GetWindow().Size = new Vector2I(1280, 720);
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(_choiceScroll.IsVisibleInTree() && !_native.IsVisibleInTree(),
+                "W1_READING_MENU_FIXTURE: a modern action list must be present at the initial wait.");
+            string originalText = _transcript.Text;
+            PressW1Button(_inlineToggle);
+            AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
+                _transcript.IsVisibleInTree() && _transcript.Text == originalText &&
+                !_choiceScroll.IsVisibleInTree() && !_actionHeading.IsVisibleInTree() && !_pager.IsVisibleInTree(),
+                "W1_DUPLICATE_ACTION_RAIL: the native pane owns input but disabled modern actions occupy the reading rail.");
+            PressW1Button(_inlineToggle);
+            AssertNative(_choiceScroll.IsVisibleInTree() && _inlineToggle.HasFocus() &&
+                NextBridge.Latest is { } unchanged && unchanged.SessionId == first.SessionId &&
+                unchanged.DecisionId == first.DecisionId && unchanged.Receipt == first.Receipt,
+                "Switching the native pane back did not restore the same modern actions and native wait.");
+            GetWindow().Size = startSize;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            GD.Print("ERATW_W1_ACTION_RAIL:PASS nativeOwnsInput=true sameWait=true focusRestored=true");
             AssertNative(FindChild("OfflineReviewOpen", true, false) is null,
                 "Default play must not create an offline review button.");
             if (first.Kojo is null)
