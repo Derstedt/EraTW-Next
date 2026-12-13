@@ -444,9 +444,12 @@ public partial class NextWorkbench
         AssertNative(apply.Disabled && save.Disabled && hint.Text.Contains("#RRGGBB", StringComparison.Ordinal),
             "An incomplete accent was eligible to apply.");
         await Type("#F3EDE0");
+        var frameFill = ((StyleBoxFlat)_toolbarShell.GetThemeStylebox("panel")).BgColor;
+        var framePressed = ((StyleBoxFlat)opener.GetThemeStylebox("pressed")).BgColor;
         AssertNative(swatch.Color.IsEqualApprox(new Color("#F3EDE0")) && ResolvedText() == baseText &&
-            ResolvedFocus() == baseFocus && hint.Text.Contains("对比不足", StringComparison.Ordinal) &&
-            !apply.Disabled && save.Disabled == (_appearancePath is null), "Low contrast was hidden or reached the text/focus role.");
+            AccentContrast(ResolvedFocus(), frameFill) >= 3 && AccentContrast(ResolvedFocus(), framePressed) >= 3 &&
+            hint.Text.Contains("对比不足", StringComparison.Ordinal) && !apply.Disabled &&
+            save.Disabled == (_appearancePath is null), "Paper text fallback or dark toolbar focus contrast failed.");
         await Type("#305A68"); await Press(apply);
         await Press(opener); await Type("#F3EDE0"); await Press(cancel);
         AssertNative(ResolvedText().IsEqualApprox(chosen) && opener.HasFocus(),
