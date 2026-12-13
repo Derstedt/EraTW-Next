@@ -380,24 +380,38 @@ public partial class NextWorkbench
         AssertNative(band is not null && artwork is not null && title is not null,
             "The actual native dialogue wait has no reading-rail scene strip.");
         var old = GetWindow().Size;
-        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600), new Vector2I(920, 420) })
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600), new Vector2I(720, 420), new Vector2I(920, 420) })
         {
             GetWindow().Size = size;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            bool wideArtwork = size.X == 1280 && riverArt is not null;
-            AssertNative(band!.IsVisibleInTree() == wideArtwork && _native.IsVisibleInTree() &&
+            bool compact = size == new Vector2I(720, 600);
+            bool showArtwork = (size.X == 1280 || compact) && riverArt is not null;
+            AssertNative(band!.IsVisibleInTree() == showArtwork && _native.IsVisibleInTree() &&
                 _native.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId &&
                 NextBridge.Latest?.Receipt == pause.Receipt,
                 $"The dialogue strip changed compact space or original input at {size}.");
-            if (!wideArtwork) continue;
+            if (!showArtwork) continue;
             var rail = _readingRail.GetGlobalRect();
             var bounds = band.GetGlobalRect();
             var native = _native.GetGlobalRect();
             AssertNative(ReferenceEquals(artwork!.Texture, riverArt) && title!.Text == "Riverside" &&
                 WorkbenchSurface.Contrast(title.GetThemeColor("font_color"), new Color("#182828")) >= 4.5 &&
                 rail.Grow(1).Encloses(bounds) && !bounds.Intersects(native) && _transcript.Size.Y >= 100 &&
-                artwork.MouseFilter == MouseFilterEnum.Ignore,
-                "Wide dialogue did not retain the observed artwork alongside readable text and original input.");
+                artwork.MouseFilter == MouseFilterEnum.Ignore &&
+                (!compact || (band.Size.Y <= 44 && band.GetGlobalRect().Encloses(title.GetGlobalRect()))),
+                $"Dialogue did not retain bounded current art and readable text at {size}.");
+            if (compact)
+            {
+                SetReadingType(LargeType);
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(!band.IsVisibleInTree() && _native.GetGlobalRect().IsEqualApprox(native) &&
+                    _native.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId,
+                    "Compact art did not release its space for larger story text.");
+                SetReadingType(NormalType);
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(band.IsVisibleInTree() && _transcript.Size.Y >= 100,
+                    "Normal text did not restore the compact scene band.");
+            }
             band.Hide();
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(_native.GetGlobalRect().IsEqualApprox(native) && _native.HasFocus(),
@@ -406,7 +420,7 @@ public partial class NextWorkbench
         }
         GetWindow().Size = old;
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        GD.Print($"ERATW_W1_LIVE_SCENE:PASS artwork={riverArt is not null} compactFallback=true sameInput=true");
+        GD.Print($"ERATW_W1_LIVE_SCENE:PASS artwork={riverArt is not null} compactAt600=true shortAndLargeFallback=true sameInput=true");
     }
 
     private async Task<NativeFrame> TestW1SpeakerStageAsync(NativeFrame firstWait)
