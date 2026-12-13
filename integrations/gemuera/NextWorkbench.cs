@@ -26,7 +26,10 @@ public partial class NextWorkbench : Control
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
     private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
-    private readonly LinkedList<string> _screen = new();
+    // Only projected display text is retained here, not H07 trace/actor evidence.
+    private readonly record struct ScreenLine(string Raw, string? RolePreview);
+    private readonly LinkedList<ScreenLine> _screen = new();
+    private bool _showLiveRoles;
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
     private bool _test;
@@ -43,6 +46,7 @@ public partial class NextWorkbench : Control
     public override void _Ready()
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
+        _showLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
         var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root="));
         _gameRoot = Path.GetFullPath(rootArg is null
             ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..]);
@@ -300,7 +304,10 @@ public partial class NextWorkbench : Control
         switch (entry.Kind)
         {
             case "begin": _screen.Clear(); break;
-            case "append": _screen.AddLast(entry.Text); break;
+            case "append":
+                var preview = _showLiveRoles ? RenderVerifiedKojoLine(entry) : entry.Text;
+                _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview));
+                break;
             case "clear": _screen.Clear(); break;
             case "remove":
             case "trim":
@@ -347,7 +354,7 @@ public partial class NextWorkbench : Control
         // Bound visible layout work, not source/history retention.
         var lines = new List<string>(200);
         for (var node = _screen.Last; node is not null && lines.Count < 200; node = node.Previous)
-            lines.Add(node.Value);
+            lines.Add(node.Value.RolePreview ?? node.Value.Raw);
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);

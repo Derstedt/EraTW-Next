@@ -201,7 +201,7 @@ public partial class NextWorkbench
         _historyText.ScrollToLine(0);
     }
 
-    private static string PreviewHistoryLine(NativeEvent entry)
+    private static string RenderVerifiedKojoLine(NativeEvent entry)
     {
         if (entry.Line is not { IsLogicalLine: true, IsLineEnd: true } ||
             entry.KojoSpans is not { IsDefaultOrEmpty: false } spans || string.IsNullOrWhiteSpace(entry.Text))
@@ -291,7 +291,7 @@ public partial class NextWorkbench
                 // removed. It is not a replay of the final on-screen state.
                 var printed = page.Where(e => e.Kind == "append");
                 string narrative = string.Join("\n", printed.Select(e => e.Text));
-                string preview = showPreview ? string.Join("\n", printed.Select(PreviewHistoryLine)) : narrative;
+                string preview = showPreview ? string.Join("\n", printed.Select(RenderVerifiedKojoLine)) : narrative;
                 string trace = string.Join("\n", page.Select(e =>
                     $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
                     (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +

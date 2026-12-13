@@ -114,7 +114,7 @@ public partial class NextWorkbench
 
         frame = await Act(frame, "10", "NEXT_STATE:10:");
         await WaitForPresentationAsync(frame);
-        AssertNative(_screen.SequenceEqual(frame.Lines),
+        AssertNative(_screen.Select(line => line.Raw).SequenceEqual(frame.Lines),
             "The actual projected screen does not match the native screen after burst/clear.");
         var old = frame;
         AssertNative(await StopAsync(), "Actual native stop failed.");

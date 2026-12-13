@@ -27,7 +27,11 @@ def main() -> int:
     parser.add_argument("--region", type=Path, help="Opt-in, revision-bound TW region observation profile.")
     parser.add_argument("--history-performance-preview", action="store_true",
                         help="Show the optional H07 history view; requires a reviewed --region profile.")
+    parser.add_argument("--live-performance-preview", action="store_true",
+                        help="Format verified roles in currently displayed original text; requires --region.")
     args = parser.parse_args()
+    if args.live_performance_preview and args.region is None:
+        parser.error("--live-performance-preview requires --region")
     if args.history_performance_preview and args.region is None:
         parser.error("--history-performance-preview requires --region")
     godot = shutil.which(args.godot)
@@ -60,6 +64,8 @@ def main() -> int:
         options.append("--next-region=" + str(args.region.resolve(strict=True)))
     if args.history_performance_preview:
         options.append("--next-h07-history-preview")
+    if args.live_performance_preview:
+        options.append("--next-h07-live-preview")
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

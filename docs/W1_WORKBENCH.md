@@ -136,7 +136,16 @@ Without the preview flag, the same original command does not enable Kojo.
 For a separately reviewed local game and region profile containing the
 explicit H07 annotations, the launcher also accepts
 `--region <profile> --history-performance-preview`. The presentation switch
-does not configure the producer or send data to a network or model.
+does not configure the producer or send data to a network or model. Add
+`--live-performance-preview` separately to show verified role headings in
+the reading rail during play. The default live rail remains original, and
+the native input surface and original history always remain available.
+
+For the original W1 fixture, append both `--kojo-history-preview` and
+`--kojo-live-preview` to exercise a real **WAIT** between the original
+conversation and the next native menu. The reading rail shows only the
+currently displayed spans, and the original key advances the native wait.
+With `--capture-dir` this also captures the live passage in both widths.
 
 For automated screenshot evidence on a graphical Godot host such as Snow, use a
 **new directory** (no uploads, no capture of the private game):

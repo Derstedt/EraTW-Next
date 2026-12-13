@@ -213,11 +213,38 @@ public partial class NextWorkbench
             long beforeTalk = journal.Count;
             AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
             PressW1Button(W1Button("ConfirmObservedConversation"));
+            bool livePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
+            long? liveRequest = null;
+            if (livePreview)
+            {
+                var pause = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
+                    f.RequestId != chosen.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
+                await WaitForPresentationAsync(pause);
+                AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
+                    _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
+                    _transcript.Text.Contains("[known fragment][unknown fragment]", StringComparison.Ordinal) &&
+                    NextBridge.Latest?.RequestId == pause.RequestId,
+                    "The live reading rail must show only verified roles beside the original WAIT.");
+                AssertNative(pause.Receipt is { Value: "300", Outcome: "handled" },
+                    "The live pause must belong to the submitted original conversation.");
+                liveRequest = pause.RequestId;
+                await CaptureW1SurfaceAsync(capture, "live-passage", _transcript);
+                _native.GrabFocus();
+                PushEnter();
+            }
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
                 f.RequestId != chosen.RequestId && f.FunctionName == "MENU" &&
                 f.Region?.Action is { Function: "COM300", Progress: "function-returned" });
             await WaitForPresentationAsync(talked);
-            AssertNative(talked.Receipt?.Value == "300" && !NextBridge.Choose(chosen.DecisionId!, "300") &&
+            if (livePreview)
+            {
+                AssertNative(!_transcript.Text.Contains("[枝声🌿]", StringComparison.Ordinal) &&
+                    talked.Receipt?.RequestId == liveRequest,
+                    "Leaving the original WAIT did not clear the previous passage from the live rail.");
+                GD.Print("ERATW_H07_LIVE_READING:PASS verifiedRoles=true unknownPlain=true nativeWait=true nativeClear=true");
+            }
+            AssertNative((livePreview ? talked.Receipt?.RequestId == liveRequest : talked.Receipt?.Value == "300") &&
+                !NextBridge.Choose(chosen.DecisionId!, "300") &&
                 ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");

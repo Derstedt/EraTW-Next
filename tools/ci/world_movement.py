@@ -25,7 +25,7 @@ def equipment_fixture(script):
     return status + newline.join(equipment)
 
 
-def history_fixture(script):
+def history_fixture(script, live_wait=False):
     """Extend only the original W1 fixture; bind every annotation to its exact ERB line."""
     talk = b"PRINTL The gardener says the river is calm today."
     authored = [
@@ -42,16 +42,24 @@ def history_fixture(script):
         raise RuntimeError("Original W1 talk fixture changed; review the annotations.")
     first = lines.index(talk) + 1
     newline = b"\r\n" if b"\r\n" in script else b"\n"
-    source = script.replace(talk, newline.join(line for line, *_ in authored), 1)
+    lines_to_print = [line for line, *_ in authored]
+    if live_wait:
+        lines_to_print.append(b"WAIT")
+    source = script.replace(talk, newline.join(lines_to_print), 1)
     annotations = [{"File": "ERB/MAIN.ERB", "Function": "COM300", "Line": first + i,
                     "Voice": voice, "CharacterNumber": actor, "Disposition": disposition}
                    for i, (_, voice, actor, disposition) in enumerate(authored) if voice is not None]
     return source, {"Annotations": annotations}
 
 
-def verify_captures(directory, include_history):
+def verify_captures(directory, include_history, include_live):
+    scenes = ["atlas", "people"]
+    if include_history:
+        scenes.append("history")
+    if include_live:
+        scenes.append("live-passage")
     expected = {f"{scene}-{width}x{height}.png": (width, height)
-                for scene in (("atlas", "people", "history") if include_history else ("atlas", "people"))
+                for scene in scenes
                 for width, height in ((1280, 720), (720, 600))}
     if {p.name for p in directory.iterdir()} != set(expected):
         raise RuntimeError("W1 window capture did not produce exactly the expected original views.")
@@ -64,7 +72,7 @@ def verify_captures(directory, include_history):
     print(f"ERATW_W1_CAPTURE_SET:PASS original=true graphical=true verified_sizes={len(expected)}")
 
 
-def run(project, window=None, kojo_history_preview=False, capture_dir=None):
+def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -87,7 +95,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None):
         script = equipment_fixture(script.replace(old, b"TARGET = 0", 1))
         declaration = None
         if kojo_history_preview:
-            script, declaration = history_fixture(script)
+            script, declaration = history_fixture(script, live_wait=kojo_live_preview)
         main.write_bytes(script)
         profile = root / "region.json"
         binding = {"Adapter": "tw-a-4910", "Id": "original-neutral-W1",
@@ -108,6 +116,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None):
                 "--next-region=" + str(profile)]
         if kojo_history_preview:
             args.append("--next-h07-history-preview")
+        if kojo_live_preview:
+            args.append("--next-h07-live-preview")
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
@@ -142,7 +152,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None):
         if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
             raise RuntimeError("Native load changed the save files.")
         if capture_dir is not None:
-            verify_captures(capture_dir, kojo_history_preview)
+            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview)
         print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 
@@ -155,7 +165,11 @@ if __name__ == "__main__":
                              help="Automate the original fixture in a real window and save raw PNGs to a new directory.")
     parser.add_argument("--kojo-history-preview", action="store_true",
                         help="Use the annotated original fixture and enable its optional history preview.")
+    parser.add_argument("--kojo-live-preview", action="store_true",
+                        help="Also exercise the optional live reading preview at an original WAIT.")
     args = parser.parse_args()
+    if args.kojo_live_preview and not args.kojo_history_preview:
+        parser.error("--kojo-live-preview requires --kojo-history-preview")
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
-    run(args.project, args.window, args.kojo_history_preview, args.capture_dir)
+    run(args.project, args.window, args.kojo_history_preview, args.capture_dir, args.kojo_live_preview)
