@@ -36,9 +36,7 @@ public partial class NextWorkbench
     private void UpdateTargetAction()
     {
         if (_submittedTarget is { } submitted &&
-            (_shown?.SessionId != submitted.Session || _shown?.DecisionId != submitted.Decision ||
-             _shown.Receipt is { } receipt && receipt.DecisionId == submitted.Decision &&
-             receipt.Value == submitted.Choice.Value && receipt.Origin == "modern-ui" && receipt.Outcome != "handled"))
+            (_shown?.SessionId != submitted.Session || _shown?.DecisionId != submitted.Decision))
             _submittedTarget = null;
         _shownTargetIntent = !_originalWorld && _worldPage == WorldPage.People
             ? BindObservedTarget(_shown, _worldRoster?.InspectedId) : null;
@@ -54,13 +52,20 @@ public partial class NextWorkbench
         }
     }
 
+    private static bool MatchesTargetReceipt(NativeInputReceipt? receipt, TargetSelection selection) =>
+        receipt is { Origin: "external", IntentId: not null } &&
+        receipt.SessionId == selection.Intent.Session && receipt.RequestId == selection.Request &&
+        receipt.Revision == selection.Revision && receipt.DecisionId == selection.Intent.Decision &&
+        receipt.Value == selection.Intent.Choice.Value;
+
+    private static bool TargetChoiceWasNotConsumed(NativeFrame frame, TargetSelection selection) =>
+        frame.Receipt is { Outcome: "stale-before-consumption", Progress: "rejected-or-failed" } receipt &&
+        MatchesTargetReceipt(receipt, selection);
+
     private static RegionPerson? ConfirmedTargetFrom(NativeFrame frame, TargetSelection selection)
     {
         if (frame.Region is not { Status: "observed" } region ||
-            frame.Receipt is not { Origin: "external", Outcome: "handled", IntentId: not null } receipt ||
-            receipt.SessionId != selection.Intent.Session || receipt.RequestId != selection.Request ||
-            receipt.Revision != selection.Revision || receipt.DecisionId != selection.Intent.Decision ||
-            receipt.Value != selection.Intent.Choice.Value)
+            frame.Receipt is not { Outcome: "handled" } receipt || !MatchesTargetReceipt(receipt, selection))
             return null;
         // A handled input alone doesn't show what the author did with it.
         return region.People.Where(person => person.IsTarget).Take(2).ToArray()
@@ -76,21 +81,31 @@ public partial class NextWorkbench
             _recentTargetSelection = null;
             return;
         }
-        if (frame.RequestId < 0 || frame.RequestId == sent.Request) return;
+        if (frame.RequestId < 0) return;
+        // The real VM can refuse before consumption while it is still
+        // waiting on the originally displayed target choice.
+        if (TargetChoiceWasNotConsumed(frame, sent))
+        {
+            _recentTargetSelection = sent with { ResultWait = frame.RequestId };
+            return;
+        }
+        if (frame.RequestId == sent.Request) return;
         _recentTargetSelection = ConfirmedTargetFrom(frame, sent) is not null
             ? sent with { ResultWait = frame.RequestId } : null;
     }
 
-    private string? ConfirmedTargetNotice()
+    private string? TargetSelectionNotice()
     {
         if (_originalWorld || _worldPage != WorldPage.People ||
             _recentTargetSelection is not { ResultWait: { } wait } sent ||
             _shown is not { Ended: false } shown || shown.SessionId != sent.Intent.Session ||
             shown.RequestId != wait ||
             NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
-            live.RequestId != shown.RequestId || live.Revision != shown.Revision ||
-            ConfirmedTargetFrom(shown, sent) is not { } confirmed)
+            live.RequestId != shown.RequestId || live.Revision != shown.Revision)
             return null;
+        if (TargetChoiceWasNotConsumed(shown, sent))
+            return "原生未执行目标选择。请查看当前人物，需要时重新确认。";
+        if (ConfirmedTargetFrom(shown, sent) is not { } confirmed) return null;
         var name = confirmed.Name?.Trim();
         return name is { Length: > 0 and <= 64 } && !name.Any(char.IsControl)
             ? $"原生已确认交互目标：{name}。" : "原生已确认交互目标。";

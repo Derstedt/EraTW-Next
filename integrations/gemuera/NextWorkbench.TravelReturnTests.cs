@@ -270,7 +270,7 @@ public partial class NextWorkbench
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
         await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
-        Guid intent = EmueraThread.instance.AssertNextObservedExitStales(() =>
+        Guid intent = EmueraThread.instance.AssertNextObservedChoiceStales(() =>
             PressW1Button(W1Button("ConfirmWorldExit")));
         var refused = await WaitFor(f => f.Receipt?.IntentId == intent);
         await WaitForPresentationAsync(refused);

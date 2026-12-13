@@ -31,14 +31,14 @@ public partial class EmueraThread
     // Test only: supersede the observed revision while the actual queued
     // workbench choice cannot be taken. The owner worker still publishes the
     // authentic refusal; no player choice or game data is fabricated.
-    internal Guid AssertNextObservedExitStales(Action pressConfirm)
+    internal Guid AssertNextObservedChoiceStales(Action pressConfirm)
     {
         lock (inputGate)
         {
-            if (pendingInput is not null) throw new InvalidOperationException("Exit probe requires an empty mailbox.");
+            if (pendingInput is not null) throw new InvalidOperationException("Observed choice probe requires an empty mailbox.");
             pressConfirm();
             if (pendingInput is not { NextOrigin: "external", NextFrame: { } before } queued)
-                throw new InvalidOperationException("The actual workbench confirmation did not queue an exit.");
+                throw new InvalidOperationException("The actual workbench confirmation did not queue a choice.");
             NextBridge.StoreLatest(before with { Revision = checked(before.Revision + 1) });
             return queued.NextIntent;
         }

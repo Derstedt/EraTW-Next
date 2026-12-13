@@ -819,6 +819,27 @@ public partial class NextWorkbench
                 "Inspecting the original target menu should show observed affection without guessing trust.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
+            var targetConfirm = W1Button("ConfirmWorldTarget");
+            var submittedFrom = NextBridge.Latest!;
+            Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(targetConfirm));
+            var failedTarget = await WaitFor(f => f.Receipt?.IntentId == forcedRefusal);
+            await WaitForPresentationAsync(failedTarget);
+            AssertNative(failedTarget.SessionId == submittedFrom.SessionId &&
+                failedTarget.RequestId == submittedFrom.RequestId &&
+                failedTarget.DecisionId != submittedFrom.DecisionId && failedTarget.FunctionName == "TARGET_CHANGE" &&
+                failedTarget.Receipt is { Origin: "external", Outcome: "stale-before-consumption", Value: "1" } &&
+                failedTarget.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == false &&
+                targetConfirm.IsVisibleInTree() && !targetConfirm.Disabled,
+                "Target refusal did not leave the original choice available for an explicit retry.");
+            AssertNative(_worldStatus.Text.Contains("原生未执行目标选择", StringComparison.Ordinal),
+                "An original target refusal did not explain why the native target stayed unchanged.");
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(NextBridge.Latest?.RequestId == failedTarget.RequestId &&
+                NextBridge.Latest?.Receipt?.IntentId == forcedRefusal &&
+                _worldStatus.Text.Contains("原生未执行目标选择", StringComparison.Ordinal),
+                "The refusal was overwritten or submitted again without explicit input.");
+            GD.Print("ERATW_W1_TARGET_REFUSAL:PASS nativeReceipt=true sameWait=true noRetry=true targetUnchanged=true");
+
             const string confirmedTarget = "原生已确认交互目标";
             AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),
                 "A viewed person was described as the confirmed target before any input.");

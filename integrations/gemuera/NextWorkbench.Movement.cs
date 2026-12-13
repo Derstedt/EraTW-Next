@@ -93,7 +93,7 @@ public partial class NextWorkbench
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
         RefreshWorldFallback();
-        _worldStatus.Text = ConfirmedTargetNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
+        _worldStatus.Text = TargetSelectionNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();
     }
