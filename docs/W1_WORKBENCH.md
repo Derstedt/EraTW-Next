@@ -110,7 +110,12 @@ the Gardener's affection but not trust; after native target confirmation,
 the native status can supply trust. Inspecting another person never reuses
 the Gardener's values. The notebook's **本场观察 · 原文摘录** shows a
 source-bound original description only for the inspected person. It is an
-excerpt; it does not identify a speaker or choose portrait layers.
+excerpt; it does not identify a speaker or choose portrait layers. In the
+same panel **查看原生装备记录** unfolds only actor-bound lines that the original
+`SHOW_EQUIP_2` already printed. The original W1 test fixture adds its own
+plain coat and watering-can lines to the existing native status menu.
+Opening or closing this record is not an equip action; it never guesses
+missing slots, numbers, or items, and inspecting another person clears it.
 Filled accent buttons commit original input only when available: departure,
 target selection and the currently supported interaction. Navigation, cancel
 and history remain subdued; disabled actions lose the fill.

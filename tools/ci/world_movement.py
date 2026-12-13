@@ -13,6 +13,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def equipment_fixture(script):
+    """Let the copied original native status menu supply a real SHOW_EQUIP_2 observation."""
+    newline = b"\r\n" if b"\r\n" in script else b"\n"
+    hook = b"    CALL LOOK_AT" + newline
+    if script.count(hook) != 1 or b"@SHOW_EQUIP_2" in script:
+        raise RuntimeError("Original W1 status flow changed; review equipment observation fixture.")
+    status = script.replace(hook, hook + b"    CALL SHOW_EQUIP_2" + newline, 1)
+    equipment = (b"", b"@SHOW_EQUIP_2", b"IF TARGET == 1", b"    PRINTL Equipment: plain coat.",
+                 b"    PRINTL Equipment: watering can.", b"ENDIF", b"RETURN", b"")
+    return status + newline.join(equipment)
+
+
 def history_fixture(script):
     """Extend only the original W1 fixture; bind every annotation to its exact ERB line."""
     talk = b"PRINTL The gardener says the river is calm today."
@@ -72,7 +84,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None):
         old = b"TARGET = 1"
         if script.count(old) != 1:
             raise RuntimeError("Original target setup changed; review this fixture.")
-        script = script.replace(old, b"TARGET = 0", 1)
+        script = equipment_fixture(script.replace(old, b"TARGET = 0", 1))
         declaration = None
         if kojo_history_preview:
             script, declaration = history_fixture(script)

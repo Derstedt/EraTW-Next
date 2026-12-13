@@ -159,24 +159,45 @@ public partial class NextWorkbench
                     $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
             var detail = string.Join(" · ", states);
             return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, detail.Length == 0 ? null : detail,
-                ProjectObservedRelationships(p), ProjectObservedAppearance(observed, p.Id));
+                ProjectObservedRelationships(p), ProjectObservedAppearance(observed, p.Id),
+                ProjectObservedEquipment(observed, p.Id));
         }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id);
         ShareExplorationBackdrop(_localBackdrop.Texture);
     }
 
+    private static RegionPresentation? ExactPersonPresentation(NativeRegionFrame region, string personId, string kind)
+    {
+        var entries = region.Presentation.Where(p => p.PersonId == personId &&
+            p.Kind == kind && p.Source.Function == kind &&
+            !string.IsNullOrEmpty(p.Source.Revision)).Take(2).ToArray();
+        return entries is [var entry] && !entry.Lines.IsDefaultOrEmpty ? entry : null;
+    }
+
+    private static string ClipObservation(string line, int limit)
+    {
+        if (line.Length <= limit) return line;
+        int end = char.IsHighSurrogate(line[limit - 1]) ? limit - 1 : limit;
+        return line[..end] + "…";
+    }
+
     private static string? ProjectObservedAppearance(NativeRegionFrame region, string personId)
     {
-        // H04 binds a printed LOOK_AT excerpt to a current actor context.
-        // This is neither a speech label nor a clothing/portrait asset key.
-        var entries = region.Presentation.Where(p => p.PersonId == personId &&
-            p.Kind == "LOOK_AT" && p.Source.Function == "LOOK_AT" &&
-            !string.IsNullOrEmpty(p.Source.Revision)).Take(2).ToArray();
-        if (entries is not [{ Lines: var lines }] || lines.IsDefaultOrEmpty) return null;
-        var first = lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line));
-        const int limit = 320;
-        if (first is null || first.Length <= limit) return first;
-        int end = char.IsHighSurrogate(first[limit - 1]) ? limit - 1 : limit;
-        return first[..end] + "…";
+        // A printed LOOK_AT excerpt is neither speech attribution nor an asset key.
+        var first = ExactPersonPresentation(region, personId, "LOOK_AT")?.Lines
+            .FirstOrDefault(line => !string.IsNullOrWhiteSpace(line));
+        return first is null ? null : ClipObservation(first, 320);
+    }
+
+    private static string? ProjectObservedEquipment(NativeRegionFrame region, string personId)
+    {
+        // The native output is an observation. Its lines are not inventory
+        // identifiers, slot assignments, or executable equipment commands.
+        const int maxLines = 6;
+        var lines = ExactPersonPresentation(region, personId, "SHOW_EQUIP_2")?.Lines
+            .Where(line => !string.IsNullOrWhiteSpace(line)).Take(maxLines + 1).ToArray();
+        if (lines is null || lines.Length == 0) return null;
+        string excerpt = string.Join("\n", lines.Take(maxLines).Select(line => ClipObservation(line, 160)));
+        return lines.Length > maxLines ? excerpt + "\n…" : excerpt;
     }
 
     private static PersonRelationships? ProjectObservedRelationships(RegionPerson person)

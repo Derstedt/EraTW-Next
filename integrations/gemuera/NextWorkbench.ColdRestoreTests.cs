@@ -86,6 +86,14 @@ public partial class NextWorkbench
                 observation.Text == "The gardener wears a plain coat and carries a watering can." &&
                 NextBridge.Latest?.RequestId == restored.RequestId,
                 "The reloaded person's description did not come from the new original session.");
+            var gear = W1Button("EquipmentObservationToggle");
+            var gearText = FindChild("ObservedPersonEquipment", true, false) as Label;
+            AssertNative(gearText is not null && !gearText.IsVisibleInTree(), "Cold load restored client expansion state.");
+            PressW1Button(gear);
+            AssertNative(gearText!.IsVisibleInTree() && gearText.Text ==
+                "Equipment: plain coat.\nEquipment: watering can." &&
+                NextBridge.Latest?.RequestId == restored.RequestId,
+                "Reloaded equipment was not read from the new native session.");
             GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
             await CloseAsync(0);
         }

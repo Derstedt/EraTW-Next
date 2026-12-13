@@ -174,6 +174,9 @@ public partial class NextWorkbench
                 "Inspection displayed a narrative observation for the wrong actor.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
+            var gear = FindChild("EquipmentObservationToggle", true, false) as Button;
+            AssertNative(gear is null || !gear.IsVisibleInTree(),
+                "A person without an observed equipment record offered an equipment action.");
             PressW1Button(W1Button("ConfirmWorldTarget"));
             var chosen = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId != targetMenu.RequestId &&
                 f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == true);
@@ -187,11 +190,24 @@ public partial class NextWorkbench
             AssertNative(observation is not null && observation.IsVisibleInTree() &&
                 observation.Text == exactLook && NextBridge.Latest?.RequestId == chosen.RequestId,
                 "The inspected person's actual LOOK_AT text was not shown verbatim.");
+            gear = W1Button("EquipmentObservationToggle");
+            var gearText = FindChild("ObservedPersonEquipment", true, false) as Label;
+            AssertNative(gearText is not null && !gearText.IsVisibleInTree(),
+                "Equipment record must start collapsed.");
+            PressW1Button(gear);
+            AssertNative(gearText!.IsVisibleInTree() && gearText.Text ==
+                "Equipment: plain coat.\nEquipment: watering can." &&
+                NextBridge.Latest?.RequestId == chosen.RequestId,
+                "The read-only native equipment record changed the original text or input.");
             PressW1Button(otherButton);
             AssertNative(!relation.IsVisibleInTree() && !observation!.IsVisibleInTree() &&
                 NextBridge.Latest?.RequestId == chosen.RequestId,
                 "Inspecting another person reused the former relationship values or consumed input.");
+            AssertNative(!gear.IsVisibleInTree() && !gearText.IsVisibleInTree() && gearText.Text.Length == 0,
+                "Equipment record leaked to the new inspected person.");
             PressW1Button(gardenerButton);
+            AssertNative(gear.IsVisibleInTree() && !gearText.IsVisibleInTree() &&
+                NextBridge.Latest?.RequestId == chosen.RequestId, "Returning to the person should not reopen or submit equipment.");
             await CaptureW1SurfaceAsync(capture, "people", _confirmConversation);
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
@@ -253,7 +269,7 @@ public partial class NextWorkbench
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true observedRelations=true observedLook=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true observedRelations=true observedLook=true observedEquipment=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }
