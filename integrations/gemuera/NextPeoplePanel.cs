@@ -10,7 +10,7 @@ namespace EraTW.Next.GEmuera;
 // Private, read-only view models. Identity is supplied by the observation producer.
 internal sealed record PersonRelationships(long? Affection, long? Trust);
 internal sealed record SeenPerson(string Id, string Name, string? Role, string? VisibleState,
-    PersonRelationships? Relationships = null, string? ObservedAppearance = null, string? ObservedEquipment = null);
+    PersonRelationships? Relationships = null);
 
 public partial class NextPeoplePanel : VBoxContainer
 {
@@ -27,7 +27,6 @@ public partial class NextPeoplePanel : VBoxContainer
         _rows = new(Night, Paper, Mist, custom ?? Copper, Line, 9, 6);
         foreach (var entry in _buttons) _rows.Apply(entry.Value, entry.Key == InspectedId);
         _paintedSelection = InspectedId;
-        if (_equipmentToggle is not null) _rows.Apply(_equipmentToggle);
     }
     private string? _nativeTarget;
     private string? _originalPortraitId;
@@ -41,12 +40,6 @@ public partial class NextPeoplePanel : VBoxContainer
 
     private VBoxContainer _relationships = null!;
     private Label _relationshipValues = null!;
-    private VBoxContainer _appearanceObservation = null!;
-    private Label _appearanceText = null!;
-    private Button _equipmentToggle = null!;
-    private Label _equipmentText = null!;
-    private string? _equipmentOwner;
-
     internal string? InspectedId { get; private set; }
     internal event Action? InspectionChanged;
     internal bool IsStacked => _columns.Vertical;
@@ -118,28 +111,6 @@ public partial class NextPeoplePanel : VBoxContainer
         _target = LabelFor("", 17, Paper);
         targetCard.AddChild(_target);
         _dossier.AddChild(targetCard);
-
-        _appearanceObservation = new VBoxContainer { Visible = false };
-        _appearanceObservation.AddThemeConstantOverride("separation", 5);
-        _dossier.AddChild(_appearanceObservation);
-        _appearanceObservation.AddChild(LabelFor("本场观察 · 原文摘录", 15, Copper));
-        _appearanceText = LabelFor("", 18, Paper);
-        _appearanceText.Name = "ObservedPersonAppearance";
-        _appearanceObservation.AddChild(_appearanceText);
-
-        _equipmentToggle = new Button
-        {
-            Name = "EquipmentObservationToggle", ToggleMode = true, Visible = false,
-            SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
-            AccessibilityName = "原生装备记录（只读）"
-        };
-        _rows.Apply(_equipmentToggle);
-        _equipmentToggle.Toggled += _ => RefreshEquipmentDisclosure();
-        _dossier.AddChild(_equipmentToggle);
-        _equipmentText = LabelFor("", 17, Mist);
-        _equipmentText.Name = "ObservedPersonEquipment";
-        _equipmentText.Visible = false;
-        _dossier.AddChild(_equipmentText);
 
         _dossier.AddChild(new HSeparator());
         _dossier.AddChild(LabelFor("已观察状态", 15, Copper));
@@ -235,15 +206,6 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
-    private void RefreshEquipmentDisclosure()
-    {
-        bool available = _equipmentText.Text.Length != 0;
-        if (!available && _equipmentToggle.HasFocus()) _heading.GrabFocus();
-        _equipmentToggle.Visible = available;
-        _equipmentText.Visible = available && _equipmentToggle.ButtonPressed;
-        _equipmentToggle.Text = _equipmentText.Visible ? "收起原生装备记录" : "查看原生装备记录";
-    }
-
     private void RefreshDetails()
     {
         var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
@@ -252,13 +214,6 @@ public partial class NextPeoplePanel : VBoxContainer
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
         if (originalPortrait) _context.Text += " · 原创立绘样例";
-        _appearanceText.Text = inspected?.ObservedAppearance ?? "";
-        _appearanceObservation.Visible = _appearanceText.Text.Length != 0;
-        _equipmentText.Text = inspected?.ObservedEquipment ?? "";
-        if (_equipmentOwner != inspected?.Id || _equipmentText.Text.Length == 0)
-            _equipmentToggle.SetPressedNoSignal(false);
-        _equipmentOwner = inspected?.Id;
-        RefreshEquipmentDisclosure();
         _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
         _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
         var relationships = inspected?.Relationships;

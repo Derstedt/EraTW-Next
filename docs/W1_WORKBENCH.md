@@ -108,14 +108,12 @@ confirming the target and **执行：Talk**. The relationship section shows only
 the inspected person's observed values. The original target list exposes
 the Gardener's affection but not trust; after native target confirmation,
 the native status can supply trust. Inspecting another person never reuses
-the Gardener's values. The notebook's **本场观察 · 原文摘录** shows a
-source-bound original description only for the inspected person. It is an
-excerpt; it does not identify a speaker or choose portrait layers. In the
-same panel **查看原生装备记录** unfolds only actor-bound lines that the original
-`SHOW_EQUIP_2` already printed. The original W1 test fixture adds its own
-plain coat and watering-can lines to the existing native status menu.
-Opening or closing this record is not an equip action; it never guesses
-missing slots, numbers, or items, and inspecting another person clears it.
+the Gardener's values. Appearance and equipment text remain verbatim in the
+original menu and history. The client does not label `LOOK_AT` or
+`SHOW_EQUIP_2` text as belonging to a named person: the target when the
+function returns may differ from the target under which a line was buffered.
+This does not change original display, save data, numerical observations
+or the separately bound original portrait.
 Filled accent buttons commit original input only when available: departure,
 target selection and the currently supported interaction. Navigation, cancel
 and history remain subdued; disabled actions lose the fill.

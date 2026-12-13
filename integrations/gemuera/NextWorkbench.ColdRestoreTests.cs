@@ -89,19 +89,8 @@ public partial class NextWorkbench
                 relationship.Text.Contains("信任：7", StringComparison.Ordinal) &&
                 NextBridge.Latest?.RequestId == restored.RequestId,
                 "Cold restore did not display the new session's native relationship values.");
-            var observation = FindChild("ObservedPersonAppearance", true, false) as Label;
-            AssertNative(observation is not null && observation.IsVisibleInTree() &&
-                observation.Text == "The gardener wears a plain coat and carries a watering can." &&
-                NextBridge.Latest?.RequestId == restored.RequestId,
-                "The reloaded person's description did not come from the new original session.");
-            var gear = W1Button("EquipmentObservationToggle");
-            var gearText = FindChild("ObservedPersonEquipment", true, false) as Label;
-            AssertNative(gearText is not null && !gearText.IsVisibleInTree(), "Cold load restored client expansion state.");
-            PressW1Button(gear);
-            AssertNative(gearText!.IsVisibleInTree() && gearText.Text ==
-                "Equipment: plain coat.\nEquipment: watering can." &&
-                NextBridge.Latest?.RequestId == restored.RequestId,
-                "Reloaded equipment was not read from the new native session.");
+            RequireW1UnattributedPersonOutput(restored);
+            GD.Print("ERATW_W1_PERSON_OUTPUT_RESTORE:PASS nativeText=true noAttribution=true");
             GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
             await CloseAsync(0);
         }

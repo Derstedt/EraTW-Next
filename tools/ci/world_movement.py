@@ -26,6 +26,24 @@ def equipment_fixture(script):
     return status + newline.join(equipment)
 
 
+def buffered_person_fixture(script):
+    """Original repro: append under Visitor, restore Gardener, then flush."""
+    newline = b"\r\n" if b"\r\n" in script else b"\n"
+    replacements = (
+        (b"PRINTL The gardener wears a plain coat and carries a watering can.",
+         b"Original visitor appearance evidence."),
+        (b"    PRINTL Equipment: plain coat.", b"Original visitor equipment evidence."),
+    )
+    for original, text in replacements:
+        if script.count(original) != 1:
+            raise RuntimeError("Original fixture person output changed.")
+        replacement = newline.join((b"IF TARGET == 1", b"    TARGET = 0",
+            b"    PRINTFORM " + text, b"    TARGET = 1", b"    PRINTL",
+            b"ELSE", original, b"ENDIF"))
+        script = script.replace(original, replacement, 1)
+    return script
+
+
 def history_fixture(script, live_wait=False):
     """Extend only the original W1 fixture; bind every annotation to its exact ERB line."""
     talk = b"PRINTL The gardener says the river is calm today."
@@ -106,7 +124,7 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
-        observed_backdrops=False, original_portrait=False):
+        observed_backdrops=False, original_portrait=False, buffered_person_output=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -127,6 +145,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
         if script.count(old) != 1:
             raise RuntimeError("Original target setup changed; review this fixture.")
         script = equipment_fixture(script.replace(old, b"TARGET = 0", 1))
+        if buffered_person_output:
+            script = buffered_person_fixture(script)
         declaration = None
         if kojo_history_preview:
             script, declaration = history_fixture(script, live_wait=kojo_live_preview)
@@ -158,6 +178,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                          "--next-background-map=" + str(backdrops)])
         if original_portrait:
             args.append("--next-w1-original-portrait")
+        if buffered_person_output:
+            args.append("--next-w1-buffered-person-output")
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
@@ -176,6 +198,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             records = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
             if len(records) != 1 or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr or "ERATW_W1_RESTORE:FAIL" in completed.stderr:
                 raise RuntimeError("Did not obtain a real workbench state from " + flag)
+            person_output = "ERATW_W1_PERSON_OUTPUT_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
+                else "ERATW_W1_PERSON_OUTPUT:PASS"
+            if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
+                raise RuntimeError("Missing original person text evidence from " + flag)
             if observed_backdrops:
                 scene = "ERATW_W1_BACKDROP_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                     else "ERATW_W1_BACKDROP:PASS"
@@ -221,10 +247,12 @@ if __name__ == "__main__":
                         help="Use original backdrop samples keyed to native locations.")
     parser.add_argument("--original-portrait", action="store_true",
                         help="Display the labeled original portrait on the observed fixture Gardener.")
+    parser.add_argument("--buffered-person-output", action="store_true",
+                        help="Test raw person output through an original temporary TARGET change.")
     args = parser.parse_args()
     if args.kojo_live_preview and not args.kojo_history_preview:
         parser.error("--kojo-live-preview requires --kojo-history-preview")
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
-        args.kojo_live_preview, args.observed_backdrops, args.original_portrait)
+        args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output)
