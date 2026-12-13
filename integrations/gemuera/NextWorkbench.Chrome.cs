@@ -56,5 +56,6 @@ public partial class NextWorkbench
         WorkbenchSurface.Label(_departureStatus, WorkbenchSurface.WorldInk, surface);
         _worldAtlas?.SetAccent(ChosenAccent);
         _worldRoster?.SetAccent(ChosenAccent);
+        PaintOtherNativeOptions();
     }
 }

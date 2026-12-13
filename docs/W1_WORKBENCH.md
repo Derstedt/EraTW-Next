@@ -116,7 +116,11 @@ This does not change original display, save data, numerical observations
 or the separately bound original portrait.
 Filled accent buttons commit original input only when available: departure,
 target selection and the currently supported interaction. Navigation, cancel
-and history remain subdued; disabled actions lose the fill.
+and history remain subdued; disabled actions lose the fill. The collapsed
+**查看其他原生选项** list shows up to eight actual entries from the current
+native menu. Same-value, gate-denied and unevaluated entries stay distinct.
+The list and **前往原生菜单** never execute an option; the latter hands
+focus to the same original wait.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not
@@ -157,14 +161,14 @@ python tools/ci/world_movement.py .local/gemuera --capture-dir .local/w1-capture
 ```
 
 This mode drives the original fixture and captures the departure confirmation,
-people card and optional history preview from the rendered viewport at
+people card, other native options and optional history preview from the rendered viewport at
 1280×720 and 720×600. It checks root and viewport dimensions and the visible
 control after resize, then verifies the raw PNG dimensions; the ordinary
 start/restore checks still inspect the actual initial root sizes. It uses
 isolated application settings, refuses a headless driver or reused directory,
 and does not claim physical GPU or hand-operated evidence. Only
 `ERATW_W1_CAPTURE_SET:PASS` confirms the full set. Without the history
-flag, it captures only map and people. **--window** remains manual and separate.
+flag, it still captures map, people and the native options list. **--window** remains manual and separate.
 
 Append `--observed-backdrops` to either window command to use two original
 test swatches, driven by the native fixture's observed player location.

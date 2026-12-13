@@ -147,6 +147,33 @@ public partial class NextWorkbench
             "Unverified native lines were assigned to a modern person card or the original wait changed.");
     }
 
+    private async Task TestW1OtherNativeOptionsAsync(NativeFrame frame, string? capture)
+    {
+        var toggle = W1Button("OtherNativeOptions");
+        var list = FindChild("OtherNativeOptionsList", true, false) as Label;
+        AssertNative(list is not null && !list.IsVisibleInTree(), "Other native options must start closed.");
+        PressW1Button(toggle);
+        AssertNative(list!.IsVisibleInTree() &&
+            list.Text.Contains("Save  ·  由原生确认", StringComparison.Ordinal) &&
+            list.Text.Contains("Load  ·  由原生确认", StringComparison.Ordinal) &&
+            !list.Text.Contains("Talk", StringComparison.Ordinal) &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Other native menu options must inherit the observed text without duplicating Talk or submitting input.");
+        var panel = (Control)FindChild("OtherNativeOptionsCard", true, false)!;
+        await CaptureW1SurfaceAsync(capture, "options", panel, _worldScroll);
+        PressW1Button(W1Button("OpenObservedNativeOptions"));
+        AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt,
+            "Opening the original choices must not send a command.");
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(_worldPage == WorldPage.People && _worldHeading.HasFocus() &&
+            _confirmConversation.IsVisibleInTree() && !list.IsVisibleInTree() &&
+            NextBridge.Latest?.RequestId == frame.RequestId,
+            "Native options did not return to the same inspected person without an input.");
+        GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true sameWait=true focusReturned=true noCommit=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -259,6 +286,8 @@ public partial class NextWorkbench
                 f.Region?.Candidates.Any(c => c.Kind == "target" && c.Character == 1) == true);
             await WaitForPresentationAsync(targetMenu);
             PressW1Button(W1Button("InlineNativeToggle"));
+            AssertNative(FindChild("OtherNativeOptions", true, false) is not Control { Visible: true },
+                "The target-only native menu should not show unrelated commands.");
             var gardener = targetMenu.Region!.People.Single(p => p.Index == 1 && p.Name == "Gardener");
             var gardenerButton = _worldRoster!.Entry(gardener.Id);
             AssertNative(AccentContrast(gardenerButton.GetThemeColor("font_color"),
@@ -306,6 +335,7 @@ public partial class NextWorkbench
                 await CaptureW1SurfaceAsync(capture, "portrait", stage, _worldScroll);
                 GD.Print("ERATW_W1_PORTRAIT:PASS oneVisiblePerson=true sameVM=true layout=2");
             }
+            await TestW1OtherNativeOptionsAsync(chosen, capture);
             await CaptureW1SurfaceAsync(capture, "people", _confirmConversation);
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;

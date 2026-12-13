@@ -53,6 +53,7 @@ public partial class NextWorkbench
             _confirmConversation.TooltipText = "只提交本次原生命令，消耗及结果由原生决定。";
         }
         UpdateConversationHistoryAction();
+        PresentOtherNativeOptions();
     }
 
     private void ConfirmObservedConversation()

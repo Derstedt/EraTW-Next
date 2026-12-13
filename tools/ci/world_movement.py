@@ -100,7 +100,7 @@ def original_backdrop_profile(root):
 
 
 def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False):
-    scenes = ["atlas", "people"]
+    scenes = ["atlas", "people", "options"]
     if include_reading:
         scenes.append("reading")
     if include_portrait:
@@ -202,6 +202,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
+            if not flag.startswith("--next-w1-reload-test=") and not any(
+                line.startswith("ERATW_W1_NATIVE_OPTIONS:PASS ") for line in completed.stdout.splitlines()
+            ):
+                raise RuntimeError("Missing original menu navigation evidence.")
             if observed_backdrops:
                 scene = "ERATW_W1_BACKDROP_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                     else "ERATW_W1_BACKDROP:PASS"

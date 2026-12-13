@@ -164,6 +164,7 @@ public partial class NextWorkbench
             _worldRoster.Build();
             _worldRoster.SetAccent(ChosenAccent);
             _worldRoster.InspectionChanged += UpdateTargetAction;
+            BuildOtherNativeOptions(_worldRoster);
         }
         _worldRoster.Present(frame.SessionId, observed.People.Select(p =>
         {
