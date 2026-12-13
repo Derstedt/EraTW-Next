@@ -356,8 +356,11 @@ public partial class NextWorkbench
                 AssertNative(ReferenceEquals(_serifTypeface.Font, _transcript.GetThemeFont("normal_font")) &&
                     swatch.Color.IsEqualApprox(new Color("#222F3D")) &&
                     _actionHeading.GetThemeColor("font_color") == BlueHour.Accent &&
-                    ((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor == BlueHour.Accent,
-                    "Restart lost custom appearance or let a low-contrast color reach text/focus.");
+                    AccentContrast(((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor,
+                        ((StyleBoxFlat)_toolbarShell.GetThemeStylebox("panel")).BgColor) >= 3 &&
+                    AccentContrast(((StyleBoxFlat)opener.GetThemeStylebox("focus")).BorderColor,
+                        ((StyleBoxFlat)opener.GetThemeStylebox("pressed")).BgColor) >= 3,
+                    "Restart lost custom appearance or reduced contrast on the actual text/focus surfaces.");
                 await Press(opener);
                 AssertNative(serif.ButtonPressed && edit.Text == "#222F3D" &&
                     (!_serifTypeface.UsesFallback || hint.Text.Contains("回退", StringComparison.Ordinal)),
