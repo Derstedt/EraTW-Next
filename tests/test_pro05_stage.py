@@ -317,8 +317,16 @@ exit $code
         self.put("project", "Next/fixture/resources/probe.png.import",
                  b'[remap]\npath="res://.godot/imported/probe.ctex"\n')
         self.put("project", ".godot/imported/probe.ctex", b"original import stand-in")
+        csv_import = self.put("project", "Next/fixture/resources/NEXT_DUPLICATES.csv.import",
+            b'[remap]\nimporter="csv_translation"\n[deps]\n'
+            b'source_file="res://Next/fixture/resources/NEXT_DUPLICATES.csv"\n')
         self.approve()
         self.assert_code(self.run_stage(), 0)
+        original = csv_import.read_bytes()
+        csv_import.write_bytes(original.replace(b'NEXT_DUPLICATES.csv"', b'other.csv"'))
+        self.approve()
+        self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+        csv_import.write_bytes(original)
         bad = self.put("project", "Next/unreviewed.cs.uid", b"uid://unreviewed123\n")
         self.approve()
         self.assert_code(self.run_stage(), 2, "overlay-mismatch")
@@ -329,6 +337,43 @@ exit $code
 
     def test_missing_referenced_resource_is_not_silently_removed(self):
         self.put("project", "example.tscn", b'[ext_resource type="FontFile" path="res://missing-font.ttf" id="1"]\n')
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
+        self.assertFalse(self.target.exists())
+
+    def test_keep_import_requires_source_not_unused_remap_output(self):
+        source = self.put("project", "config.toml", b"# Original kept config stand-in\n")
+        self.put("project", "config.toml.import",
+                 b'[remap]\nimporter="keep"\npath="res://.godot/imported/config-uid.res"\n[params]\n')
+        self.approve()
+        before = snapshot(self.sources["project"])
+        report = self.run_stage()
+        self.assert_code(report, 0)
+        self.assertIn("unused-keep-remap", {x["code"] for x in report["build_notes"]})
+        self.assertEqual(before, snapshot(self.sources["project"]))
+        # A real scene reference to the same missing resource is still blocked.
+        scene = self.put("project", "needs-kept.tscn",
+                         b'[ext_resource type="Resource" path="res://.godot/imported/config-uid.res" id="1"]\n')
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
+        self.assertFalse(self.target.exists())
+        scene.unlink()
+        source.unlink()
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
+        self.assertFalse(self.target.exists())
+
+    def test_missing_editor_plugin_is_recorded_but_runtime_autoload_is_required(self):
+        project = self.sources["project"] / "project.godot"
+        project.write_bytes(project.read_bytes() +
+            b'\n[editor_plugins]\nenabled=PackedStringArray("res://addons/absent/plugin.cfg")\n')
+        self.approve()
+        before = project.read_bytes()
+        report = self.run_stage()
+        self.assert_code(report, 0)
+        self.assertIn("missing-editor-plugin", {x["code"] for x in report["build_notes"]})
+        self.assertEqual(before, project.read_bytes())
+        project.write_bytes(before + b'\n[autoload]\nRequired="*res://addons/absent/plugin.cfg"\n')
         self.approve()
         self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
         self.assertFalse(self.target.exists())

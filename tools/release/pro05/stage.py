@@ -168,7 +168,7 @@ def pe_x64(path: Path) -> bool:
         return stream.read(6) == b"PE\0\0\x64\x86"
 
 
-def check_project(source: Path, files: dict, errors: list[dict]) -> None:
+def check_project(source: Path, files: dict, errors: list[dict], build_notes: list[dict]) -> None:
     require(files, ["project.godot", ".next-overlay.json", "Next/NextWorkbench.tscn",
                     f"{BUILD}/{ASSEMBLY}.dll", f"{BUILD}/{ASSEMBLY}.deps.json",
                     f"{BUILD}/GodotSharp.dll", f"{BUILD}/GEmuera.Core.dll"], "project", errors)
@@ -192,10 +192,20 @@ def check_project(source: Path, files: dict, errors: list[dict]) -> None:
                 generated.add(name)
         elif name.endswith(".import") and name[:-7] == "Next/fixture/resources/probe.png":
             generated.add(name)
-    if observed_next - generated != set(expected) or any(
-            files.get(name, {}).get("sha256") != sha for name, sha in expected.items()):
+        elif name == "Next/fixture/resources/NEXT_DUPLICATES.csv.import":
+            metadata = (source / name).read_text(encoding="utf-8-sig")
+            if (re.search(r'^importer="csv_translation"$', metadata, re.M) and
+                    re.search(r'^source_file="res://Next/fixture/resources/NEXT_DUPLICATES\.csv"$',
+                              metadata, re.M)):
+                generated.add(name)
+    missing = sorted(set(expected) - observed_next)
+    unexpected = sorted(observed_next - generated - set(expected))
+    changed = sorted(name for name, sha in expected.items()
+                     if name in files and files[name]["sha256"] != sha)
+    if missing or unexpected or changed:
         errors.append({"code": "overlay-mismatch", "item": "project/Next",
-                       "detail": "Requires the unmodified fixed overlay and original sample."})
+                       "detail": "Requires the unmodified fixed overlay and original sample.",
+                       "missing": missing, "unexpected": unexpected, "changed": changed})
     marker = source / ".next-overlay.json"
     if marker.is_file():
         data = read_json(marker)
@@ -213,10 +223,33 @@ def check_project(source: Path, files: dict, errors: list[dict]) -> None:
         if Path(name).suffix.casefold() not in {".godot", ".tscn", ".tres", ".import"}:
             continue
         text = (source / name).read_text(encoding="utf-8-sig")
-        for ref in re.findall(r'"(?:\*)?res://([^"]+)"', text):
-            safe_relative(ref)
-            if ref not in files:
-                errors.append({"code": "missing-resource", "item": "project/" + ref})
+        # Keep File imports retain their source, not a converted remap output.
+        # Editor plugins are build-time configuration, not game autoloads. Keep
+        # both kinds of bytes and report their missing references explicitly;
+        # the same reference in a scene/autoload still blocks the runtime trial.
+        split = re.split(r"(?m)^\[([^\]\r\n]+)\][ \t]*\r?$", text)
+        sections = [("", split[0]), *zip(split[1::2], split[2::2])]
+        kept = name.endswith(".import") and any(section == "remap" and
+            re.search(r'^importer[ \t]*=[ \t]*"keep"[ \t]*$', body, re.M)
+            for section, body in sections)
+        if kept and name[:-len(".import")] not in files:
+            errors.append({"code": "missing-resource", "item": "project/" + name[:-len(".import")],
+                           "referenced_by": name})
+        for section, body in sections:
+            # .tscn external resources carry their path in the section header.
+            for line in [section, *body.splitlines()]:
+                for ref in re.findall(r'"(?:\*)?res://([^"]+)"', line):
+                    safe_relative(ref)
+                    if ref in files:
+                        continue
+                    note = {"item": "project/" + ref, "referenced_by": name}
+                    if kept and section == "remap" and re.match(r"^path[ \t]*=", line):
+                        build_notes.append({"code": "unused-keep-remap", **note})
+                    elif (name == "project.godot" and section == "editor_plugins"
+                          and ref.startswith("addons/") and ref.endswith("/plugin.cfg")):
+                        build_notes.append({"code": "missing-editor-plugin", **note})
+                    else:
+                        errors.append({"code": "missing-resource", **note})
     deps = source / BUILD / (ASSEMBLY + ".deps.json")
     if deps.is_file():
         data = read_json(deps)
@@ -342,7 +375,7 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
     errors, inventories, components = [], {}, {}
     report = {"scope": SCOPE, "baseline": BASELINE, "upstream": PIN, "target": str(target),
               "distribution_allowed": False, "runtime_execution": "not-run",
-              "components": components, "errors": errors, "space_by_volume": [],
+              "components": components, "errors": errors, "build_notes": [], "space_by_volume": [],
               "status": "blocked", "exit_code": 2}
     try:
         safe_relative(exe)
@@ -368,7 +401,7 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
             except (OSError, ValueError) as error:
                 errors.append({"code": "invalid-input", "item": component, "detail": str(error)})
         if "project" in inventories:
-            check_project(sources["project"], inventories["project"], errors)
+            check_project(sources["project"], inventories["project"], errors, report["build_notes"])
         check_runtime(sources, inventories, exe, errors)
         approval = read_json(review) if review is not None else {}
         if (not isinstance(approval, dict) or approval.get("scope") != SCOPE
