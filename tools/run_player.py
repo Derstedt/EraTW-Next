@@ -15,6 +15,21 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def rendering_arguments(method: str | None, gpu_index: int | None) -> list[str]:
+    """Godot options precede '--'; never present a requested device as an observed device."""
+    if method is not None and method not in ("gl_compatibility", "mobile", "forward_plus"):
+        raise ValueError("Unknown rendering method.")
+    if gpu_index is not None:
+        if type(gpu_index) is not int or gpu_index < 0:
+            raise ValueError("--gpu-index must be a non-negative integer.")
+        if method not in ("mobile", "forward_plus"):
+            raise ValueError("--gpu-index requires --rendering-method mobile or forward_plus.")
+    args = [] if method is None else ["--rendering-method", method]
+    if gpu_index is not None:
+        args.extend(["--gpu-index", str(gpu_index), "--verbose"])
+    return args
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", type=Path, required=True)
@@ -32,7 +47,15 @@ def main() -> int:
     parser.add_argument("--offline-review-database", type=Path, help="Opt-in local source catalog.")
     parser.add_argument("--offline-review-profile", type=Path, help="Opt-in local reviewed narration profile.")
     parser.add_argument("--offline-review-library", type=Path, help="Opt-in local approval library.")
+    parser.add_argument("--rendering-method", choices=("gl_compatibility", "mobile", "forward_plus"),
+                        help="Optional Godot renderer. Omitted preserves the project's compatible default; Mobile is a lighter Vulkan/Metal/D3D12 option for 2D.")
+    parser.add_argument("--gpu-index", type=int,
+                        help="Explicit GPU index for Mobile/Forward+. Check actual adapter in ERATW_RENDER_DEVICE, not this requested number.")
     args = parser.parse_args()
+    try:
+        render = rendering_arguments(args.rendering_method, args.gpu_index)
+    except ValueError as error:
+        parser.error(str(error))
     review = (args.offline_review_database, args.offline_review_profile, args.offline_review_library)
     if any(p is not None for p in review) and (not all(p is not None for p in review) or
             args.control is None or args.region is None):
@@ -80,7 +103,7 @@ def main() -> int:
         options.extend(["--next-review-python=" + sys.executable, "--next-review-root=" + str(ROOT),
             *["--next-review-" + key + "=" + str(path)
               for key, path in zip(("database", "profile", "library"), paths)]])
-    return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
+    return subprocess.call([godot, *render, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 
 

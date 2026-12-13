@@ -13,8 +13,6 @@ using Godot;
 public partial class NextWorkbench
 {
     private const int MaxBackdropProfile = 32 * 1024;
-    private const int MaxBackdropBytes = 12 * 1024 * 1024;
-    private const int MaxBackdropPixels = 8_400_000;
     private const float MinimumCoveredBackdropFraction = .45f;
     private TextureRect _fallbackBackdrop = null!, _localBackdrop = null!;
     private Texture2D? _regularFallback, _panoramicFallback;
@@ -28,15 +26,15 @@ public partial class NextWorkbench
     private (Guid Session, long Request)? _seenBackdropArrival;
     private float _backdropOpacity = 1;
     private const double BackdropRevealSeconds = .22;
-    private BackdropJob? _pendingBackdrop;
-    private Task<BackdropResult>? _runningBackdrop;
+    private readonly BackdropWorkingSet _backdropWorkingSet = new();
+    private readonly BackdropPrediction _backdropPrediction = new();
 
     private sealed record BackdropProfile(string Folder, string Observation, Dictionary<string, string> Scenes);
-    private sealed record BackdropJob(long Generation, string Path);
-    private sealed record BackdropResult(long Generation, byte[]? Bytes);
 
     private void ConfigureBackdrop(string? path)
     {
+        ReportRenderingDevice();
+        TreeExiting += () => { _ = _backdropWorkingSet.StopAsync(); };
         if (path is null) return;
         try
         {
@@ -90,21 +88,8 @@ public partial class NextWorkbench
                 stem.StartsWith("LPT", StringComparison.Ordinal)) && char.IsDigit(stem[3]));
     }
 
-    private static bool IsExpectedBackdropFailure(Exception error) =>
-        error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
-
-    private static byte[] ReadBackdropFile(string path, int limit)
-    {
-        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-            throw new InvalidDataException("Backdrop files must be regular local files.");
-        using var stream = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read);
-        if (stream.Length < 1 || stream.Length > limit)
-            throw new InvalidDataException("Backdrop file size is outside the limit.");
-        var bytes = new byte[(int)stream.Length];
-        stream.ReadExactly(bytes);
-        if (stream.ReadByte() != -1) throw new InvalidDataException("Backdrop file changed while reading.");
-        return bytes;
-    }
+    private static bool IsExpectedBackdropFailure(Exception error) => BackdropWorkingSet.ExpectedFailure(error);
+    private static byte[] ReadBackdropFile(string path, int limit) => BackdropWorkingSet.ReadFile(path, limit);
 
     private static string? BackdropScalar(object? value) => value switch
     {
@@ -140,39 +125,23 @@ public partial class NextWorkbench
         _backdropSession = session;
         _backdropValue = value;
         _backdropGeneration++;
-        _pendingBackdrop = null;
+        _backdropWorkingSet.Invalidate();
         _localBackdrop.Texture = null;
         FinishBackdropReveal();
         ComposeBackdrop();
+        _backdropWorkingSet.ReleaseCurrent();
+        string? predicted = _backdropPrediction.Observe(session,
+            value is not null && profile.Scenes.ContainsKey(value) ? value : null);
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
-            _pendingBackdrop = new(_backdropGeneration, Path.Combine(profile.Folder, file));
+            _backdropWorkingSet.Request(new(_backdropGeneration, Path.Combine(profile.Folder, file)));
+            if (predicted is not null && profile.Scenes.TryGetValue(predicted, out string? nextFile))
+                _backdropWorkingSet.Prefetch(_backdropGeneration, Path.Combine(profile.Folder, nextFile));
             SetBackdropNotice("载入背景中", "正在读取场景背景，暂用默认背景。");
         }
         else SetBackdropNotice("默认背景", value is null
             ? "无法取得当前场景信息，正在使用默认背景。"
             : "未配置此场景背景，正在使用默认背景。");
-    }
-
-    private static BackdropResult ReadBackdrop(BackdropJob job)
-    {
-        try
-        {
-            byte[] bytes = ReadBackdropFile(job.Path, MaxBackdropBytes);
-            ReadOnlySpan<byte> png = bytes;
-            if (png.Length < 33 || !png[..8].SequenceEqual(new byte[] {137, 80, 78, 71, 13, 10, 26, 10}) ||
-                BinaryPrimitives.ReadUInt32BigEndian(png[8..]) != 13 || !png[12..16].SequenceEqual("IHDR"u8))
-                return new(job.Generation, null);
-            uint width = BinaryPrimitives.ReadUInt32BigEndian(png[16..]);
-            uint height = BinaryPrimitives.ReadUInt32BigEndian(png[20..]);
-            if (width is 0 or > 4096 || height is 0 or > 4096 || (ulong)width * height > MaxBackdropPixels)
-                return new(job.Generation, null);
-            return new(job.Generation, bytes);
-        }
-        catch (Exception error) when (IsExpectedBackdropFailure(error))
-        {
-            return new(job.Generation, null);
-        }
     }
 
     private void PumpBackdrop()
@@ -189,16 +158,7 @@ public partial class NextWorkbench
                 SetBackdropOpacity(1 - .64f * remainder * remainder);
             }
         }
-        if (_runningBackdrop is { IsCompleted: true } finished)
-        {
-            _runningBackdrop = null;
-            ApplyBackdropResult(finished.GetAwaiter().GetResult());
-        }
-        if (_runningBackdrop is null && _pendingBackdrop is { } job)
-        {
-            _pendingBackdrop = null;
-            _runningBackdrop = Task.Run(() => ReadBackdrop(job));
-        }
+        _backdropWorkingSet.Pump(ApplyBackdropResult);
     }
 
     private void SetBackdropNotice(string? text, string? detail = null)
@@ -290,7 +250,7 @@ public partial class NextWorkbench
         SetBackdropOpacity(1);
     }
 
-    private void ApplyBackdropResult(BackdropResult result)
+    private void ApplyBackdropResult(BackdropWorkingSet.Prepared result)
     {
         // A read can outlive a resize, a newer location, an unmapped location,
         // or a VM restart. No stale result can decode or replace the stage.
@@ -299,22 +259,17 @@ public partial class NextWorkbench
         // The VM can already have published its newer frame while the UI
         // journal is still processing earlier events within its frame budget.
         if (!BackdropMatchesLatest(profile)) return;
-        if (result.Bytes is { } bytes)
+        if (_backdropWorkingSet.Texture(result) is { } texture)
         {
-            using var image = new Image();
-            if (image.LoadPngFromBuffer(bytes) == Error.Ok &&
-                image.GetWidth() > 0 && image.GetHeight() > 0)
+            _localBackdrop.Texture = texture;
+            if (_backdropArrival && !ReduceMotion)
             {
-                _localBackdrop.Texture = ImageTexture.CreateFromImage(image);
-                if (_backdropArrival && !ReduceMotion)
-                {
-                    _backdropRevealStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    SetBackdropOpacity(.36f);
-                }
-                ComposeBackdrop();
-                SetBackdropNotice(null);
-                return;
+                _backdropRevealStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                SetBackdropOpacity(.36f);
             }
+            ComposeBackdrop();
+            SetBackdropNotice(null);
+            return;
         }
         SetBackdropNotice("背景载入失败", "背景图片缺失或格式不受支持，正在使用默认背景。");
     }

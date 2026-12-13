@@ -62,6 +62,7 @@ public partial class NextWorkbench
             // Quit is deferred until the iteration ends. Stop the owner before
             // releasing its cursor; _ExitTree may safely run afterward.
             SetProcess(false);
+            await _backdropWorkingSet.StopAsync();
             _reader?.Dispose();
             _reader = null;
             if ((_test || _control is not null) && code == 0)

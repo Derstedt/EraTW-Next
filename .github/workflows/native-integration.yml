@@ -63,8 +63,17 @@ jobs:
         run: dotnet build 'gemuera-c#.csproj' -c Debug
       - name: Install verified Godot 4.7 Mono
         run: python tools/ci/godot.py install
-      - name: Execute real ERB, history, restart, save/load and authoring preview
+      - name: Execute real ERB, history, resource working set, save/load and authoring preview
+        env:
+          ERATW_RESOURCE_REPORT: ${{ github.workspace }}/.local/resource-working-set.jsonl
         run: python tools/ci/native.py .local/gemuera
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: resource-working-set-${{ github.run_id }}
+          path: .local/resource-working-set.jsonl
+          if-no-files-found: warn
+          retention-days: 7
       - name: Execute actual MCP, guarded choice, timed redisplay and native restart
         run: python tools/ci/native_control.py .local/gemuera
       - name: Execute offline/default and AI decisions through real ERB settlement
