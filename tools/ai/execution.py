@@ -294,4 +294,3 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
                   "stable": stable, "identity": identity, "facts": facts})
     return Context(slot, namespace, stable, canonical(facts), key, live_guard(frame),
                    parse_json(canonical(frame)), source_versions=tuple(sorted(versions.items())), execution=evidence)
-

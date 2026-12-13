@@ -226,3 +226,12 @@ Numbered map pins refer to the exit list. Cells without a safe distinct
 pin remain on the list; current-position actions are also listed rather
 than covering the location mark. A gap, decorative line, or neighboring
 cell does not imply a passable route or distance.
+
+
+### Optional A01 playback boundary
+
+Normal play does not start an AI process. The private Python adoption helper
+accepts only reviewed text from an explicitly supplied offline sidecar. It
+re-observes the native decision and rejects stale native or panel identities.
+The helper has no player UI, cue execution, networking to models or input
+permissions. See [A01 executed context](A01_EXECUTED_CONTEXT.md).

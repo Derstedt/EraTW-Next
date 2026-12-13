@@ -50,6 +50,8 @@ class KojoAIProbe:
         self.cases, self.requests = [], 0
         self.last_selection = None
         self.sample = None
+        self.client_preview = None
+        self.client_preview_count = 0
 
     def provider_config(self, url):
         self.provider.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture",
@@ -68,6 +70,9 @@ class KojoAIProbe:
     def event(self, native, frame, records, mode):
         selection = self.select(frame, records)
         self.last_selection = selection
+        from tools.player_supplement import PreviewTicket, read_reviewed_supplement, still_current
+        from tools.ai.execution import ExecutionSelection
+        ticket = PreviewTicket(ExecutionSelection(**selection), live_guard(frame), generation=1)
         check(frame["FunctionName"] == "" and frame["Region"]["Action"]["FollowingTrainWait"] is not None,
               "The probe must run after kojo returns and original delayed settlement completes.")
         expected = ("original_preferred", "generated", "generated", "author_silence",
@@ -91,6 +96,8 @@ class KojoAIProbe:
             sidecar = Sidecar(self.endpoint, options=options)
             try:
                 if mode == 1:
+                    check(read_reviewed_supplement(sidecar.ask, native.observe, ticket, lambda: 1) is None and
+                          not requests, "Player preview used a network-configured sidecar.")
                     check(sidecar.ask(execution=selection)["status"] == "original_preferred" and not requests,
                           "Manual mode generated without an explicit request.")
                 started = time.perf_counter()
@@ -145,6 +152,20 @@ class KojoAIProbe:
             check(result["status"] == ("library" if expected == "generated" else expected),
                   "Offline review reuse/protection differs from live evidence.")
             check(offline.ask(operation="status")["ledger"]["attempts"] == 0, "Offline billed a model.")
+            # Exercise the actual consumer against an independent, offline
+            # JSONL process and the same live native endpoint.
+            preview = read_reviewed_supplement(offline.ask, native.observe, ticket, lambda: 1)
+            if expected == "generated":
+                check(preview is not None and preview.text == "The sound of the river lingers." and
+                      still_current(preview, native.observe, lambda: 1) and
+                      not still_current(preview, native.observe, lambda: 2),
+                      "Client failed to adopt only the reviewed text in the current panel.")
+                self.client_preview = (preview, native.observe)
+                self.client_preview_count += 1
+            else:
+                check(preview is None, "Client displayed protected/unknown original output as a supplement.")
+            check(offline.ask(operation="status")["ledger"]["attempts"] == 0,
+                  "Client-side preview issued an offline model request.")
         finally:
             offline.close()
         check(live_guard(native.observe()["frame"]) == live_guard(frame),
@@ -178,6 +199,10 @@ class KojoAIProbe:
             try:
                 check(received.wait(10), "The real HTTP request never started.")
                 restored = restore()
+                from tools.player_supplement import still_current
+                check(self.client_preview is not None and
+                      not still_current(*self.client_preview, lambda: 1),
+                      "A previously displayed supplement survived native restore.")
                 release.set()
                 result = replies.get(timeout=15)
                 if isinstance(result, Exception):
@@ -195,8 +220,10 @@ class KojoAIProbe:
         return restored
 
     def report(self):
-        check(len(self.cases) == 7 and self.requests == 4, "Incomplete native AI acceptance.")
+        check(len(self.cases) == 7 and self.requests == 4 and self.client_preview_count == 3,
+              "Incomplete native AI/client acceptance.")
         return {"actualVm": True, "independentJsonl": True, "localHttpRequests": self.requests,
                 "cloudRequests": 0, "lateRestoreRejected": True,
                 "scope": "original event-only approvals; not persistent memory or cloud model quality",
-                "cases": self.cases, "sample": self.sample}
+                "cases": self.cases, "sample": self.sample,
+                "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True}
