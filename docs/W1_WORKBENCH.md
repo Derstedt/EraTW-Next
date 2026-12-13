@@ -152,6 +152,10 @@ For the original W1 fixture, append both `--kojo-history-preview` and
 conversation and the next native menu. The reading rail shows only the
 currently displayed spans, and the original key advances the native wait.
 With `--capture-dir` this also captures the live passage in both widths.
+When a verified current backdrop is available, the wide live reading rail
+retains a small scene strip alongside the original input surface; compact
+or short windows leave the passage that space. The strip reuses the actual
+current image and cannot take focus or infer a speaking character.
 
 For automated screenshot evidence on a graphical Godot host such as Snow, use a
 **new directory** (no uploads, no capture of the private game):

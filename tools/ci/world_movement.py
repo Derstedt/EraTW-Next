@@ -206,6 +206,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                 line.startswith("ERATW_W1_NATIVE_OPTIONS:PASS ") for line in completed.stdout.splitlines()
             ):
                 raise RuntimeError("Missing original menu navigation evidence.")
+            if kojo_live_preview and flag == "--next-w1-movement-test" and not any(
+                line.startswith("ERATW_W1_LIVE_SCENE:PASS ") for line in completed.stdout.splitlines()
+            ):
+                raise RuntimeError("Missing inline scene continuity evidence.")
             if observed_backdrops:
                 scene = "ERATW_W1_BACKDROP_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                     else "ERATW_W1_BACKDROP:PASS"

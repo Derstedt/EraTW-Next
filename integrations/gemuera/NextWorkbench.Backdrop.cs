@@ -217,6 +217,7 @@ public partial class NextWorkbench
     {
         var texture = _localBackdrop.Texture;
         ShareExplorationBackdrop(texture);
+        SyncInlinePlaceStrip();
         _fallbackBackdrop.Visible = texture is null;
         LayoutBackdropNotice();
         var size = _sceneStage.Size;

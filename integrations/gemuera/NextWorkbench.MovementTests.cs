@@ -174,6 +174,43 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true sameWait=true focusReturned=true noCommit=true");
     }
 
+    private async Task TestW1LiveSceneRailAsync(NativeFrame pause, Texture2D? riverArt)
+    {
+        var band = FindChild("InlinePlaceStrip", true, false) as Control;
+        var artwork = FindChild("InlinePlaceArtwork", true, false) as TextureRect;
+        var title = FindChild("InlinePlaceTitle", true, false) as Label;
+        AssertNative(band is not null && artwork is not null && title is not null,
+            "The actual native dialogue wait has no reading-rail scene strip.");
+        var old = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600), new Vector2I(920, 420) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            bool wideArtwork = size.X == 1280 && riverArt is not null;
+            AssertNative(band!.IsVisibleInTree() == wideArtwork && _native.IsVisibleInTree() &&
+                _native.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId &&
+                NextBridge.Latest?.Receipt == pause.Receipt,
+                $"The dialogue strip changed compact space or original input at {size}.");
+            if (!wideArtwork) continue;
+            var rail = _readingRail.GetGlobalRect();
+            var bounds = band.GetGlobalRect();
+            var native = _native.GetGlobalRect();
+            AssertNative(ReferenceEquals(artwork!.Texture, riverArt) && title!.Text == "Riverside" &&
+                WorkbenchSurface.Contrast(title.GetThemeColor("font_color"), new Color("#182828")) >= 4.5 &&
+                rail.Grow(1).Encloses(bounds) && !bounds.Intersects(native) && _transcript.Size.Y >= 100 &&
+                artwork.MouseFilter == MouseFilterEnum.Ignore,
+                "Wide dialogue did not retain the observed artwork alongside readable text and original input.");
+            band.Hide();
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(_native.GetGlobalRect().IsEqualApprox(native) && _native.HasFocus(),
+                "Showing artwork changed the original input hit area.");
+            band.Show();
+        }
+        GetWindow().Size = old;
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GD.Print($"ERATW_W1_LIVE_SCENE:PASS artwork={riverArt is not null} compactFallback=true sameInput=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -348,6 +385,7 @@ public partial class NextWorkbench
                 var pause = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
                     f.RequestId != chosen.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
                 await WaitForPresentationAsync(pause);
+                await TestW1LiveSceneRailAsync(pause, riverArt);
                 AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
                     _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
                     _transcript.Text.Contains("[known fragment][unknown fragment]", StringComparison.Ordinal) &&
@@ -392,6 +430,8 @@ public partial class NextWorkbench
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
             PressW1Button(W1Button("InlineNativeToggle"));
+            AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
+                "A previous native scene still occupied the rail after returning to exploration.");
             var jump = W1Button("RecentConversationHistory");
             PressW1Button(jump);
             var deadline = System.Diagnostics.Stopwatch.StartNew();

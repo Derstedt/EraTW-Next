@@ -341,6 +341,7 @@ public partial class NextWorkbench : Control
                 UpdateExplorationReturn();
                 PresentReadingPlace(frame);
                 ObserveBackdrop(frame);
+                SyncInlinePlaceStrip();
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();

@@ -216,6 +216,7 @@ public partial class NextWorkbench
         var column = _readingColumn = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
+        BuildInlinePlaceStrip(column);
         var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);
@@ -369,6 +370,7 @@ public partial class NextWorkbench
     {
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
+        SyncInlinePlaceStrip();
         bool shortReading = ShortModernReading;
         bool storyPriority = StoryPriorityLayout;
         _sceneStage.CustomMinimumSize = narrow
