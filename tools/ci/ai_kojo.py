@@ -52,6 +52,7 @@ class KojoAIProbe:
         self.sample = None
         self.client_preview = None
         self.client_preview_count = 0
+        self.once_ticket = None
 
     def provider_config(self, url):
         self.provider.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture",
@@ -66,6 +67,16 @@ class KojoAIProbe:
         trace = roots[0]["Kojo"]
         return {"session": frame["SessionId"], "epoch": trace["Epoch"], "root": trace["RootId"],
                 "command_request": trace["CommandRequestId"], "first": records[0]["Sequence"]-1}
+
+    def _player_once(self, ticket):
+        result = subprocess.run(
+            [sys.executable, "-m", "tools.player_offline_once", "--native-endpoint", str(self.endpoint),
+             *self.binding, "--library", str(self.library)],
+            cwd=Path(__file__).resolve().parents[2],
+            input=canonical(ticket) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=20)
+        check(result.returncode == 0 and not result.stderr,
+              "Private one-shot offline renderer bridge failed: " + result.stderr)
+        return json.loads(result.stdout)
 
     def event(self, native, frame, records, mode):
         selection = self.select(frame, records)
@@ -168,6 +179,17 @@ class KojoAIProbe:
                   "Client-side preview issued an offline model request.")
         finally:
             offline.close()
+        if mode == 6:
+            self.once_ticket = {"execution": selection, "generation": 12,
+                "wait": {key: frame[key] for key in ("SessionId", "DecisionId", "RequestId", "Revision")}}
+            once = self._player_once(self.once_ticket)
+            check(once == {"status": "ready", "generation": 12, "wait": self.once_ticket["wait"],
+                           "identity": result["execution"]["identity"],
+                           "text": "The sound of the river lingers."},
+                  "The actual offline one-shot reply did not bind the selected event to the pinned wait.")
+            wrong = {**self.once_ticket, "wait": {**self.once_ticket["wait"], "Revision": frame["Revision"] + 1}}
+            check(self._player_once(wrong) == {"status": "unavailable"},
+                  "A stale/incorrect observed revision was accepted at the one-shot boundary.")
         check(live_guard(native.observe()["frame"]) == live_guard(frame),
               "Reading/AI altered the current native wait, world, receipt or evidence.")
         self.requests += request_count
@@ -203,6 +225,9 @@ class KojoAIProbe:
                 check(self.client_preview is not None and
                       not still_current(*self.client_preview, lambda: 1),
                       "A previously displayed supplement survived native restore.")
+                check(self.once_ticket is not None and
+                      self._player_once(self.once_ticket) == {"status": "unavailable"},
+                      "The offline player bridge replayed an obsolete event after native restore.")
                 release.set()
                 result = replies.get(timeout=15)
                 if isinstance(result, Exception):
@@ -226,4 +251,5 @@ class KojoAIProbe:
                 "cloudRequests": 0, "lateRestoreRejected": True,
                 "scope": "original event-only approvals; not persistent memory or cloud model quality",
                 "cases": self.cases, "sample": self.sample,
-                "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True}
+                "clientOfflinePreviews": self.client_preview_count, "clientLateRestoreRejected": True,
+                "offlineOnce": True, "offlineOnceStaleRejected": True}

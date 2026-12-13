@@ -235,3 +235,12 @@ accepts only reviewed text from an explicitly supplied offline sidecar. It
 re-observes the native decision and rejects stale native or panel identities.
 The helper has no player UI, cue execution, networking to models or input
 permissions. See [A01 executed context](A01_EXECUTED_CONTEXT.md).
+
+
+The private single-use reader `python -m tools.player_offline_once` is for a
+future opt-in player action. It takes the existing local endpoint, catalog,
+profile and approval library, plus one supplied event and exact native wait
+on stdin. It emits either approved literal text for that wait or
+`{"status":"unavailable"}`. It opens no provider and sends no inputs.
+UI code must still check its captured wait and panel generation before
+displaying the result; the ordinary launcher does not invoke this reader.
