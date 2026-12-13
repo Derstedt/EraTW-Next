@@ -165,6 +165,12 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             script = normalized.replace(original, b"COLUMN = 6\nCALL GETMAP(23)\nCOLUMN = 21\nCALL GETMAP(99)", 1)
             script = script.replace(b"53--22--99", b"53--22-23---------------99", 1)
             script = script.replace(b"STR:8099 = Locked store", b"STR:8099 = Locked store\nSTR:8023 = Reed gate")
+            old_label = b"PRINTBUTTON STR:(8000 + P_ID), ARG"
+            if script.count(old_label) != 1:
+                raise RuntimeError("Review the original route label source.")
+            script = script.replace(old_label,
+                "IF ARG == 22\n    PRINTBUTTON \"沿河绕行，经过芦苇浅滩\", ARG\nELSE\n    ".encode("utf-8")
+                + old_label + b"\nENDIF", 1)
             # A separate original test path lets the native clock advance on
             # one timed map redraw without moving or changing advertised exits.
             script = script.replace(b"        BEGIN TRAIN\n", b"        BEGIN TRAIN\n"

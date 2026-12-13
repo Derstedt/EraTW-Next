@@ -10,7 +10,7 @@ public partial class NextWorkbench
 {
     private sealed record ExitIntent(Guid Session, string Decision, RegionPosition Origin, RegionCandidate Candidate);
     private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision,
-        RegionPosition Origin, RegionCandidate Candidate);
+        RegionPosition Origin, RegionCandidate Candidate, string? ObservedPlace);
     private ExitSubmission? _recentExitSubmission;
     private MapView? _lastObservedMap;
     private Guid _observedSession;
@@ -106,6 +106,21 @@ public partial class NextWorkbench
         receipt.Revision == sent.Revision && receipt.DecisionId == sent.Decision &&
         receipt.Value == sent.Candidate.Value;
 
+    private static bool SafeTravelLabel(string value) => value.Length is > 0 and <= 64 &&
+        !value.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029' ||
+            char.GetUnicodeCategory(character) == UnicodeCategory.Format);
+
+    private static string? ObservedExitPlace(NativeRegionFrame region, RegionCandidate candidate)
+    {
+        if (!candidate.Unambiguous || candidate.Area is not { } area || candidate.Room is not { } room ||
+            string.IsNullOrEmpty(candidate.Source.Revision))
+            return null;
+        var tiles = region.Tiles.Where(tile => tile.Area == area && tile.Room == room &&
+            tile.Value == candidate.Value && tile.Source.File == candidate.Source.File &&
+            tile.Source.Revision == candidate.Source.Revision).Take(2).ToArray();
+        return tiles is [{ Name: { } name }] && SafeTravelLabel(name.Trim()) ? name.Trim() : null;
+    }
+
     private string? EncounterRouteNotice(NativeFrame frame)
     {
         if (_recentExitSubmission is not { } sent || frame.Ended || frame.SessionId != sent.Session ||
@@ -117,15 +132,14 @@ public partial class NextWorkbench
             sent.Candidate.Area != area || sent.Candidate.Room != destination)
             return null;
 
-        // This is the label of the choice the player confirmed, not a
-        // prediction that the original program will reach this destination.
-        static bool SafeLabel(string value) => value.Length is > 0 and <= 64 &&
-            !value.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029' ||
-                char.GetUnicodeCategory(character) == UnicodeCategory.Format);
         string from = ObservedTravelPlace(origin);
-        string to = sent.Candidate.Label.Trim();
-        if (!SafeLabel(from) || !SafeLabel(to)) return null;
-        return $"途中 · 尚未确认到达\n出发：{from}   目的地：{to}\n当前选择由原生处理。";
+        string route = sent.Candidate.Label.Trim();
+        if (!SafeTravelLabel(from) || !SafeTravelLabel(route)) return null;
+        // Place and original option are different observations. Keep exact
+        // author wording without passing it off as a place or arrival.
+        string placeLine = sent.ObservedPlace is { } place ? $"   拟到：{place}" : "";
+        string routeLine = sent.ObservedPlace == route ? "" : $"\n已选路线：{route}";
+        return $"途中 · 尚未确认到达\n出发：{from}{placeLine}{routeLine}\n当前选择由原生处理。";
     }
 
     private bool IsObservedExitExpired(NativeFrame frame)
@@ -320,7 +334,7 @@ public partial class NextWorkbench
         // observations, not the requested destination, for later display.
         _submittedExit = intent.Decision;
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
-            intent.Decision, intent.Origin, intent.Candidate);
+            intent.Decision, intent.Origin, intent.Candidate, ObservedExitPlace(data, intent.Candidate));
         _exitIntent = null;
         _explorationReturn = new(WorldPage.Atlas, latest.SessionId, latest.RequestId, latest.DecisionId);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);

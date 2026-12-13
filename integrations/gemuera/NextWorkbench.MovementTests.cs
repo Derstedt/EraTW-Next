@@ -553,7 +553,7 @@ public partial class NextWorkbench
                 AssertNative(chart!.GetGlobalRect().Encloses(currentSpot!.GetGlobalRect()) &&
                     chart.GetGlobalRect().Encloses(riverside.GetGlobalRect()) &&
                     currentSpot.GetGlobalRect().End.X < riverside.GetGlobalRect().GetCenter().X &&
-                    riverside.TooltipText.Contains("Riverside", StringComparison.Ordinal),
+                    riverside.TooltipText.Contains(W1DenseAtlas ? "沿河绕行，经过芦苇浅滩" : "Riverside", StringComparison.Ordinal),
                     $"Observed location ordering or route label was lost at {size}.");
             }
             if (W1DenseAtlas) await TestW1CrowdedAtlasAsync(map, riverside);
@@ -597,7 +597,8 @@ public partial class NextWorkbench
             EmueraThread.instance.Input("1", true);
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
-            AssertNative(!_inlineNativeNotice.Text.Contains("目的地：Riverside", StringComparison.Ordinal),
+            AssertNative(!_inlineNativeNotice.Text.Contains("拟到：Riverside", StringComparison.Ordinal) &&
+                !_inlineNativeNotice.Text.Contains("已选路线：", StringComparison.Ordinal),
                 "A real arrival retained its earlier unconfirmed encounter route.");
             var riverArt = await RequireW1BackdropAsync(arrived, 256);
             await TestW1ArrivalRevealAsync(arrived, riverArt);

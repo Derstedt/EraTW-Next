@@ -16,7 +16,10 @@ public partial class NextWorkbench
             for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(_inlineNativeNotice.IsVisibleInTree() &&
                 _inlineNativeNotice.Text.Contains("出发：Lantern room", StringComparison.Ordinal) &&
-                _inlineNativeNotice.Text.Contains("目的地：Riverside", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains("拟到：Riverside", StringComparison.Ordinal) &&
+                (W1DenseAtlas
+                    ? _inlineNativeNotice.Text.Contains("已选路线：沿河绕行，经过芦苇浅滩", StringComparison.Ordinal)
+                    : !_inlineNativeNotice.Text.Contains("已选路线：Riverside", StringComparison.Ordinal)) &&
                 _inlineNativeNotice.Text.Contains("尚未确认到达", StringComparison.Ordinal) &&
                 !_inlineNativeNotice.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
                 _readingRail.GetGlobalRect().Grow(1).Encloses(_inlineNativeNotice.GetGlobalRect()) &&
@@ -26,7 +29,7 @@ public partial class NextWorkbench
         }
         GetWindow().Size = original;
         for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        GD.Print("ERATW_W1_ENCOUNTER_ROUTE:PASS origin=true intendedNotArrived=true nativeFocus=true twoSizes=true");
+        GD.Print("ERATW_W1_ENCOUNTER_ROUTE:PASS origin=true intendedNotArrived=true nativeFocus=true twoSizes=true separateSource=true");
     }
 
     private async Task<NativeFrame> TestW1ArrivalContextAsync(NativeFrame arrival)
