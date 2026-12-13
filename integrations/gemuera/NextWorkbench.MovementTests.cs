@@ -32,6 +32,21 @@ public partial class NextWorkbench
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
             PressW1Button(W1Button("WorldOpen"));
+            var currentSpot = FindChild("NativeCurrentLocation", true, false) as Label;
+            var riverside = W1Button("Map_0_22");
+            var chart = FindChild("RouteChart", true, false) as Control;
+            AssertNative(currentSpot is { Visible: true, MouseFilter: MouseFilterEnum.Ignore } && chart is not null,
+                "Native atlas needs a non-action current location marker.");
+            foreach (var size in new[] { new Vector2I(1280,720), new Vector2I(720,600) })
+            {
+                GetWindow().Size = size;
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(chart!.GetGlobalRect().Encloses(currentSpot!.GetGlobalRect()) &&
+                    chart.GetGlobalRect().Encloses(riverside.GetGlobalRect()) &&
+                    currentSpot.GetGlobalRect().End.X < riverside.GetGlobalRect().GetCenter().X &&
+                    riverside.TooltipText.Contains("Riverside", StringComparison.Ordinal),
+                    $"Observed location ordering or route label was lost at {size}.");
+            }
             var current = NextBridge.Latest;
             AssertNative(current?.DecisionId == map.DecisionId && current?.Region?.Current?.Room == 53,
                 "Opening the atlas consumed input or predicted movement.");
@@ -118,7 +133,7 @@ public partial class NextWorkbench
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }

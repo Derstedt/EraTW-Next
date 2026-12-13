@@ -129,3 +129,10 @@ status alongside it. At 720×600 the scene sits above the dossier and the
 action rail still identifies the selected person. Try the original art
 entry with 青岚, then 白芷: switching to someone without an explicitly
 bound original portrait should leave only the backdrop, not the last face.
+
+The H04 atlas fits only observed native cells, with one shared scale for
+rows and columns and a distinct, non-clickable current-location mark.
+Numbered map pins refer to the exit list. Cells without a safe distinct
+pin remain on the list; current-position actions are also listed rather
+than covering the location mark. A gap, decorative line, or neighboring
+cell does not imply a passable route or distance.

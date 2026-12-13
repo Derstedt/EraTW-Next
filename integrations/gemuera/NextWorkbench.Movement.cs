@@ -87,18 +87,25 @@ public partial class NextWorkbench
             return;
         }
 
+        var nativeTiles = observed.MapMode == "LOCAL" ? observed.Tiles : System.Collections.Immutable.ImmutableArray<RegionTile>.Empty;
         Vector2? Marker(long? area, long? room, string? value)
         {
-            if (area is null || room is null || observed.Tiles.IsDefaultOrEmpty) return null;
-            var coordinates = observed.Tiles.Where(t => t.Area == area && t.Room == room &&
+            if (area is null || room is null || nativeTiles.IsDefaultOrEmpty) return null;
+            var coordinates = nativeTiles.Where(t => t.Area == area && t.Room == room &&
                 (value is null || t.Value == value)).Select(t => (t.Column, t.Row)).Distinct().Take(2).ToArray();
             if (coordinates.Length != 1) return null;
             var (col, row) = coordinates[0];
-            float px = .14f + .68f * ((float)col - observed.Tiles.Min(t => t.Column)) /
-                Math.Max(1f, (float)observed.Tiles.Max(t => t.Column) - observed.Tiles.Min(t => t.Column));
-            float py = .26f + .48f * ((float)row - observed.Tiles.Min(t => t.Row)) /
-                Math.Max(1f, (float)observed.Tiles.Max(t => t.Row) - observed.Tiles.Min(t => t.Row));
-            return new(px, py);
+            return new((float)col, (float)row);
+        }
+
+        var landmarks = nativeTiles.Select(t => new MapLandmark(new(NativeNumber(t.Area), t.Room),
+            new((float)t.Column, (float)t.Row), t.Name)).Distinct().ToArray();
+        NativeAtlasPlot? plot = null;
+        if (landmarks.Length > 0)
+        {
+            var first = new Vector2(landmarks.Min(p => p.Cell.X), landmarks.Min(p => p.Cell.Y));
+            var farCell = new Vector2(landmarks.Max(p => p.Cell.X), landmarks.Max(p => p.Cell.Y));
+            plot = new(new Rect2(first, farCell - first), landmarks);
         }
 
         var exits = observed.Candidates.Where(c => c.Kind == "exit").Select(c => new MapExit(
@@ -113,10 +120,11 @@ public partial class NextWorkbench
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
             $"已显示人物：{observed.People.Length}", exits,
-            Marker(position.Area, position.Room, null), NativeGeometry: true);
+            Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Time != view.Time ||
-            last.People != view.People || last.Origin != view.Origin || !last.Exits.SequenceEqual(exits))
+            last.People != view.People || last.Origin != view.Origin ||
+            !NativeAtlasPlot.Same(last.Plot, view.Plot) || !last.Exits.SequenceEqual(exits))
         {
             if (_worldAtlas is not null) { WorldPages.RemoveChild(_worldAtlas); _worldAtlas.QueueFree(); }
             _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,

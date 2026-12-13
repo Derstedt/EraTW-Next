@@ -10,7 +10,15 @@ namespace EraTW.Next.GEmuera;
 internal readonly record struct MapPlace(string Region, long LocalId);
 internal enum ExitAccess { Available, Blocked, Unknown }
 internal sealed record MapExit(MapPlace? Destination, string Name, Vector2? Marker, ExitAccess Access, string Detail, string? CandidateId);
-internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits, Vector2? Origin = null, bool NativeGeometry = false);
+internal sealed record MapLandmark(MapPlace Place, Vector2 Cell, string? Name);
+internal sealed record NativeAtlasPlot(Rect2 CellBounds, IReadOnlyList<MapLandmark> Landmarks)
+{
+    internal static bool Same(NativeAtlasPlot? first, NativeAtlasPlot? second) =>
+        first is null ? second is null : second is not null &&
+        first.CellBounds == second.CellBounds && first.Landmarks.SequenceEqual(second.Landmarks);
+}
+internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits,
+    Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null);
 
 public partial class NextRegionMap : VBoxContainer
 {
@@ -18,6 +26,9 @@ public partial class NextRegionMap : VBoxContainer
     private static readonly Color Paper = new("#f1e5ca"), Mist = new("#abbfbc"), Copper = new("#e6b87c");
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
     private Vector2? _origin;
+    private Label? _currentLocation;
+    private NativeAtlasPlot? _plot;
+    private readonly Dictionary<MapPlace, int> _mapNumbers = new();
     private Color _focusTint = WorkbenchSurface.WorldAccent;
 
     internal void SetAccent(Color? custom)
@@ -55,8 +66,20 @@ public partial class NextRegionMap : VBoxContainer
         _visibleExits = view.Exits;
         _origin = view.NativeGeometry ? view.Origin : new Vector2(.30f, .67f);
         _nativeGeometry = view.NativeGeometry;
-        _destinations = view.Exits.Where(exit => exit.Destination is not null && exit.Marker is not null)
-            .GroupBy(exit => exit.Destination!.Value).ToArray();
+        _plot = view.Plot;
+        _destinations = view.Exits.Where(exit => exit.Destination is not null && exit.Marker is not null &&
+            (!view.NativeGeometry || exit.Marker != _origin))
+            .GroupBy(exit => exit.Destination!.Value)
+            .Where(group => !view.NativeGeometry || group.Select(exit => exit.Marker).Distinct().Count() == 1)
+            .ToArray();
+        if (view.NativeGeometry)
+        {
+            // A graphic cell shared by different places offers no safe single
+            // chart action. The original list is independent and stays intact.
+            _destinations = _destinations.GroupBy(group => group.First().Marker)
+                .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
+            for (int i = 0; i < _destinations.Length; i++) _mapNumbers.Add(_destinations[i].Key, i + 1);
+        }
         AddThemeConstantOverride("separation", 12);
         AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
         AddChild(Caption(view.Region, Paper, 37));
@@ -79,6 +102,14 @@ public partial class NextRegionMap : VBoxContainer
         _chartInk.Draw += DrawChart;
         _chart.AddChild(_chartInk);
         _chart.Resized += PlaceMarkers;
+        if (view.NativeGeometry && _origin is not null)
+        {
+            _currentLocation = Caption("当前位置", Paper, 15);
+            _currentLocation.Name = "NativeCurrentLocation";
+            _currentLocation.MouseFilter = MouseFilterEnum.Ignore;
+            _chart.AddChild(_currentLocation);
+        }
+
 
         var side = new PanelContainer { CustomMinimumSize = new Vector2(284, 0) };
         side.AddThemeStyleboxOverride("panel", Surface(PanelInk, Grid, 16));
@@ -109,7 +140,9 @@ public partial class NextRegionMap : VBoxContainer
                 _rows.AddChild(uncertain);
                 continue;
             }
-            var row = Entry($"List_{id}", $"{Title(exit.Access)}  ·  {exit.Name}", exit);
+            string prefix = exit.Destination is { } destination && _mapNumbers.TryGetValue(destination, out int number)
+                ? $"{number:D2}  " : "";
+            var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}", exit);
             row.Pressed += () => Select(exit);
             _rows.AddChild(row);
             _candidateRows.Add(id, row);
@@ -120,7 +153,14 @@ public partial class NextRegionMap : VBoxContainer
             var first = place.First();
             var count = place.Count();
             var marker = Entry($"Map_{place.Key.Region}_{place.Key.LocalId}",
+                view.NativeGeometry ? $"{_mapNumbers[place.Key]:D2}" :
                 count == 1 ? first.Name : $"{first.Name}  ·  {count} 条路线", first);
+            if (view.NativeGeometry)
+            {
+                marker.CustomMinimumSize = new Vector2(42, 41);
+                marker.Alignment = HorizontalAlignment.Center;
+                marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 多个原生候选，查看列表";
+            }
             marker.AccessibilityName = count == 1 ? marker.AccessibilityName : $"{first.Name}，{count} 条路线，查看列表";
             marker.Pressed += () =>
             {
@@ -133,6 +173,13 @@ public partial class NextRegionMap : VBoxContainer
             _markers.Add(place.Key, marker);
         }
 
+        if (view.NativeGeometry)
+        {
+            var legend = Caption(_plot is null ? "尚无原生格位；仍可查看列表。" :
+                "原生格位示意 · 地点间不表示路线或距离", Mist, 14);
+            legend.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            AddChild(legend);
+        }
         _detail = Caption("选择路线可查看出口信息，不会移动。", Mist, 16);
         _detail.Name = "ExitDetail";
         _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -209,18 +256,35 @@ public partial class NextRegionMap : VBoxContainer
         PlaceMarkers();
     }
 
+    private Vector2 ChartPoint(Vector2 coordinate)
+    {
+        var size = _chart.Size;
+        if (_plot is not { } plot) return coordinate * size;
+        var bounds = plot.CellBounds;
+        var drawable = new Vector2(Math.Max(1, size.X - 148), Math.Max(1, size.Y - 76));
+        float scale = Math.Min(drawable.X / Math.Max(1, bounds.Size.X),
+            drawable.Y / Math.Max(1, bounds.Size.Y));
+        return size * .5f + (coordinate - bounds.GetCenter()) * scale;
+    }
+
     private void PlaceMarkers()
     {
         foreach (var place in _destinations)
         {
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            var point = place.First().Marker!.Value * _chart.Size - button.Size / 2;
-            button.Position = point.Clamp(new Vector2(8, 8),
-                new Vector2(Math.Max(8, _chart.Size.X - button.Size.X - 8), Math.Max(8, _chart.Size.Y - button.Size.Y - 8)));
+            button.Position = ClipToChart(ChartPoint(place.First().Marker!.Value) - button.Size / 2, button.Size);
+        }
+        if (_currentLocation is { } current && _origin is { } origin)
+        {
+            current.Size = current.GetCombinedMinimumSize();
+            current.Position = ClipToChart(ChartPoint(origin) + new Vector2(-current.Size.X * .5f, -34), current.Size);
         }
         _chartInk.QueueRedraw();
     }
+
+    private Vector2 ClipToChart(Vector2 location, Vector2 content) => location.Clamp(new(8, 8),
+        new Vector2(Math.Max(8, _chart.Size.X - content.X - 8), Math.Max(8, _chart.Size.Y - content.Y - 8)));
 
     private void DrawChart()
     {
@@ -234,6 +298,21 @@ public partial class NextRegionMap : VBoxContainer
         {
             var y = i * size.Y / 8;
             _chartInk.DrawLine(new Vector2(0, y), new Vector2(size.X, y), Grid);
+        }
+        if (_nativeGeometry)
+        {
+            // The producer provided original map cells, not terrain or
+            // connected edges. Draw non-action landmarks without inventing them.
+            if (_plot is { } plot)
+                foreach (var landmark in plot.Landmarks)
+                    if (landmark.Cell != _origin && !_destinations.Any(group => group.First().Marker == landmark.Cell))
+                        _chartInk.DrawCircle(ChartPoint(landmark.Cell), 4, Mist, false, 1, true);
+            if (_origin is { } here)
+            {
+                _chartInk.DrawCircle(ChartPoint(here), 14, Copper, false, 2, true);
+                _chartInk.DrawCircle(ChartPoint(here), 5, Copper);
+            }
+            return;
         }
         for (int band = 0; band < 6; band++)
         {
@@ -249,7 +328,7 @@ public partial class NextRegionMap : VBoxContainer
         }
         if (_origin is not { } origin) return;
         // H04 observes marker coordinates, not route polylines.
-        foreach (var place in _nativeGeometry ? Array.Empty<IGrouping<MapPlace, MapExit>>() : _destinations)
+        foreach (var place in _destinations)
         {
             var end = place.First().Marker!.Value * size;
             var start = origin * size;
