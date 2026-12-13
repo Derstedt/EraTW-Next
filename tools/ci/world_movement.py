@@ -79,27 +79,57 @@ def history_fixture(script, live_wait=False, speaker_portrait=False):
     return source, {"Annotations": annotations}
 
 
-def original_backdrop_profile(root):
-    """Create neutral test swatches; no production or private game images."""
+def textured_original_rows(room, width, height, upper, lower):
+    """Stable original RGB artwork surrogate, not a private or production asset."""
+    rows = bytearray()
+    for y in range(height):
+        r, g, b = (a + (c - a) * y // (height - 1) for a, c in zip(upper, lower))
+        # SHAKE provides a stable per-row grain on every supported Python/OS.
+        # Coarse structure and the scene's palette remain visible under it.
+        grain = hashlib.shake_256(struct.pack(">II", room, y)).digest(width)
+        rows.append(0)  # PNG filter: none
+        for x, sample in enumerate(grain):
+            structure = (((x // 13 + room) ^ (y // 11)) & 7) - 3
+            delta = (sample & 31) - 16 + structure
+            rows.extend((r + delta, g + delta, b + delta))
+    return rows
+
+
+def original_backdrop_profile(root, *, full_size=False):
+    """Create neutral test swatches; only manual baselines opt into full-size textures."""
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     scenes = {}
+    fixture_assets = []
     for room, width, upper, lower in (
         (53, 192, (34, 32, 47), (143, 101, 64)),
         (22, 256, (37, 70, 87), (55, 101, 98)),
         (122, 320, (61, 45, 81), (129, 78, 98)),
     ):
+        if full_size:
+            width = 1920
         height = width * 9 // 16
-        scanlines = bytearray()
-        for y in range(height):
-            color = bytes(a + (b - a) * y // (height - 1) for a, b in zip(upper, lower))
-            scanlines += b"\0" + color * width
+        if full_size:
+            scanlines = textured_original_rows(room, width, height, upper, lower)
+        else:
+            scanlines = bytearray()
+            for y in range(height):
+                color = bytes(a + (b - a) * y // (height - 1) for a, b in zip(upper, lower))
+                scanlines += b"\0" + color * width
         filename = f"original-room-{room}.png"
-        (root / filename).write_bytes(b"\x89PNG\r\n\x1a\n" +
-            chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
-            chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
+        png = (b"\x89PNG\r\n\x1a\n" +
+               chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+               chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
+        (root / filename).write_bytes(png)
         scenes[str(room)] = filename
+        if full_size:
+            fixture_assets.append({"room": room, "width": width, "height": height, "format": "RGB8",
+                                   "pngBytes": len(png), "decodedRgbBytes": width * height * 3,
+                                   "sha256": hashlib.sha256(png).hexdigest()})
+    if full_size:
+        print("ERATW_W1_BACKDROP_FIXTURE: " + json.dumps({"mode": "original-full-size",
+              "zlibRuntime": zlib.ZLIB_RUNTIME_VERSION, "assets": fixture_assets}), flush=True)
     watch = root / "original-watch.json"
     watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "FLAG", "Indices": [89]}]),
                      encoding="utf-8")
@@ -137,7 +167,9 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
         observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False,
-        dense_atlas=False, author_title=False, gpu_baseline=False):
+        dense_atlas=False, author_title=False, gpu_baseline=False, full_size_backdrops=False):
+    if full_size_backdrops and (not window or not gpu_baseline or not observed_backdrops or capture_dir is not None):
+        raise ValueError("--full-size-backdrops requires --window, --gpu-baseline and --observed-backdrops; no PNG capture.")
     if gpu_baseline and (not window or capture_dir is not None):
         raise ValueError("GPU baseline is a separate manual-window pass without PNG capture.")
     project = project.resolve()
@@ -275,7 +307,7 @@ ADDCHARA 0"""
         if kojo_live_preview:
             args.append("--next-h07-live-preview")
         if observed_backdrops:
-            watch, backdrops = original_backdrop_profile(root)
+            watch, backdrops = original_backdrop_profile(root, full_size=full_size_backdrops)
             args.extend(["--next-w1-observed-backdrops", "--next-watch=" + str(watch),
                          "--next-background-map=" + str(backdrops)])
         if original_portrait:
@@ -390,6 +422,8 @@ if __name__ == "__main__":
                         help="Also exercise the optional live reading preview at an original WAIT.")
     parser.add_argument("--observed-backdrops", action="store_true",
                         help="Use original backdrop samples keyed to native locations.")
+    parser.add_argument("--full-size-backdrops", action="store_true",
+                        help="Opt into textured original 1920x1080 PNGs on a manual graphics baseline.")
     parser.add_argument("--original-portrait", action="store_true",
                         help="Display the labeled original portrait on the observed fixture Gardener.")
     parser.add_argument("--buffered-person-output", action="store_true",
@@ -401,6 +435,8 @@ if __name__ == "__main__":
     parser.add_argument("--speaker-portrait", action="store_true",
                         help="Use two verified original speakers to reproduce the optional dialogue portrait.")
     args = parser.parse_args()
+    if args.full_size_backdrops and not (args.window and args.gpu_baseline and args.observed_backdrops):
+        parser.error("--full-size-backdrops requires --window, --gpu-baseline and --observed-backdrops")
     if args.gpu_baseline and not args.window:
         parser.error("--gpu-baseline requires --window (no automated PNG capture)")
     if args.speaker_portrait and not (args.kojo_live_preview and args.original_portrait and args.observed_backdrops):
@@ -411,4 +447,4 @@ if __name__ == "__main__":
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
         args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas,
-        args.author_title, gpu_baseline=args.gpu_baseline)
+        args.author_title, gpu_baseline=args.gpu_baseline, full_size_backdrops=args.full_size_backdrops)

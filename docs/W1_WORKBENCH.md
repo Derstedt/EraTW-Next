@@ -293,6 +293,22 @@ python tools/ci/world_movement.py .local/gemuera --window 720x600 --gpu-baseline
 python tools/ci/world_movement.py .local/gemuera --window 1280x720 --gpu-baseline --author-title --dense-atlas --observed-backdrops --original-portrait --speaker-portrait --kojo-history-preview --kojo-live-preview
 ```
 
+The ordinary commands intentionally use tiny original swatches for quick
+correctness checks. For a separate full-size artwork workload, add
+`--full-size-backdrops` to the same manual command; it requires both
+`--gpu-baseline` and `--observed-backdrops` and cannot run with PNG capture.
+Before Godot starts it generates textured, deterministic 1920×1080 RGB8 PNGs
+for the same three original room keys. The one-time
+`ERATW_W1_BACKDROP_FIXTURE` line gives dimensions, SHA-256, compressed bytes and
+decoded RGB payload, plus the compression runtime version. These are synthetic
+test inputs, not private assets or measurements of GPU memory or frame timing.
+Keep the exact generated hashes,
+window, renderer and route fixed for comparisons. Compare both frame-time
+spikes and the wait from native arrival to the first correct artwork (or time
+spent on fallback); the fixture log does not measure that wait or prove
+display presentation. A fresh process gives a cold client cache, not
+necessarily cold OS file pages.
+
 This mode uses an isolated temporary game/app profile and manual input. The
 one-time `ERATW_W1_GPU_BASELINE` JSON line reports the actual runtime
 adapter, driver/API, renderer, root and viewport, process ID, VSync and cap.
