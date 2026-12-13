@@ -31,6 +31,8 @@ public partial class NextRegionMap : VBoxContainer
     private Button? _focusView;
     private Label? _atlasLegend;
     private bool _nearby;
+    private readonly HashSet<MapPlace> _crowded = new();
+    private readonly record struct ProjectedMarker(MapPlace Place, Button Button, Rect2 Bounds, bool InView);
     private readonly Dictionary<MapPlace, int> _mapNumbers = new();
     private Color _focusTint = WorkbenchSurface.WorldAccent;
 
@@ -213,6 +215,7 @@ public partial class NextRegionMap : VBoxContainer
     }
 
     private string AtlasLegend() => _plot is null ? "尚无原生格位；仍可查看列表。" :
+        _crowded.Count > 0 ? "部分地点过密 · 请从出口清单选择" :
         _nearby ? "当前位置附近 · 所有出口仍在清单" : "原生格位示意 · 地点间不表示路线或距离";
 
     private static Label Caption(string text, Color color, int size)
@@ -301,19 +304,59 @@ public partial class NextRegionMap : VBoxContainer
 
     private void PlaceMarkers()
     {
-        foreach (var place in _destinations)
+        var placements = new ProjectedMarker[_destinations.Length];
+        var viewport = new Rect2(Vector2.Zero, _chart.Size);
+        for (int i = 0; i < placements.Length; i++)
         {
+            var place = _destinations[i];
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
             var projected = ChartPoint(place.First().Marker!.Value) - button.Size / 2;
-            // Dragging distant destinations to the border would misrepresent
-            // their position, produce overlaps, and leave clipped Tab stops.
-            bool visible = !_nearby || new Rect2(Vector2.Zero, _chart.Size).Encloses(new Rect2(projected, button.Size));
-            if (!visible && button.HasFocus()) _focusView?.GrabFocus();
-            button.FocusMode = visible ? FocusModeEnum.All : FocusModeEnum.None;
-            button.Visible = visible;
-            button.Position = _nearby ? projected : ClipToChart(projected, button.Size);
+            var bounds = new Rect2(_nearby ? projected : ClipToChart(projected, button.Size), button.Size);
+            placements[i] = new(place.Key, button, bounds, !_nearby || viewport.Encloses(bounds));
         }
+
+        _crowded.Clear();
+        if (_nativeGeometry)
+        {
+            // Use actual screen-space hit bounds. Different native cells can
+            // project to the same pixels; z-order must never choose an exit.
+            const int maximumInteractiveMarkers = 256;
+            var byLeft = placements.Where(marker => marker.InView).OrderBy(marker => marker.Bounds.Position.X).ToArray();
+            if (byLeft.Length > maximumInteractiveMarkers)
+            {
+                foreach (var marker in byLeft) _crowded.Add(marker.Place);
+            }
+            else
+            {
+                for (int i = 0; i < byLeft.Length; i++)
+                {
+                    for (int j = i + 1; j < byLeft.Length &&
+                        byLeft[j].Bounds.Position.X < byLeft[i].Bounds.End.X; j++)
+                    {
+                        if (!byLeft[i].Bounds.Intersects(byLeft[j].Bounds)) continue;
+                        _crowded.Add(byLeft[i].Place);
+                        _crowded.Add(byLeft[j].Place);
+                    }
+                }
+            }
+        }
+        foreach (var marker in placements)
+        {
+            bool crowded = _crowded.Contains(marker.Place);
+            bool visible = marker.InView && !crowded;
+            if (!visible && marker.Button.HasFocus())
+            {
+                var row = crowded ? _visibleExits.Where(exit => exit.Destination == marker.Place)
+                    .Select(exit => exit.CandidateId is { } id ? _candidateRows.GetValueOrDefault(id) : null)
+                    .FirstOrDefault(candidate => candidate is not null) : null;
+                (row ?? _focusView)?.GrabFocus();
+            }
+            marker.Button.FocusMode = visible ? FocusModeEnum.All : FocusModeEnum.None;
+            marker.Button.Visible = visible;
+            marker.Button.Position = marker.Bounds.Position;
+        }
+        if (_atlasLegend is { } legend) legend.Text = AtlasLegend();
         if (_currentLocation is { } current && _origin is { } origin)
         {
             current.Size = current.GetCombinedMinimumSize();
@@ -344,8 +387,10 @@ public partial class NextRegionMap : VBoxContainer
             // connected edges. Draw non-action landmarks without inventing them.
             if (_plot is { } plot)
                 foreach (var landmark in plot.Landmarks)
-                    if (landmark.Cell != _origin && !_destinations.Any(group => group.First().Marker == landmark.Cell))
-                        _chartInk.DrawCircle(ChartPoint(landmark.Cell), 4, Mist, false, 1, true);
+                    if (landmark.Cell != _origin && (_crowded.Contains(landmark.Place) ||
+                        !_destinations.Any(group => group.First().Marker == landmark.Cell)))
+                        _chartInk.DrawCircle(ChartPoint(landmark.Cell), 4,
+                            landmark.Place == Selection ? Copper : Mist, false, 1, true);
             if (_origin is { } here)
             {
                 _chartInk.DrawCircle(ChartPoint(here), 14, Copper, false, 2, true);

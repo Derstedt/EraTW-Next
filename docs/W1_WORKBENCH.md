@@ -72,6 +72,13 @@ fixture; no private assets or dialogue are included here.
 ERB through this same Godot workbench. It is not an actual A playthrough or
 a rendered-window check.
 
+Use **查看附近** to magnify the observed cells around the current place.
+When screen-space markers overlap, they become non-interactive dots and
+all original exits stay in the list. A larger or zoomed view can restore
+separate map buttons. Add `--dense-atlas` to the original runner to check
+neighboring **Riverside** and **Reed gate** at 720×600. Neither view submits
+or changes an exit.
+
 When the original menu advertises a unique target for the inspected person,
 **设为交互目标** sends that original choice once. Inspection does not select a
 target. The target label changes only after the native observation changes,

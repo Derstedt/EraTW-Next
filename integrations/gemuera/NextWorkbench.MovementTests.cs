@@ -240,6 +240,35 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true previewRows=true focusStable=true sameWait=true focusReturned=true noCommit=true");
     }
 
+    private static bool W1DenseAtlas => OS.GetCmdlineUserArgs().Contains("--next-w1-dense-atlas");
+
+    private async Task TestW1CrowdedAtlasAsync(NativeFrame map, Button river)
+    {
+        var reed = W1Button("Map_0_23");
+        var zoom = W1Button("AtlasFocus");
+        GetWindow().Size = new Vector2I(720, 600);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(river.GetGlobalRect().Intersects(reed.GetGlobalRect()) &&
+            !river.IsVisibleInTree() && !reed.IsVisibleInTree() &&
+            river.FocusMode == Control.FocusModeEnum.None && reed.FocusMode == Control.FocusModeEnum.None,
+            "Different native exits became overlapping hit targets in the overview.");
+        var reedChoice = map.Region!.Candidates.Single(c => c.Kind == "exit" && c.Value == "23");
+        var reedRow = W1Button($"List_native_{reedChoice.ChoiceIndex}");
+        reedRow.GrabFocus();
+        AssertNative(reedRow.HasFocus() && !reedRow.Disabled,
+            "Crowded atlas exits became inaccessible through the actual candidate list.");
+        PressW1Button(zoom);
+        for (int i = 0; i < 2; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(river.IsVisibleInTree() && reed.IsVisibleInTree() &&
+            !river.GetGlobalRect().Intersects(reed.GetGlobalRect()),
+            "The actual cell centers did not recover separate hit targets in the nearby view.");
+        PressW1Button(zoom);
+        AssertNative(!river.IsVisibleInTree() && !reed.IsVisibleInTree() && reedRow.IsVisibleInTree() &&
+            NextBridge.Latest?.DecisionId == map.DecisionId && NextBridge.Latest?.Receipt == map.Receipt &&
+            !_depart.IsVisibleInTree(), "A crowded zoom round trip selected or submitted an exit.");
+        GD.Print("ERATW_W1_ATLAS_CROWD:PASS nativeAdjacent=true listFocus=true zoomRestores=true noCommit=true");
+    }
+
     private async Task TestW1AtlasFocusAsync(NativeFrame map, Control chart, Control current, Button exit)
     {
         var zoom = FindChild("AtlasFocus", true, false) as Button;
@@ -452,6 +481,7 @@ public partial class NextWorkbench
                     riverside.TooltipText.Contains("Riverside", StringComparison.Ordinal),
                     $"Observed location ordering or route label was lost at {size}.");
             }
+            if (W1DenseAtlas) await TestW1CrowdedAtlasAsync(map, riverside);
             var current = NextBridge.Latest;
             AssertNative(current?.DecisionId == map.DecisionId && current?.Region?.Current?.Room == 53,
                 "Opening the atlas consumed input or predicted movement.");
@@ -467,7 +497,7 @@ public partial class NextWorkbench
                 ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                 "Departure hint inherits unreadable text on a dark surface.");
             RequireW1SharedBackdrop("AtlasSceneImage", lanternArt);
-            await TestW1AtlasFocusAsync(map, chart!, currentSpot!, riverside);
+            if (!W1DenseAtlas) await TestW1AtlasFocusAsync(map, chart!, currentSpot!, riverside);
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
