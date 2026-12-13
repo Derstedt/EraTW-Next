@@ -73,3 +73,31 @@ When the original menu advertises a unique target for the inspected person,
 target. The target label changes only after the native observation changes,
 and this control sends no separate conversation command or inferred cost.
 If a matching original choice is not visible and unique, use **原生菜单**.
+
+For W1, the confirmed original target can show a separate **执行** button
+for the verified native COM300 option when H04 advertises it. The action
+uses the original menu's label and hands any extra steps back to the same
+native surface. Unknown affordances remain in the original menu. Choosing a
+target never runs this command; submission does not name a speaker, imply
+that the action settled, or predict any cost. The original history retains
+transient dialogue even when native code clears the current menu.
+
+### Snow: original H04 window
+After compose, C# build and the usual Godot asset import, set `GODOT_BIN`
+to the verified Godot Mono executable. These start a real, manually
+operated original workbench, not the automated input test:
+
+```powershell
+python tools/ci/world_movement.py .local/gemuera --window 1280x720
+python tools/ci/world_movement.py .local/gemuera --window 720x600
+```
+
+Use **Move** in the native menu, open **探索**, explicitly confirm
+**Riverside**, and choose to continue in the original encounter. Return
+to exploration, open the people page, and use **Inspect people** in
+**原生菜单**. Return with **返回探索**, then inspect **Gardener** before
+confirming the target and **执行：Talk**.
+Open **历史** to see the original line if the menu cleared it. Each
+launch uses an isolated original fixture and bound profile. For private
+A, use the separately reviewed local game/profile; these commands do not
+touch it.

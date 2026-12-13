@@ -41,6 +41,7 @@ public partial class NextWorkbench
         _exitIntent = null;
         _submittedExit = null;
         _shownTargetIntent = _submittedTarget = null;
+        _shownConversation = _submittedConversation = null;
         _lastObservedMap = null;
         _observedSession = Guid.Empty;
     }

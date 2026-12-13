@@ -15,7 +15,7 @@ public partial class NextWorkbench
         if (personId is null || frame is not { Ended: false, RequestId: >= 0, DecisionId: { } decision,
             Region: { Status: "observed" } region }) return null;
         var person = region.People.FirstOrDefault(p => p.Id == personId);
-        if (person is null) return null;
+        if (person is null || person.IsTarget) return null;
         var candidates = region.Candidates.Where(c => c.Kind == "target" && c.Character == person.Index)
             .Take(2).ToArray();
         return candidates is [{ Unambiguous: true, Availability: "advertised" } choice]
@@ -28,6 +28,7 @@ public partial class NextWorkbench
             Visible = false, Disabled = true };
         _confirmTarget.Pressed += ConfirmWorldTarget;
         bar.AddChild(_confirmTarget);
+        BuildConversationAction(bar);
     }
 
     private void UpdateTargetAction()
@@ -43,6 +44,7 @@ public partial class NextWorkbench
         _confirmTarget.Disabled = _shownTargetIntent is null || _shownTargetIntent.Decision == _submittedTarget?.Decision;
         _confirmTarget.AccessibilityDescription = _shownTargetIntent is null ? "" :
             $"将 {_worldRoster?.InspectedName} 设为交互目标，不执行互动命令。";
+        UpdateConversationAction();
     }
 
     private void ConfirmWorldTarget()

@@ -66,6 +66,8 @@ public partial class NextWorkbench
             Press(_worldRoster!.Entry(gardener.Id));
             AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
                 NextBridge.Latest?.RequestId == targetMenu.RequestId, "Viewing a real projected actor advanced the VM.");
+            AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
+                "An inspected but unconfirmed actor exposed a conversation.");
             Press(ButtonByName("ConfirmWorldTarget"));
             var chosen = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId != targetMenu.RequestId &&
                 f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == true);
@@ -73,22 +75,23 @@ public partial class NextWorkbench
             AssertNative(chosen.Receipt?.Value == "1" && !NextBridge.Choose(targetMenu.DecisionId!, "1") &&
                 _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal),
                 "Target change was not an authoritative one-time native choice.");
-            Press(ButtonByName("WorldOriginal"));
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
-            EmueraThread.instance.Input("300", true);
+            AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
+            Press(ButtonByName("ConfirmObservedConversation"));
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
                 f.RequestId != chosen.RequestId && f.FunctionName == "MENU" &&
                 f.Region?.Action is { Function: "COM300", Progress: "function-returned" });
             await WaitForPresentationAsync(talked);
-            AssertNative(ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
+            AssertNative(talked.Receipt?.Value == "300" && !NextBridge.Choose(chosen.DecisionId!, "300") &&
+                ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
             Press(ButtonByName("InlineNativeToggle"));
             Press(ButtonByName("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true nativeTalk=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true");
             await CloseAsync(0);
         }
         catch (Exception error)

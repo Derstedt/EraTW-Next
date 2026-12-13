@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(project):
+def run(project, window=None):
     project = project.resolve()
     with tempfile.TemporaryDirectory(prefix="next-world-movement-") as folder:
         root = Path(folder)
@@ -32,9 +33,16 @@ def run(project):
             "Adapter": "tw-a-4910", "Id": "original-neutral-W1",
             "Files": {"ERB/MAIN.ERB": hashlib.sha256((game / "ERB/MAIN.ERB").read_bytes()).hexdigest()},
         }), encoding="utf-8")
-        completed = subprocess.run([os.environ["GODOT_BIN"], "--headless", "--path", str(project),
-                                    "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
-                                    "--next-region=" + str(profile), "--next-w1-movement-test"],
+        display = ["--resolution", window] if window else ["--headless"]
+        args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
+                "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
+                "--next-region=" + str(profile)]
+        if window:
+            # Manual window run uses the same isolated, hashed original data.
+            # Keep the temp root alive until Godot exits; don't run self-input.
+            subprocess.run(args, cwd=project, check=True)
+            return
+        completed = subprocess.run([*args, "--next-w1-movement-test"],
                                    cwd=project, capture_output=True, text=True, encoding="utf-8",
                                    errors="replace", timeout=60)
         print(completed.stdout)
@@ -47,4 +55,8 @@ def run(project):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
-    run(parser.parse_args().project)
+    parser.add_argument("--window", metavar="WIDTHxHEIGHT", help="Open the original fixture for manual play.")
+    args = parser.parse_args()
+    if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
+        parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
+    run(args.project, args.window)
