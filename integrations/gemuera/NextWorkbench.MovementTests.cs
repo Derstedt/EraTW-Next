@@ -170,6 +170,13 @@ public partial class NextWorkbench
 
     private async Task TestW1NativeMenuScopeAsync(NativeFrame frame, string inspectedId)
     {
+        var original = W1Button("WorldOriginal");
+        PressW1Button(original);
+        AssertNative(_native.HasFocus(), "The original menu no longer takes native focus.");
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(original.HasFocus() && _worldRoster?.InspectedId == inspectedId &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "The original menu lost the same-wait people toolbar entry.");
         var old = GetWindow().Size;
         GetWindow().Size = new Vector2I(720, 600);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -248,9 +255,10 @@ public partial class NextWorkbench
             NextBridge.Latest?.Receipt == frame.Receipt,
             "Opening the original choices must not send a command.");
         PressW1Button(W1Button("InlineNativeToggle"));
-        AssertNative(_worldPage == WorldPage.People && _worldHeading.HasFocus() &&
+        AssertNative(_worldPage == WorldPage.People && toggle.HasFocus() &&
             _confirmConversation.IsVisibleInTree() && !list.IsVisibleInTree() &&
-            NextBridge.Latest?.RequestId == frame.RequestId,
+            NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.DecisionId == frame.DecisionId && NextBridge.Latest?.Receipt == frame.Receipt,
             "Native options did not return to the same inspected person without an input.");
         PressW1Button(toggle);
         AssertNative(!list!.GetChildren().OfType<Button>().Any(r => r.ButtonPressed),
@@ -906,9 +914,10 @@ public partial class NextWorkbench
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
-            PressW1Button(W1Button("WorldOriginal"));
+            var originalMenu = W1Button("WorldOriginal");
+            PressW1Button(originalMenu);
             PressW1Button(conversationReturn);
-            AssertNative(_worldHeading.HasFocus() && !jump.HasFocus() &&
+            AssertNative(originalMenu.HasFocus() && !jump.HasFocus() &&
                 NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
                 "A manual original menu round trip focused the previous conversation or consumed input.");
             GD.Print("ERATW_W1_CONVERSATION_RETURN:PASS namedDestination=true keyboardReview=true manualNormalFocus=true sameWait=true");

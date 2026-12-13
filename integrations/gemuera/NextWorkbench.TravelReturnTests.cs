@@ -33,6 +33,8 @@ public partial class NextWorkbench
                     NextBridge.Latest?.RequestId == original.RequestId && NextBridge.Latest?.Receipt == original.Receipt,
                     "Opening native fallback consumed an original choice.");
                 PressW1Button(W1Button("InlineNativeToggle"));
+                AssertNative(native.HasFocus() && NextBridge.Latest?.Receipt == original.Receipt,
+                    "Unchanged map wait did not restore its original menu entry focus.");
                 PressW1Button(W1Button("WorldPeople"));
                 AssertNative(hint!.Text.Contains("人物", StringComparison.Ordinal) && native.IsVisibleInTree() &&
                     _worldRoster is null && NextBridge.Latest?.SessionId == original.SessionId,
@@ -42,6 +44,8 @@ public partial class NextWorkbench
                     NextBridge.Latest?.RequestId == original.RequestId && NextBridge.Latest?.Receipt == original.Receipt,
                     "People fallback did not preserve its native wait.");
                 PressW1Button(W1Button("InlineNativeToggle"));
+                AssertNative(native.HasFocus() && NextBridge.Latest?.DecisionId == original.DecisionId,
+                    "Unchanged people wait did not restore its original menu entry focus.");
                 PressW1Button(W1Button("WorldBack"));
                 PressW1Button(W1Button("WorldBack"));
             }
@@ -253,7 +257,15 @@ public partial class NextWorkbench
         // An ambiguous entry is exercised in the original menu, not guessed
         // by the modern atlas. The switch and return never submit a choice.
         PressW1Button(W1Button("WorldOpen"));
-        PressW1Button(W1Button("WorldOriginal"));
+        var originalEntry = W1Button("WorldOriginal");
+        var untouched = NextBridge.Latest!;
+        PressW1Button(originalEntry);
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(_worldPage == WorldPage.Atlas && originalEntry.HasFocus() &&
+            NextBridge.Latest?.RequestId == untouched.RequestId &&
+            NextBridge.Latest?.DecisionId == untouched.DecisionId && NextBridge.Latest?.Receipt == untouched.Receipt,
+            "The observed map did not return keyboard focus to its same-wait original menu entry.");
+        PressW1Button(originalEntry);
         EmueraThread.instance.Input("400", true);
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);

@@ -69,8 +69,10 @@ public partial class NextWorkbench
         };
         _openObservedNativeOptions.Pressed += () =>
         {
+            // The detail tray closes on handoff. Its disclosure is the
+            // visible return point, not the hidden button inside it.
             if (LiveNativeOptions() is not null)
-                OpenOriginalFromExploration();
+                OpenOriginalFromExploration(_otherNativeOptions);
         };
         PaintOtherNativeOptions();
     }

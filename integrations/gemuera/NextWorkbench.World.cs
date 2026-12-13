@@ -8,7 +8,7 @@ public partial class NextWorkbench
     private enum WorldPage { Reading, Atlas, People }
     private WorldPage _worldPage;
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
-        bool ReviewConversation = false);
+        bool ReviewConversation = false, Button? ReturnFocus = null);
     private ExplorationReturn? _explorationReturn;
     private bool Exploring => _worldPage != WorldPage.Reading;
 
@@ -69,7 +69,7 @@ public partial class NextWorkbench
         _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
         tabs.AddChild(_worldHeading);
         var originalMenu = _worldOriginalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
-        originalMenu.Pressed += OpenOriginalFromExploration;
+        originalMenu.Pressed += () => OpenOriginalFromExploration(originalMenu);
         tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
@@ -104,7 +104,7 @@ public partial class NextWorkbench
             if (_worldFallback.IsVisibleInTree() && _shown is { } current &&
                 NextBridge.Latest is { } live && live.SessionId == current.SessionId &&
                 live.RequestId == current.RequestId && live.Revision == current.Revision)
-                OpenOriginalFromExploration();
+                OpenOriginalFromExploration(_worldFallbackNative);
         };
         body.AddChild(_worldFallbackNative);
     }
@@ -180,11 +180,12 @@ public partial class NextWorkbench
         }
     }
 
-    private void OpenOriginalFromExploration()
+    private void OpenOriginalFromExploration(Button? returnFocus)
     {
         if (!Exploring || _shown is not { Ended: false } frame || _transitioning || _closing ||
             ReadingHistory || EditingPalette) return;
-        _explorationReturn = new(_worldPage, frame.SessionId, frame.RequestId, frame.DecisionId);
+        _explorationReturn = new(_worldPage, frame.SessionId, frame.RequestId, frame.DecisionId,
+            ReturnFocus: returnFocus);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
     }
 
@@ -230,13 +231,24 @@ public partial class NextWorkbench
             return;
         }
         if (_transitioning || _closing || ReadingHistory || EditingPalette || !CanReturnToExploration(origin)) return;
-        if (_shown!.RequestId != origin.Request || _shown.DecisionId != origin.Decision)
+        bool sameWait = _shown!.RequestId == origin.Request && _shown.DecisionId == origin.Decision;
+        if (!sameWait)
         {
             _worldSession = Guid.Empty;
             _worldRoster?.ResetInspection();
         }
         SetSurfaceMode(SurfaceMode.Reading);
         GoToWorld(origin.Page, true);
+        // Never restore an entry from a previous decision or a node removed
+        // by a projection refresh. Native handoffs still own their focus.
+        if (sameWait && _worldPage == origin.Page && !NativeSurfaceActive &&
+            _shown is { } shown && NextBridge.Latest is { Ended: false } live &&
+            live.SessionId == origin.Session && live.RequestId == origin.Request &&
+            live.DecisionId == origin.Decision && live.Revision == shown.Revision &&
+            origin.ReturnFocus is { } entry && GodotObject.IsInstanceValid(entry) &&
+            entry.IsInsideTree() && entry.IsVisibleInTree() && !entry.Disabled &&
+            entry.FocusMode != FocusModeEnum.None)
+            entry.GrabFocus();
         FocusReturnedConversation(origin);
     }
 

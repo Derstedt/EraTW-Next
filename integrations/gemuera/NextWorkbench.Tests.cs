@@ -402,14 +402,15 @@ public partial class NextWorkbench
         AssertNative(_native.IsVisibleInTree() && _native.HasFocus(), "Original VM surface was not reachable.");
         Activate(Named("InlineNativeToggle"));
         AssertNative(Page("WorldPeopleView").IsVisibleInTree() && !_native.IsVisibleInTree() &&
-            roster.InspectedId == "keeper" && Page("WorldHeading").HasFocus(),
+            roster.InspectedId == "keeper" && Named("WorldOriginal").HasFocus(),
             "Manual native fallback did not resume the originating people page.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
         Activate(Named("WorldOriginal"));
         Activate(Named("InlineNativeToggle"));
-        AssertNative(Page("WorldAtlas").IsVisibleInTree(), "Manual native fallback did not resume the atlas.");
+        AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldOriginal").HasFocus(),
+            "Manual native fallback did not resume the atlas at the original entry.");
         Activate(Named("WorldBack"));
         AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -440,7 +441,7 @@ public partial class NextWorkbench
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
         await WaitForPresentationAsync(next);
         Activate(Named("InlineNativeToggle"));
-        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && roster.InspectedId is null,
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && roster.InspectedId is null && Page("WorldHeading").HasFocus(),
             "Resuming after a different native decision retained a stale inspection.");
         Activate(Named("WorldBack"));
         Activate(Named("WorldBack"));
