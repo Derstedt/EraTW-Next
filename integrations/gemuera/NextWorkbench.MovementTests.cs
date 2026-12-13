@@ -664,9 +664,10 @@ public partial class NextWorkbench
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
             PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
-            // Submit once just after a verified harmless timer redraw, not by retrying.
-            await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
-            PressW1Button(W1Button("ConfirmWorldExit"));
+            // Submit once just after a new visible redraw, not by retrying.
+            var confirm = W1Button("ConfirmWorldExit");
+            await WaitForFreshW1TimedMapAsync(map);
+            PressW1Button(confirm);
             var encounter = await WaitFor(f => f.Region?.Movement?.Progress == "in-progress");
             await WaitForPresentationAsync(encounter);
             AssertNative(encounter.Region?.Current?.Room == 53 && encounter.SessionId == first.SessionId &&

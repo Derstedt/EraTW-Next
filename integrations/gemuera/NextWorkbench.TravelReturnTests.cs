@@ -252,6 +252,23 @@ public partial class NextWorkbench
         Godot.GD.Print("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true");
     }
 
+    // Scope: successful scripted inputs in this original timed fixture.
+    // A request merely different from the map-opening request can already
+    // be about to expire once navigation and resizing have finished.
+    private async Task<NativeFrame> WaitForFreshW1TimedMapAsync(NativeFrame opened)
+    {
+        var anchor = NextBridge.Latest;
+        if (anchor is not { Ended: false, FunctionName: "COM400", TimeoutMs: > 0, DecisionId: not null } ||
+            anchor.SessionId != opened.SessionId || anchor.DecisionId != opened.DecisionId)
+            throw new InvalidOperationException("A timed map action needs the original displayed decision.");
+        var ready = await WaitFor(f => f.SessionId == anchor.SessionId &&
+            f.DecisionId == anchor.DecisionId && f.RequestId > anchor.RequestId && f.Revision > anchor.Revision &&
+            f is { Ended: false, FunctionName: "COM400", TimeoutMs: > 0 } &&
+            _shown is { } shown && shown.SessionId == f.SessionId &&
+            shown.RequestId == f.RequestId && shown.Revision == f.Revision);
+        return ready;
+    }
+
     private async Task TestW1TravelRecoveryAsync(NativeFrame first)
     {
         // An ambiguous entry is exercised in the original menu, not guessed
@@ -313,9 +330,14 @@ public partial class NextWorkbench
                 $"The actual timed native atlas did not preserve readable route context and original focus at {size}.");
         }
         GetWindow().Size = oldSize;
-        await WaitFor(f => f.DecisionId == originalMap.DecisionId && f.RequestId != originalMap.RequestId);
-        GD.Print("ERATW_W1_NATIVE_MAP_PEEK:PASS observedContext=true duplicatesKept=true scopeReadOnly=true twoSizes=true");
+        var alreadyRedisplayed = await WaitFor(f => f.SessionId == originalMap.SessionId &&
+            f.DecisionId == originalMap.DecisionId && f.RequestId > originalMap.RequestId);
+        var readyToDeliver = await WaitForFreshW1TimedMapAsync(originalMap);
+        AssertNative(readyToDeliver.RequestId > alreadyRedisplayed.RequestId,
+            $"Expected a new native wait after capturing the redisplay; anchor={alreadyRedisplayed.RequestId} returned={readyToDeliver.RequestId}.");
         EmueraThread.instance.Input("99", true);
+        GD.Print($"ERATW_W1_TIMED_FIXTURE:PASS anchor={alreadyRedisplayed.RequestId} ready={readyToDeliver.RequestId}");
+        GD.Print("ERATW_W1_NATIVE_MAP_PEEK:PASS observedContext=true duplicatesKept=true scopeReadOnly=true twoSizes=true");
         var denied = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.RequestId != originalMap.RequestId && f.Lines.Any(l => l.Contains("H04_DENIED", StringComparison.Ordinal)));
         await WaitForPresentationAsync(denied);
@@ -327,7 +349,7 @@ public partial class NextWorkbench
         EmueraThread.instance.Input("0", true);
         var backMenu = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.RequestId != denied.RequestId && f.FunctionName == "COM400");
-        await WaitForPresentationAsync(backMenu);
+        await WaitForFreshW1TimedMapAsync(backMenu);
         EmueraThread.instance.Input("100", true);
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
@@ -347,10 +369,10 @@ public partial class NextWorkbench
         PressW1Button(W1Button("WorldOpen"));
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
-        // Press once after a fresh observation, not near the end of the
-        // preceding 80 ms fixture wait. Production keeps its exact guard.
-        await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
-        PressW1Button(W1Button("ConfirmWorldExit"));
+        // Observe the next redisplay from this moment, then press just once.
+        var confirm = W1Button("ConfirmWorldExit");
+        await WaitForFreshW1TimedMapAsync(map);
+        PressW1Button(confirm);
         var encounter = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.Region?.Movement?.Progress == "in-progress");
         await WaitForPresentationAsync(encounter);
