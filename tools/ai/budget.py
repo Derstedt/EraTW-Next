@@ -123,17 +123,32 @@ class SharedBudget:
                 con.execute("INSERT INTO accounts VALUES (?,?,?,?,?,?)",
                             (self.account, 1, canonical(asdict(limits)), start,
                              start+limits.window_seconds, now))
+            # Add only a derived index, during explicit local configuration.
+            # Existing workers keep working without it; never build a large
+            # index while sending a player's model request or rewrite receipts.
+            con.execute("""CREATE INDEX IF NOT EXISTS budget_account_unresolved
+                ON reservations(account, window_start)
+                WHERE state IN ('reserved','sent','unknown')""")
             return {"account": self.account, "revision": revision+1, "limits": asdict(limits)}
 
     def _totals(self, con, start):
-        # Unconfirmed requests survive window rollover until explicitly reconciled.
-        row = con.execute("""SELECT COUNT(*) AS calls, COALESCE(SUM(input_bytes),0) AS input_bytes,
-            COALESCE(SUM(output_charged),0) AS output_tokens,
-            COALESCE(SUM(state IN ('reserved','sent','unknown')),0) AS unresolved,
-            COALESCE(SUM(output_charged>output_reserved),0) AS overruns FROM reservations
-            WHERE account=? AND state!='cancelled'
-            AND (window_start=? OR state IN ('reserved','sent','unknown'))""",
-            (self.account, start)).fetchone()
+        # Disjoint sets let SQLite use the window index and the small unresolved
+        # index instead of scanning all settled history. Other-window unknowns
+        # still count, including after clock/config changes; current ones count once.
+        # Aggregate each set first: UNION then carries two rows, not every
+        # current receipt. This also avoids a regression for busy current windows.
+        row = con.execute("""SELECT SUM(calls) AS calls, SUM(input_bytes) AS input_bytes,
+            SUM(output_tokens) AS output_tokens, SUM(unresolved) AS unresolved, SUM(overruns) AS overruns FROM (
+                SELECT COUNT(*) AS calls, COALESCE(SUM(input_bytes),0) AS input_bytes,
+                    COALESCE(SUM(output_charged),0) AS output_tokens,
+                    COALESCE(SUM(state IN ('reserved','sent','unknown')),0) AS unresolved,
+                    COALESCE(SUM(output_charged>output_reserved),0) AS overruns FROM reservations
+                WHERE account=? AND window_start=? AND state!='cancelled'
+                UNION ALL
+                SELECT COUNT(*), COALESCE(SUM(input_bytes),0), COALESCE(SUM(output_charged),0),
+                    COUNT(*), COALESCE(SUM(output_charged>output_reserved),0) FROM reservations
+                WHERE account=? AND state IN ('reserved','sent','unknown') AND window_start!=?
+            )""", (self.account, start, self.account, start)).fetchone()
         return dict(row)
 
     @staticmethod
