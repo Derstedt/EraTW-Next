@@ -118,8 +118,9 @@ To inspect the optional H07 role headings, append
 `--kojo-history-preview` to either original window command. Execute the
 original Talk action, return to the people page, open **回看刚才的原生记录**
 and toggle **演出预览**. Raw history is the default. A fully source-bound
-line with a reviewed voice may display **角色发言** or **旁白**; mixed, wrapped,
-unlabelled or incomplete lines keep their original form. This slice does not
+line with reviewed voice spans may display **角色发言** and **旁白** in
+the original span order. Wrapped or partially supported lines keep their
+original form; switching off the preview always shows the original line breaks. This slice does not
 assign actor names, portraits or wardrobe, infer author intent, or change input.
 Without the preview flag, the same original command does not enable Kojo.
 For a separately reviewed local game and region profile containing the

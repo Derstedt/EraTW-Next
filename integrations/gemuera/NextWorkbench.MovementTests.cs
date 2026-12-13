@@ -168,20 +168,24 @@ public partial class NextWorkbench
             {
                 const string original = "The gardener says the river is calm today.";
                 const string narrator = "Evening mist hangs over the water.";
-                const string mixed = "[branch A][branch B]";
+                const string dialoguePart = "[枝声🌿]", narratorPart = "[薄雾]";
+                const string mixed = dialoguePart + narratorPart;
+                const string partial = "[known fragment][unknown fragment]";
                 const string unknown = "An unlabelled ripple goes by.";
                 var preview = W1Button("HistoryPerformancePreview");
                 string raw = _historyText.Text;
                 AssertNative(raw.Contains(mixed, StringComparison.Ordinal) && raw.Contains(unknown, StringComparison.Ordinal) &&
+                    raw.Contains(partial, StringComparison.Ordinal) &&
                     !raw.Contains("〔角色发言〕", StringComparison.Ordinal), "Raw history should remain the default.");
                 PressW1Button(preview);
                 AssertNative(preview.ButtonPressed &&
                     _historyText.Text.Contains("〔角色发言〕\n" + original, StringComparison.Ordinal) &&
                     _historyText.Text.Contains("〔旁白〕\n" + narrator, StringComparison.Ordinal) &&
-                    _historyText.Text.Contains("\n" + unknown + "\n" + mixed, StringComparison.Ordinal) &&
-                    !_historyText.Text.Contains("〔角色发言〕\n" + mixed, StringComparison.Ordinal) &&
-                    !_historyText.Text.Contains("〔旁白〕\n" + mixed, StringComparison.Ordinal),
-                    "Only fully source-bound original lines may get a role heading.");
+                    _historyText.Text.Contains("〔角色发言〕\n" + dialoguePart + "\n〔旁白〕\n" + narratorPart, StringComparison.Ordinal) &&
+                    _historyText.Text.Contains(narratorPart + "\n" + partial, StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("〔角色发言〕\n" + partial, StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("〔旁白〕\n" + partial, StringComparison.Ordinal),
+                    "Complete mixed original lines need ordered UTF-16 segments, while partial lines must remain plain.");
                 PressW1Button(_historyTechnical);
                 AssertNative(_historyText.Text.Contains(original, StringComparison.Ordinal) &&
                     !_historyText.Text.Contains("〔角色发言〕", StringComparison.Ordinal),
@@ -190,7 +194,7 @@ public partial class NextWorkbench
                 PressW1Button(preview);
                 AssertNative(_historyText.Text == raw && NextBridge.Latest?.RequestId == talked.RequestId,
                     "Toggling role presentation changed the raw record or consumed input.");
-                GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedPlain=true rawRestored=true sameWait=true");
+                GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedOrdered=true partialPlain=true rawRestored=true sameWait=true");
             }
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,

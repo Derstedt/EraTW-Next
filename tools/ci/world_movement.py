@@ -19,8 +19,10 @@ def history_fixture(script):
         (talk, "character", 2, "original"),
         (b"PRINTL Evening mist hangs over the water.", "narrator", None, "unknown"),
         (b"PRINTL An unlabelled ripple goes by.", None, None, None),
-        (b"PRINT [branch A]", "character", 2, "original"),
-        (b"PRINTL [branch B]", "narrator", None, "unknown"),
+        ("PRINT [枝声🌿]".encode("utf-8"), "character", 2, "original"),
+        ("PRINTL [薄雾]".encode("utf-8"), "narrator", None, "unknown"),
+        (b"PRINT [known fragment]", "character", 2, "original"),
+        (b"PRINTL [unknown fragment]", None, None, None),
     ]
     lines = script.splitlines()
     if lines.count(talk) != 1:

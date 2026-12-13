@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -67,7 +68,7 @@ public partial class NextWorkbench
         _historyPerformancePreview = new CheckButton
         {
             Name = "HistoryPerformancePreview", Text = "演出预览", Visible = _showHistoryPerformancePreview,
-            TooltipText = "仅对来源完整、已明确标注为角色发言或旁白的原句加标题。"
+            TooltipText = "仅按来源完整的原文片段显示角色发言或旁白；不能核实的行原样保留。"
         };
         _historyPerformancePreview.Toggled += _ => ApplyHistoryView();
         filters.AddChild(_historyPerformancePreview);
@@ -206,9 +207,10 @@ public partial class NextWorkbench
             entry.KojoSpans is not { IsDefaultOrEmpty: false } spans || string.IsNullOrWhiteSpace(entry.Text))
             return entry.Text;
 
-        // A role heading applies to one complete original line only. Mixed
-        // writers, unbound gaps or unsupported records fall back verbatim.
-        KojoVoice? voice = null;
+        // Validate the whole native line before adding any headings. An
+        // unbound fragment must not inherit the previous fragment's voice.
+        const int MaximumSections = 24;
+        var sections = new List<(KojoVoice Voice, int Start)>();
         int cursor = 0;
         foreach (var span in spans)
         {
@@ -222,14 +224,27 @@ public partial class NextWorkbench
                 source.Line <= 0 || source.DefinitionLine <= 0 || context.Disposition is not ("original" or "unknown") ||
                 role.Evidence != "reviewed-exact-source-statement" ||
                 (role.Kind == "character" ? role.CharacterNumber is null or < 0 :
-                    role.Kind != "narrator" || role.CharacterNumber is not null) ||
-                (voice is not null && voice != role)) return entry.Text;
+                    role.Kind != "narrator" || role.CharacterNumber is not null)) return entry.Text;
 
+            if (sections.Count == 0 || sections[^1].Voice != role)
+            {
+                if (sections.Count == MaximumSections) return entry.Text;
+                sections.Add((role, cursor));
+            }
             cursor += span.Length;
-            voice = role;
         }
-        if (cursor != entry.Text.Length || voice is null) return entry.Text;
-        return (voice.Kind == "narrator" ? "〔旁白〕" : "〔角色发言〕") + "\n" + entry.Text;
+        if (cursor != entry.Text.Length || sections.Count == 0) return entry.Text;
+
+        var preview = new StringBuilder(entry.Text.Length);
+        for (int i = 0; i < sections.Count; i++)
+        {
+            var (role, start) = sections[i];
+            int end = i + 1 < sections.Count ? sections[i + 1].Start : cursor;
+            if (i > 0) preview.Append('\n');
+            preview.Append(role.Kind == "narrator" ? "〔旁白〕\n" : "〔角色发言〕\n");
+            preview.Append(entry.Text, start, end - start);
+        }
+        return preview.ToString();
     }
 
     private void UpdateHistoryNavigation(long offset, long count)
