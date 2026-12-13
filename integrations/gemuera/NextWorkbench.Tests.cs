@@ -376,6 +376,24 @@ public partial class NextWorkbench
             "Signed offsets or the atlas destination size were lost.");
         AssertNative(stage!.FrameAt(2, 499) == 0 && stage.FrameAt(2, 500) == 1 &&
             stage.FrameAt(2, 1050) == 0, "Exported frame cadence was lost.");
+        var stageLayout = Page("WorldPeopleView").FindChild("PeopleStageComposition", true, false) as BoxContainer;
+        var dossier = Page("WorldPeopleView").FindChild("PeopleDossier", true, false) as Control;
+        var artwork = Page("WorldPeopleView").FindChild("PeopleSceneImage", true, false) as Control;
+        AssertNative(stageLayout is not null && dossier is not null && artwork is not null,
+            "Character stage is still the narrow artwork strip.");
+        foreach (var (width, height, stacked, minimum) in new[]
+            { (1280, 720, false, 278), (720, 600, true, 166) })
+        {
+            GetWindow().Size = new Vector2I(width, height);
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var sceneBox = artwork!.GetGlobalRect();
+            var dossierBox = dossier!.GetGlobalRect();
+            AssertNative(stageLayout!.Vertical == stacked && sceneBox.Size.Y >= minimum &&
+                (stacked ? sceneBox.End.Y <= dossierBox.Position.Y : sceneBox.End.X <= dossierBox.Position.X) &&
+                sceneBox.Encloses(stage!.GetGlobalRect()) && roster.InspectedId == "keeper",
+                $"The portrait and dossier did not keep distinct readable areas at {width}: {sceneBox} / {dossierBox}.");
+        }
+        GetWindow().Size = new Vector2I(1280, 720);
         Activate(roster.Entry("traveller"));
         AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
         Activate(roster.Entry("keeper"));
@@ -426,7 +444,7 @@ public partial class NextWorkbench
             "Resuming after a different native decision retained a stale inspection.");
         Activate(Named("WorldBack"));
         Activate(Named("WorldBack"));
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true resume=true forcedWait=true fullNativeRoundTrip=true");
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true actorComposition=true resume=true forcedWait=true fullNativeRoundTrip=true");
         return next;
     }
 

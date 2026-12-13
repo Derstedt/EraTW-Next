@@ -30,7 +30,8 @@ public partial class NextPeoplePanel : VBoxContainer
     private TextureRect _art = null!;
     private Texture2D? _defaultArt;
     private NextPortraitStage _portrait = null!;
-    private BoxContainer _columns = null!;
+    private BoxContainer _columns = null!, _heroComposition = null!;
+    private VBoxContainer _dossier = null!;
     private VBoxContainer _roster = null!;
     private Label _heading = null!, _name = null!, _context = null!, _state = null!, _target = null!;
 
@@ -47,7 +48,7 @@ public partial class NextPeoplePanel : VBoxContainer
     {
         SetAccent(null);
         AddThemeConstantOverride("separation", 14);
-        var stamp = LabelFor("闻雨渡   /   人物手记", 15, Copper);
+        var stamp = LabelFor("同场 · 人物手记", 15, Copper);
         AddChild(stamp);
         _columns = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _columns.AddThemeConstantOverride("separation", 18);
@@ -74,30 +75,41 @@ public partial class NextPeoplePanel : VBoxContainer
             SizeFlagsVertical = SizeFlags.ExpandFill };
         frame.AddThemeStyleboxOverride("panel", Surface(Night, Line));
         _columns.AddChild(frame);
-        var body = new VBoxContainer();
-        body.AddThemeConstantOverride("separation", 9);
-        frame.AddChild(body);
+        _heroComposition = new BoxContainer { Name = "PeopleStageComposition" };
+        _heroComposition.AddThemeConstantOverride("separation", 20);
+        frame.AddChild(_heroComposition);
         _defaultArt = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg");
         _art = new TextureRect { Name = "PeopleSceneImage", Texture = _defaultArt,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
-            CustomMinimumSize = new Vector2(0, 108), MouseFilter = MouseFilterEnum.Ignore };
-        body.AddChild(_art);
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore };
+        _heroComposition.AddChild(_art);
         _art.Resized += FitObservedBackdrop;
         _portrait = new NextPortraitStage { Name = "PortraitStage", MouseFilter = MouseFilterEnum.Ignore,
             ClipContents = true, Visible = false };
         _portrait.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _art.AddChild(_portrait);
-        _context = LabelFor("", 16, Copper);
-        body.AddChild(_context);
-        _name = LabelFor("", 31, Paper);
-        body.AddChild(_name);
-        _target = LabelFor("", 16, Mist);
-        body.AddChild(_target);
-        body.AddChild(new HSeparator());
-        body.AddChild(LabelFor("可见状态", 15, Copper));
-        _state = LabelFor("", 18, Paper);
-        body.AddChild(_state);
-        body.AddChild(LabelFor("这里只查看人物；互动仍由原生游戏确认。", 15, Mist));
+
+        _dossier = new VBoxContainer { Name = "PeopleDossier" };
+        _dossier.AddThemeConstantOverride("separation", 11);
+        _heroComposition.AddChild(_dossier);
+        _context = LabelFor("", 15, Copper);
+        _dossier.AddChild(_context);
+        _name = LabelFor("", 32, Paper);
+        _dossier.AddChild(_name);
+
+        // Keep the actual interaction target apart from the currently
+        // inspected person. Neither the portrait nor this card retargets.
+        var targetCard = new PanelContainer();
+        targetCard.AddThemeStyleboxOverride("panel", Surface(new Color("#213238"), Line));
+        _target = LabelFor("", 17, Paper);
+        targetCard.AddChild(_target);
+        _dossier.AddChild(targetCard);
+
+        _dossier.AddChild(new HSeparator());
+        _dossier.AddChild(LabelFor("已观察状态", 15, Copper));
+        _state = LabelFor("", 18, Mist);
+        _dossier.AddChild(_state);
         if (GetParent() is Control host) host.Resized += Reflow;
         GetWindow().SizeChanged += Reflow;
         Resized += Reflow;
@@ -184,8 +196,8 @@ public partial class NextPeoplePanel : VBoxContainer
     private void RefreshDetails()
     {
         var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
-        bool art = _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
-        _art.CustomMinimumSize = new Vector2(0, art ? (IsStacked ? 152 : 210) : 108);
+        _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
+        FitPortraitComposition();
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
         _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
@@ -203,7 +215,19 @@ public partial class NextPeoplePanel : VBoxContainer
     private void Reflow()
     {
         _columns.Vertical = Math.Min(GetParent() is Control host ? host.Size.X : Size.X, GetViewportRect().Size.X) < 780;
-        _art.CustomMinimumSize = new Vector2(0, _portrait.Visible ? (IsStacked ? 152 : 210) : 108);
+        FitPortraitComposition();
+    }
+
+    private void FitPortraitComposition()
+    {
+        // Use the real root/host width; three cramped side-by-side areas
+        // are worse than a short portrait followed by the whole dossier.
+        float available = Math.Min(GetParent() is Control host ? host.Size.X : Size.X,
+            GetViewportRect().Size.X);
+        bool compact = available < 1060;
+        _heroComposition.Vertical = compact;
+        _dossier.CustomMinimumSize = new Vector2(compact ? 0 : 235, 0);
+        _art.CustomMinimumSize = new Vector2(0, _portrait.Visible ? (compact ? 184 : 304) : (compact ? 114 : 218));
     }
 
     private static Label LabelFor(string caption, int px, Color color)

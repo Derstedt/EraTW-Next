@@ -122,3 +122,10 @@ can still resize the window normally. On Windows, check the resulting
 root viewport and the original screenshot size, not just the command.
 On both sizes check Paper/Night/custom accent, especially person rows and
 the departure hint before confirming.
+
+The people page keeps the portrait/background as the main composition at
+wide widths, with identity, original interaction target and observed
+status alongside it. At 720×600 the scene sits above the dossier and the
+action rail still identifies the selected person. Try the original art
+entry with 青岚, then 白芷: switching to someone without an explicitly
+bound original portrait should leave only the backdrop, not the last face.
