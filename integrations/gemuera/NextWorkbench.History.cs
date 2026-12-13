@@ -14,6 +14,7 @@ public partial class NextWorkbench
     private Button _historyOpen = null!, _historyPrevious = null!, _historyNext = null!, _historyLatest = null!;
     private bool _historyLoading;
     private Control[] _historyTabs = [];
+    private Control? _historyReturnFocus;
     private bool ReadingHistory => _historyWindow is { Visible: true };
     private OptionButton _historySessions = null!;
     private CheckButton _historyTechnical = null!;
@@ -112,12 +113,12 @@ public partial class NextWorkbench
 
     private void AddHistorySession(PresentationJournal journal) => AddHistoryPath(journal.Path);
 
-    private void ShowHistory()
+    private void ShowHistory() => ShowHistoryPage(_historyPaths.Count - 1);
+
+    private void ShowHistoryPage(int index, long? offset = null, Control? returnFocus = null)
     {
-        if (_historyPaths.Count > 0)
-        {
-            _historySessions.Select(_historyPaths.Count - 1);
-        }
+        if (index >= 0) _historySessions.Select(index);
+        _historyReturnFocus = returnFocus;
         _historyPanel.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail, 18, 12));
         _historyText.AddThemeFontOverride("normal_font", _transcript.GetThemeFont("normal_font"));
         _historyText.AddThemeFontSizeOverride("normal_font_size", _readingType);
@@ -125,7 +126,7 @@ public partial class NextWorkbench
         _historyTechnical.SetPressedNoSignal(false);
         _historyWindow.Show();
         _historyText.GrabFocus();
-        _ = RenderHistoryAsync(latest: true);
+        _ = RenderHistoryAsync(latest: offset is null, firstOverride: offset);
     }
 
     private void ReflowHistory()
@@ -140,7 +141,11 @@ public partial class NextWorkbench
     {
         if (!ReadingHistory) return;
         _historyWindow.Hide();
-        _historyOpen.GrabFocus();
+        var from = _historyReturnFocus;
+        _historyReturnFocus = null;
+        if (from is not null && GodotObject.IsInstanceValid(from) && from.IsVisibleInTree())
+            from.GrabFocus();
+        else _historyOpen.GrabFocus();
     }
 
     private void HistoryVisibilityChanged()

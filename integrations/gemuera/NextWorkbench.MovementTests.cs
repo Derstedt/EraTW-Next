@@ -29,7 +29,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(map);
             PressW1Button(W1Button("WorldOpen"));
             var current = NextBridge.Latest;
-            AssertNative(current?.DecisionId == map.DecisionId && current.Region?.Current?.Room == 53,
+            AssertNative(current?.DecisionId == map.DecisionId && current?.Region?.Current?.Room == 53,
                 "Opening the atlas consumed input or predicted movement.");
             var ambiguous = map.Region!.Candidates.Where(c => !c.Unambiguous).ToArray();
             AssertNative(ambiguous.Length == 2 && !W1Button("ConfirmWorldExit").IsVisibleInTree() &&
@@ -90,10 +90,21 @@ public partial class NextWorkbench
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
             PressW1Button(W1Button("InlineNativeToggle"));
+            var jump = W1Button("RecentConversationHistory");
+            PressW1Button(jump);
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(ReadingHistory && _historyOffset >= beforeTalk &&
+                _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal),
+                "The history shortcut missed the original conversation records.");
+            PressW1Button(W1Button("HistoryReturn"));
+            AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
+                "Reviewing recent native output consumed input or lost exploration focus.");
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }

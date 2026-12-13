@@ -64,6 +64,8 @@ public partial class NextWorkbench
                 atlas.GetChildren().OfType<Label>().Any(label => label.Text.Contains("Riverside", StringComparison.Ordinal)),
                 "The loaded location did not reach the existing explorer.");
             PressW1Button(W1Button("WorldPeople"));
+            AssertNative(FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
+                "A cold load revived a previous process's conversation bookmark.");
             var target = restored.Region.People.Single(p => p.IsTarget);
             PressW1Button(_worldRoster!.Entry(target.Id));
             AssertNative(_worldRoster.InspectedName == "Gardener" && target.Id.StartsWith(

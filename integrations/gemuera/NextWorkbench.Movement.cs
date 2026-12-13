@@ -42,6 +42,7 @@ public partial class NextWorkbench
         _submittedExit = null;
         _shownTargetIntent = _submittedTarget = null;
         _shownConversation = _submittedConversation = null;
+        _conversationBookmark = null;
         _lastObservedMap = null;
         _observedSession = Guid.Empty;
     }
@@ -63,6 +64,7 @@ public partial class NextWorkbench
 
     private void ObserveMovementWorld(NativeFrame frame)
     {
+        AdvanceConversationHistory(frame);
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
             ? "途中 · 当前选择由原生处理" : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
         if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))

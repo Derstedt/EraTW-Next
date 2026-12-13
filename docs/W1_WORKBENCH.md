@@ -108,3 +108,10 @@ isolated game copy. After an original **Load**, it checks the map and
 people views against the saved native observation and verifies that load
 left the native save bytes unchanged. No new save controller or file
 format is involved.
+
+After a verified return from the native COM300 call, **回看刚才的原生记录**
+opens the existing local history at the interaction's start. It preserves
+the unfiltered native text in order, not an inferred speaker or separate
+script. The historic page may include neighboring menu output; long
+interactions still use the normal next-page control. The shortcut does not
+replay anything and disappears after changing session or loading.

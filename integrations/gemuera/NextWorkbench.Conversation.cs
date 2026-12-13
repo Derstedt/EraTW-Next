@@ -32,6 +32,7 @@ public partial class NextWorkbench
             CustomMinimumSize = new Vector2(140, 0) };
         _confirmConversation.Pressed += ConfirmObservedConversation;
         bar.AddChild(_confirmConversation);
+        BuildConversationHistoryAction(bar);
     }
 
     private void UpdateConversationAction()
@@ -51,6 +52,7 @@ public partial class NextWorkbench
             _confirmConversation.AccessibilityName = $"执行原生命令 {intent.Choice.Label}";
             _confirmConversation.TooltipText = "只提交本次原生命令，消耗及结果由原生决定。";
         }
+        UpdateConversationHistoryAction();
     }
 
     private void ConfirmObservedConversation()
@@ -60,6 +62,8 @@ public partial class NextWorkbench
             NativeSurfaceActive || ReadingHistory || EditingPalette || _closing || _transitioning) return;
 
         var latest = NextBridge.Latest;
+        var journal = NextBridge.Journal;
+        long offset = journal?.Count ?? 0;
         if (latest is null || BindObservedConversation(latest, _worldRoster?.InspectedId) != intent ||
             !NextBridge.Choose(intent.Decision, intent.Choice.Value))
         {
@@ -71,6 +75,7 @@ public partial class NextWorkbench
         }
 
         _submittedConversation = intent;
+        _conversationBookmark = journal is null ? null : new(intent.Session, intent.Decision, journal, offset);
         _confirmConversation.Disabled = true;
         _explorationReturn = new(WorldPage.People, latest.SessionId, latest.RequestId, latest.DecisionId);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
