@@ -730,7 +730,14 @@ public partial class NextWorkbench
                 ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
-            PressW1Button(W1Button("InlineNativeToggle"));
+            var conversationReturn = W1Button("InlineNativeToggle");
+            var jump = W1Button("RecentConversationHistory");
+            string returnLabel = conversationReturn.Text;
+            PressW1Button(conversationReturn);
+            AssertNative(returnLabel == "返回人物" && _worldPage == WorldPage.People &&
+                jump.HasFocus() && jump.IsVisibleInTree() && !NativeSurfaceActive &&
+                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                "Returning after the actual original conversation did not identify the destination and focus its review.");
             AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
                 "A previous native scene still occupied the rail after returning to exploration.");
             var nativeAction = talked.Region!.Action!;
@@ -742,8 +749,7 @@ public partial class NextWorkbench
                 NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
                 "The returned interaction did not show the actual observed player state without implying settlement.");
             GD.Print("ERATW_W1_CONVERSATION_OBSERVED:PASS masterValues=true nativeReturn=true sameWait=true");
-            var jump = W1Button("RecentConversationHistory");
-            PressW1Button(jump);
+            PushEnter(); // Enter on the returned focus, without moving it manually.
             var deadline = System.Diagnostics.Stopwatch.StartNew();
             while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -786,6 +792,12 @@ public partial class NextWorkbench
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
+            PressW1Button(W1Button("WorldOriginal"));
+            PressW1Button(conversationReturn);
+            AssertNative(_worldHeading.HasFocus() && !jump.HasFocus() &&
+                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                "A manual original menu round trip focused the previous conversation or consumed input.");
+            GD.Print("ERATW_W1_CONVERSATION_RETURN:PASS namedDestination=true keyboardReview=true manualNormalFocus=true sameWait=true");
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");

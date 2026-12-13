@@ -78,7 +78,8 @@ public partial class NextWorkbench
         _submittedConversation = intent;
         _conversationBookmark = journal is null ? null : new(intent.Session, intent.Decision, journal, offset);
         _confirmConversation.Disabled = true;
-        _explorationReturn = new(WorldPage.People, latest.SessionId, latest.RequestId, latest.DecisionId);
+        _explorationReturn = new(WorldPage.People, latest.SessionId, latest.RequestId, latest.DecisionId,
+            ReviewConversation: true);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
         _inlineNativeNotice.Text = "已提交互动 · 等待原生确认";
     }

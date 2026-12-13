@@ -97,6 +97,25 @@ public partial class NextWorkbench
         return "原生返回时 · " + (energy.Length == 0 ? spirit : spirit.Length == 0 ? energy : $"{energy}；{spirit}");
     }
 
+    private void FocusReturnedConversation(ExplorationReturn origin)
+    {
+        // This focuses only a read-only shortcut after the player returns.
+        // Opening the original menu manually or reviewing a later wait must
+        // not pick up an old conversation merely because it is still visible.
+        if (!origin.ReviewConversation || _worldPage != WorldPage.People || NativeSurfaceActive ||
+            !_conversationHistory.IsVisibleInTree() ||
+            _conversationBookmark is not { Ready: true, Request: { } request, ObservationWait: { } wait } mark ||
+            mark.Session != origin.Session || request != origin.Request || mark.Decision != origin.Decision ||
+            !ReferenceEquals(mark.Journal, NextBridge.Journal) ||
+            _shown is not { Ended: false, Region: { Status: "observed", Action: {
+                Function: "COM300", Progress: "function-returned" } action } } shown ||
+            shown.SessionId != origin.Session || shown.RequestId != wait || action.RequestId != request ||
+            NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
+            live.RequestId != shown.RequestId || live.Revision != shown.Revision)
+            return;
+        _conversationHistory.GrabFocus();
+    }
+
     private void JumpToConversationHistory()
     {
         if (!_conversationHistory.Visible || ReadingHistory || EditingPalette || NativeSurfaceActive ||

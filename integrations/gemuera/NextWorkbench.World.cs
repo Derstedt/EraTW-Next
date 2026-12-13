@@ -7,7 +7,8 @@ public partial class NextWorkbench
 {
     private enum WorldPage { Reading, Atlas, People }
     private WorldPage _worldPage;
-    private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision);
+    private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
+        bool ReviewConversation = false);
     private ExplorationReturn? _explorationReturn;
     private bool Exploring => _worldPage != WorldPage.Reading;
 
@@ -154,8 +155,12 @@ public partial class NextWorkbench
             (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
             _explorationReturn = null;
         var origin = _surfaceMode == SurfaceMode.InlineNative ? _explorationReturn : null;
-        _inlineToggle.Text = _surfaceMode != SurfaceMode.InlineNative ? "局部原生" :
-            origin is null ? "返回阅读" : "返回探索";
+        _inlineToggle.Text = _surfaceMode != SurfaceMode.InlineNative ? "局部原生" : origin?.Page switch
+        {
+            WorldPage.Atlas => "返回地图",
+            WorldPage.People => "返回人物",
+            _ => "返回阅读"
+        };
         _inlineToggle.Disabled = _surfaceMode == SurfaceMode.InlineNative && (origin is null
             ? MustKeepNativeVisible() : !CanReturnToExploration(origin));
         _inlineToggle.TooltipText = _inlineToggle.Disabled ? "完成当前原生等待后可退出此视图。" : "";
@@ -183,6 +188,7 @@ public partial class NextWorkbench
         }
         SetSurfaceMode(SurfaceMode.Reading);
         GoToWorld(origin.Page, true);
+        FocusReturnedConversation(origin);
     }
 
     private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);

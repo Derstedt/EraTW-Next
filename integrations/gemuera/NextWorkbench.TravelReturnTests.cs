@@ -68,9 +68,12 @@ public partial class NextWorkbench
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
         await WaitForPresentationAsync(back);
-        PressW1Button(W1Button("InlineNativeToggle"));
-        AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.RequestId == back.RequestId,
-            "Returning after denial consumed original input.");
+        var mapReturn = W1Button("InlineNativeToggle");
+        string destination = mapReturn.Text;
+        PressW1Button(mapReturn);
+        AssertNative(destination == "返回地图" && _worldAtlas is { Visible: true } &&
+            _worldHeading.HasFocus() && NextBridge.Latest?.RequestId == back.RequestId,
+            "Returning after denial did not announce the atlas, restore ordinary focus, or preserve native input.");
         PressW1Button(W1Button("WorldBack"));
 
         EmueraThread.instance.Input("400", true);
