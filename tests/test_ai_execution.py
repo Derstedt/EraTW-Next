@@ -151,15 +151,25 @@ class ExecutedContextTests(unittest.TestCase):
         self.native.records[6]["Kojo"]["Disposition"] = "unknown"
         self.native.records[4]["KojoSpans"] = []
         self.assertEqual(self.step(manual=True)["status"],"coverage_unknown")
+        # A partial loss is not complete evidence merely because one span survives.
+        self.native = Journal(self.slot.revision)
+        part = self.native.records[4]["KojoSpans"][0]
+        part["Start"] = 2
+        part["Length"] -= 2
+        self.assertEqual(self.step(manual=True)["status"],"coverage_unknown")
 
     def test_history_identity_byte_source_and_utf16_counterexamples(self):
         original = copy.deepcopy(self.native)
         mutations = (
             lambda n: n.frame["Kojo"].update(Epoch=3),
+            lambda n: n.frame.update(DecisionId="a-later-menu"),
+            lambda n: n.frame.update(InputControl={"Pending": True}),
             lambda n: n.frame["Region"]["Action"].update(FollowingTrainWait=None),
             lambda n: n.records[0].update(Sequence=99),
             lambda n: n.records[1]["Kojo"].update(ParentCallId=999),
             lambda n: n.records[6]["Kojo"].update(Phase="control"),
+            lambda n: n.records[5]["Kojo"].update(CallId=10),  # return before child
+            lambda n: n.records[5]["Kojo"].update(Disposition="future-required-intent"),
             lambda n: n.records[-1].update(Kojo=None),
             lambda n: n.records[4]["KojoSpans"][0].update(Length=15), # split emoji surrogate
             lambda n: n.records[4]["KojoSpans"][0].update(OriginOffset=1),

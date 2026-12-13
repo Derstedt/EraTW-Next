@@ -65,7 +65,8 @@ class HybridRuntime:
     @staticmethod
     def _result(frame, status, *, context: Context | None = None, **extra):
         if context is not None and context.execution is not None:
-            extra.update(execution=context.execution, placement="supplement-after-native-event")
+            extra.update(execution=context.execution, placement="supplement-after-native-event",
+                         native_output=parse_json(context.dynamic)["native_output"])
         return {"status": status, "guard": live_guard(frame),
                 "original": frame.get("Lines", []), "overlay": None,
                 "effects": "none", **extra}

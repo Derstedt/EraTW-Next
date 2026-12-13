@@ -65,6 +65,8 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
     require(not memory, "memory_scope", "Persistent character memory needs a verified save-branch adapter.")
     kojo, region = frame.get("Kojo") or {}, frame.get("Region") or {}
     action = region.get("Action") or {}
+    require(not (frame.get("InputControl") or {}).get("Pending"),
+            "stale", "The current decision already has a pending native input.")
     require(frame["SessionId"] == selection.session and kojo.get("Status") == "observed" and
             kojo.get("Epoch") == selection.epoch and region.get("Status") == "observed",
             "stale", "The selected native context is no longer active.")
@@ -74,6 +76,7 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
             "unsettled", "A function return or intermediate wait is not action settlement.")
     _, item, references = Context.source_binding(catalog, slot)
     calls, returns, traces, rows = {}, {}, [], []
+    stack = []
     root = None
     root_sequence = None
     settled = None
@@ -83,6 +86,9 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
             if trace.get("RootId") == selection.root:
                 require(trace.get("CommandRequestId") == selection.command_request,
                         "scope", "This event belongs to a different native action.")
+                require(trace.get("Disposition") in {
+                    "unknown", "original", "intentional-silence", "explicit-refusal", "supplementable"},
+                    "history", "Unknown required disposition; keep the native output.")
                 if trace.get("Phase") == "enter":
                     call = trace["CallId"]
                     require(call not in calls, "history", "Repeated call identity.")
@@ -94,11 +100,16 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
                         root = trace
                         root_sequence = row["Sequence"]
                     else:
-                        require(trace.get("ParentCallId") in calls, "history", "Missing parent call.")
+                        require(stack and trace.get("ParentCallId") == stack[-1],
+                                "history", "Missing or inactive parent call.")
                     calls[call] = trace
+                    stack.append(call)
                 elif trace.get("Phase") == "return":
                     require(trace.get("CallId") in calls and trace["CallId"] not in returns,
                             "history", "Missing entry or duplicate return.")
+                    require(stack and stack[-1] == trace["CallId"],
+                            "history", "Native call returns are out of order.")
+                    stack.pop()
                     returns[trace["CallId"]] = row["Sequence"]
                 traces.append(trace)
             if trace.get("Phase") == "settlement" and trace.get("CommandRequestId") == selection.command_request:
@@ -106,7 +117,8 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
                 state_action = (state.get("Region") or {}).get("Action") or {}
                 require(state.get("SessionId") == selection.session and
                         (state.get("Kojo") or {}).get("Epoch") == selection.epoch and
-                        state_action == action, "stale", "Settlement and current action disagree.")
+                        state_action == action and state.get("DecisionId") == frame.get("DecisionId"),
+                        "stale", "Settlement and current adoption decision disagree.")
                 settled = row["Sequence"]
                 break
         if root is not None:
@@ -201,12 +213,14 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
         if encoded and display.get("CallId") in owned and not row.get("KojoSpans"):
             # An attributed display with lost spans is not proof of a complete slot.
             unknown_source = True
-        last_end = 0
+        last_end, complete = 0, True
+        attributed = display.get("CallId") in owned
         for span in row.get("KojoSpans") or []:
             start, length, offset = span["Start"], span["Length"], span["OriginOffset"]
             require(all(type(n) is int for n in (start, length, offset)) and
                     start >= last_end and length > 0 and offset >= 0 and 2*(start+length) <= len(encoded),
                     "history", "Invalid or overlapping UTF-16 output range.")
+            complete = complete and start == last_end
             last_end = start+length
             context = span["Context"]
             if (context.get("Epoch"), context.get("RootId"), context.get("CommandRequestId")) != (
@@ -214,7 +228,11 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
                 continue
             if context.get("CallId") not in owned:
                 continue
+            attributed = True
             source_key(context["Source"])
+            require(context.get("Disposition") in {
+                "unknown", "original", "intentional-silence", "explicit-refusal", "supplementable"},
+                "history", "Unknown required output disposition.")
             dispositions.add(context["Disposition"])
             routes.add(context["Route"])
             data = encoded[2*start:2*(start+length)]
@@ -230,6 +248,8 @@ def capture_execution(native, catalog, frame: dict, slot: Slot, selection: Execu
             require(begin <= len(existing) and existing[begin:begin+len(data)] == data[:max(0, len(existing)-begin)],
                     "history", "A rewritten prefix changed or a fragment has a gap.")
             previous["data"] = existing + data[max(0, len(existing)-begin):]
+        if attributed and (not complete or last_end*2 != len(encoded)):
+            unknown_source = True
 
     output = []
     for fragment in fragments.values():
