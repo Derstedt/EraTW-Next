@@ -116,7 +116,8 @@ class KojoAIProbe:
     def _player_once(self, ticket):
         result = subprocess.run(
             [sys.executable, "-m", "tools.player_offline_once", "--native-endpoint", str(self.endpoint),
-             *self.binding, "--library", str(self.library)],
+             "--database", str(self.database), "--profile", str(self.profile),
+             "--library", str(self.library)],
             cwd=Path(__file__).resolve().parents[2],
             input=canonical(ticket) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=20)
         check(result.returncode == 0 and not result.stderr,
