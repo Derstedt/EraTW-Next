@@ -2,6 +2,10 @@
 
 Run with a real display or existing xvfb-run. No mock service, browser, or VM.
 The native OS folder dialog and human IME behavior are not exercised here.
+X11 automatically operates only this window's Tcl dialogs. On Windows/macOS use
+--manual-confirmations on a real desktop: follow each printed Yes/No instruction.
+Manual choices are checked by the same file/revision assertions, not counted as
+observed automated clicks. Without a display/backend this command exits 2, not PASS.
 """
 from __future__ import annotations
 
@@ -9,8 +13,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import platform
 import sys
 import tempfile
+import threading
+import traceback
 import time
 import tkinter as tk
 
@@ -18,9 +25,156 @@ from .__main__ import make_sample
 from .panel import Panel
 
 
+class SmokeBlocked(RuntimeError):
+    """An unavailable display/confirmation backend is not a successful test."""
+
+
+class _UI:
+    """Own one actual Tk interpreter and fail on Python OR Tcl callback errors."""
+    def __init__(self):
+        try:
+            self.window = tk.Tk()
+        except tk.TclError as error:
+            raise SmokeBlocked(f"No usable Tk display: {error}") from error
+        self.errors = []
+        self.window.report_callback_exception = self._callback_error
+        self.window.tk.createcommand("bgerror", self._background_error)
+        self.panel = Panel(self.window)
+        self.environment = {"platform": sys.platform, "python": sys.version.split()[0],
+                            "os": platform.platform(),
+                            "tcl": self.window.tk.call("info", "patchlevel"),
+                            "tk": self.window.tk.call("package", "provide", "Tk"),
+                            "window_system": self.window.tk.call("tk", "windowingsystem")}
+
+    def _callback_error(self, kind, error, tb):
+        self.errors.append(f"{kind.__name__}: {error}")
+        traceback.print_exception(kind, error, tb, file=sys.stderr)
+
+    def _background_error(self, message):
+        self.errors.append(f"Tcl bgerror: {message}")
+        print(f"Tcl bgerror: {message}", file=sys.stderr, flush=True)
+
+    def check(self):
+        assert not self.errors, "Callback errors: " + "; ".join(self.errors)
+
+    def wait(self):
+        deadline = time.monotonic() + 10
+        while True:
+            self.window.update()
+            self.check()
+            assert not self.panel.closed, "UI was closed during an operation"
+            if not self.panel.busy:
+                self.window.update()
+                self.check()
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError("Real UI operation did not complete within 10 seconds.")
+            time.sleep(0.01)
+
+    def finish(self):
+        if not self.panel.close(force=True):
+            # Preserve the existing no-kill policy for an in-flight write.
+            self.wait()
+            assert self.panel.close(force=True), "Writer still owns the window"
+        deadline = time.monotonic() + 10
+        while any(t.name == "pro03-author-cli" for t in threading.enumerate()):
+            assert time.monotonic() < deadline, "CLI worker did not terminate"
+            time.sleep(0.01)
+        pending = self.window.tk.call("after", "info")
+        assert not pending, f"Callbacks survived window destruction: {pending}"
+        # Service any already queued background errors, including deleted Tcl commands.
+        self.window.update()
+        self.check()
+        assert self.panel.client is None or self.panel.client._process is None
+        return {"closed": self.panel.closed, "pending_after": [], "cli_workers": 0,
+                "cli_process": None, "callback_errors": list(self.errors)}
+
+
+class _Confirmation:
+    """X11 uses this interpreter's owned dialog; native backends require a human.
+
+    No global window search, injected keys, replacement askyesno or fake Tcl answer.
+    Manual mode deliberately has no automation timer inside the native modal loop.
+    """
+    def __init__(self, panel, button, answer, record, *, manual=False, timeout=3):
+        if answer not in {"yes", "no"}:
+            raise ValueError("Confirmation answer must be yes or no")
+        self.panel, self.window = panel, panel.window
+        self.button, self.answer, self.record = button, answer, record
+        self.manual, self.timeout = manual, timeout
+        self.title = ("确认写入原创练习稿" if button is panel.save_button
+                      else "确认恢复上次保存前的原字节")
+        self.dialog = str(self.window).rstrip(".") + ".__tk__messagebox"
+        self.handle = None
+        self.active = self.selected = False
+        self.error = None
+
+    def cancel(self):
+        self.active = False
+        if self.handle is not None:
+            handle, self.handle = self.handle, None
+            self.window.after_cancel(handle)
+
+    def _owned_dialog(self):
+        call = self.window.tk.call
+        return (bool(int(call("winfo", "exists", self.dialog))) and
+                str(call("wm", "transient", self.dialog)) == str(self.window) and
+                call("wm", "title", self.dialog) == self.title and
+                bool(int(call("winfo", "exists", self.dialog + "." + self.answer))))
+
+    def _click(self):
+        self.handle = None
+        if not self.active or self.panel.closed:
+            self.active = False
+            return
+        try:
+            if time.monotonic() >= self.deadline:
+                raise AssertionError("Actual owned Tk confirmation was not reached before timeout")
+            if self._owned_dialog():
+                self.active = False
+                self.window.tk.call(self.dialog + "." + self.answer, "invoke")
+                self.selected = True
+                self.record.append({"mode": "x11-owned-dialog", "title": self.title,
+                                    "widget": self.dialog + "." + self.answer, "answer": self.answer})
+            else:
+                self.handle = self.window.after(10, self._click)
+        except (tk.TclError, AssertionError) as error:
+            self.error = error
+            self.cancel()
+            # Stop only our test window. Never set tk::Priv(button) to forge a reply.
+            self.panel.close(force=True)
+
+    def run(self):
+        backend = self.window.tk.call("tk", "windowingsystem")
+        if backend != "x11" and not self.manual:
+            raise SmokeBlocked(f"{backend} confirmations require --manual-confirmations on a real "
+                               "desktop. No automatic native-window clicks were attempted.")
+        assert not self.panel.closed, "Confirmation window already closed"
+        if self.manual:
+            print(f"MANUAL: 在本次作者面板的「{self.title}」中点击 "
+                  f"{'是/Yes' if self.answer == 'yes' else '否/No'}；后续检查验证磁盘结果。",
+                  file=sys.stderr, flush=True)
+            self.button.invoke()  # Real askyesno, answered by the operator.
+            assert not self.panel.closed, "Manual confirmation window was closed"
+            self.record.append({"mode": "manual", "title": self.title,
+                                "expected_answer": self.answer,
+                                "verification": "subsequent file/revision assertions; no click observation"})
+            return
+        self.active = True
+        self.deadline = time.monotonic() + self.timeout
+        self.handle = self.window.after(10, self._click)
+        try:
+            self.button.invoke()
+        finally:
+            self.cancel()  # Also covers a disabled button, early user cancel and Tcl failure.
+        if self.error is not None:
+            raise self.error
+        assert self.selected, "Actual owned Tk modal confirmation was not reached"
+
+
 def exercise(capture=None) -> dict:
     record = {"scope": "03-K04 R1; actual Tk + existing CLI; original temporary sample",
-              "not_tested": ["native OS folder dialog", "Windows/macOS", "human IME",
+              "not_tested": ["native OS folder dialog", "platforms other than the recorded environment", "human IME",
                              "kojo plugin", "VM"],
               "steps": []}
     with tempfile.TemporaryDirectory(prefix="pro03-ui-") as directory:
@@ -28,19 +182,9 @@ def exercise(capture=None) -> dict:
         source = workspace / "ERB/LANTERN.ERB"
         original = source.read_bytes()
         digest = hashlib.sha256(original).hexdigest()
-        window = tk.Tk()
-        panel = Panel(window)
-
-        def wait():
-            deadline = time.monotonic() + 10
-            while True:
-                window.update()
-                if not panel.busy:
-                    window.update()
-                    return
-                if time.monotonic() >= deadline:
-                    raise AssertionError("Real UI operation did not complete within 10 seconds.")
-                time.sleep(0.01)
+        ui = _UI()
+        window, panel, wait = ui.window, ui.panel, ui.wait
+        record["environment"] = ui.environment
 
         def select(tree, key, event):
             tree.selection_set(key)
@@ -194,30 +338,20 @@ def exercise(capture=None) -> dict:
                           original_lone_lf=original.count(b"\n") - original.count(b"\r\n"),
                           ui_visible=True, metadata_created=False)
         finally:
-            panel.close(force=True)
+            record["cleanup"] = ui.finish()
     return record
 
 
 
-def exercise_practice(capture=None) -> dict:
-    """Drive real widgets and real Linux Tk confirmation dialogs; no service mocks."""
+def exercise_practice(capture=None, *, manual_confirmations=False) -> dict:
+    """Drive real widgets and confirmations; native dialogs need explicit manual mode."""
     record = {"scope": "03-K04 new neutral practice; real Tk + real CLI save/restore",
               "steps": [], "confirmation_dialogs": []}
     with tempfile.TemporaryDirectory(prefix="pro03-write-ui-") as directory:
         root = Path(directory) / "原创 练习"
-        window = tk.Tk()
-        panel = Panel(window)
-
-        def wait():
-            deadline = time.monotonic() + 10
-            while True:
-                window.update()
-                if not panel.busy:
-                    window.update()
-                    return
-                if time.monotonic() >= deadline:
-                    raise AssertionError("Real practice operation exceeded 10 seconds.")
-                time.sleep(0.01)
+        ui = _UI()
+        window, panel, wait = ui.window, ui.panel, ui.wait
+        record["environment"] = ui.environment
 
         def select(tree, key):
             tree.selection_set(key)
@@ -238,23 +372,8 @@ def exercise_practice(capture=None) -> dict:
             assert panel.last_proposal and panel.last_proposal["changed"]
 
         def confirm(button, answer):
-            # Tcl-backed messagebox is a real modal window on Linux, not a patched askyesno.
-            selected = []
-            deadline = time.monotonic() + 3
-            def click():
-                name = ".__tk__messagebox." + answer
-                if window.tk.call("winfo", "exists", name):
-                    record["confirmation_dialogs"].append({"widget": name, "answer": answer})
-                    selected.append(answer)
-                    window.tk.call(name, "invoke")
-                elif time.monotonic() < deadline:
-                    window.after(10, click)
-                else:
-                    # Release a broken dialog and fail rather than hang the test.
-                    window.setvar("tk::Priv(button)", "no")
-            window.after(10, click)
-            button.invoke()
-            assert selected == [answer], "Actual Tk modal confirmation was not reached"
+            _Confirmation(panel, button, answer, record["confirmation_dialogs"],
+                          manual=manual_confirmations).run()
             wait()
 
         def snapshot(name):
@@ -263,6 +382,9 @@ def exercise_practice(capture=None) -> dict:
                 capture(name, panel)
 
         try:
+            if ui.environment["window_system"] != "x11" and not manual_confirmations:
+                raise SmokeBlocked("Native confirmation backend: rerun with --manual-confirmations "
+                                   "on a real desktop; Windows is not validated by an X11 run.")
             panel.open_practice(root)
             wait()
             assert panel.client and panel.client.writable
@@ -367,26 +489,32 @@ def exercise_practice(capture=None) -> dict:
                 assert widget.winfo_rooty() - window.winfo_rooty() + widget.winfo_height() <= window.winfo_height()
             record["steps"].append({"action": "980x700 practice controls visible", "controls": names})
         finally:
-            panel.close(force=True)
+            record["cleanup"] = ui.finish()
+    record["status"] = "passed"
     return record
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, help="New JSON evidence file; never overwrite.")
+    parser.add_argument("--manual-confirmations", action="store_true",
+                        help="Human answers each real confirmation as printed; required off X11. "
+                             "No synthetic answers and no automatic native-window clicks.")
     args = parser.parse_args()
     try:
-        record = {"readonly": exercise(), "practice": exercise_practice()}
+        record = {"readonly": exercise(),
+                  "practice": exercise_practice(manual_confirmations=args.manual_confirmations)}
         text = json.dumps(record, ensure_ascii=False, indent=2)
         if args.record:
             with args.record.open("x", encoding="utf-8") as stream:
                 stream.write(text + "\n")
         print(text)
         return 0
-    except tk.TclError as error:
-        print(f"BLOCKED: no usable Tk display: {error}", file=sys.stderr)
+    except SmokeBlocked as error:
+        print(f"BLOCKED: {error}", file=sys.stderr)
         return 2
-    except (AssertionError, OSError) as error:
+    except (AssertionError, OSError, tk.TclError) as error:
         print(f"FAILED: {error}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         return 1
 
 
