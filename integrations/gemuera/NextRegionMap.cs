@@ -18,7 +18,7 @@ internal sealed record NativeAtlasPlot(Rect2 CellBounds, IReadOnlyList<MapLandma
         first.CellBounds == second.CellBounds && first.Landmarks.SequenceEqual(second.Landmarks);
 }
 internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits,
-    Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null);
+    Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null, MapPlace? Current = null);
 
 public partial class NextRegionMap : VBoxContainer
 {
@@ -27,6 +27,7 @@ public partial class NextRegionMap : VBoxContainer
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
     private Vector2? _origin;
     private Label? _currentLocation;
+    private Label _currentContext = null!;
     private NativeAtlasPlot? _plot;
     private Button? _focusView;
     private Label? _atlasLegend;
@@ -89,7 +90,10 @@ public partial class NextRegionMap : VBoxContainer
         AddThemeConstantOverride("separation", 12);
         AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
         AddChild(Caption(view.Region, Paper, 37));
-        AddChild(Caption($"当前位置 · {view.Location}     {view.Time}     {view.People}", Mist, 17));
+        _currentContext = Caption("", Mist, 17);
+        _currentContext.Name = "AtlasCurrentContext";
+        AddChild(_currentContext);
+        UpdateObservedContext(view);
         _layout = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _layout.AddThemeConstantOverride("separation", 16);
         AddChild(_layout);
@@ -212,6 +216,12 @@ public partial class NextRegionMap : VBoxContainer
         AddChild(_detail);
         Resized += Reflow;
         Reflow();
+    }
+
+    internal void UpdateObservedContext(MapView view)
+    {
+        var text = $"当前位置 · {view.Location}     {view.Time}     {view.People}";
+        if (_currentContext.Text != text) _currentContext.Text = text;
     }
 
     private string AtlasLegend() => _plot is null ? "尚无原生格位；仍可查看列表。" :

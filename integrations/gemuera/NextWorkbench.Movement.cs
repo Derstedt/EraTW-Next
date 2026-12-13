@@ -160,10 +160,12 @@ public partial class NextWorkbench
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
             $"已显示人物：{observed.People.Length}", exits,
-            Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot);
+            Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
+            Current: position.Area is { } currentArea && position.Room is { } currentRoom
+                ? new MapPlace(NativeNumber(currentArea), currentRoom) : null);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
-            last.Region != view.Region || last.Location != view.Location || last.Time != view.Time ||
-            last.People != view.People || last.Origin != view.Origin ||
+            last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
+            last.Origin != view.Origin ||
             !NativeAtlasPlot.Same(last.Plot, view.Plot) || !last.Exits.SequenceEqual(exits))
         {
             if (_worldAtlas is not null) { WorldPages.RemoveChild(_worldAtlas); _worldAtlas.QueueFree(); }
@@ -173,9 +175,15 @@ public partial class NextWorkbench
             _worldAtlas.SetAccent(ChosenAccent);
             _worldAtlas.Build(view);
             _worldAtlas.CandidateSelected += SelectObservedExit;
-            _lastObservedMap = view;
             _observedSession = frame.SessionId;
         }
+        else
+        {
+            // Clock and roster-only updates do not rebuild interactive atlas
+            // nodes. ObserveMovementWorld still clears any expired decision.
+            _worldAtlas.UpdateObservedContext(view);
+        }
+        _lastObservedMap = view;
         if (_worldRoster is null)
         {
             _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,

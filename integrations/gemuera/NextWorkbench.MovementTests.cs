@@ -532,7 +532,11 @@ public partial class NextWorkbench
             var lanternArt = await RequireW1BackdropAsync(first, 192);
             TestW1SessionGameAudio(first);
             await TestW1TravelRecoveryAsync(first);
-            if (W1DenseAtlas) await TestW1ExpiredExitAsync(first.SessionId);
+            if (W1DenseAtlas)
+            {
+                await TestW1AtlasContextAsync(first.SessionId);
+                await TestW1ExpiredExitAsync(first.SessionId);
+            }
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);

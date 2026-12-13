@@ -3,9 +3,47 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
+using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestW1AtlasContextAsync(Guid session)
+    {
+        EmueraThread.instance.Input("605", true); // Original dense-atlas clock repro.
+        var map = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+            f.RequestId >= 0 && f.TimeoutMs == 900 && f.Region?.Candidates.Any(c => c.Value == "22") == true);
+        await WaitForPresentationAsync(map);
+        PressW1Button(W1Button("WorldOpen"));
+        var atlas = _worldAtlas;
+        var zoom = W1Button("AtlasFocus");
+        var route = map.Region!.Candidates.Single(c => c.Value == "22");
+        var row = W1Button($"List_native_{route.ChoiceIndex}");
+        PressW1Button(zoom);
+        PressW1Button(row);
+        AssertNative(_depart.IsVisibleInTree() && !_depart.Disabled && row.HasFocus() && zoom.ButtonPressed,
+            "The original map did not start with an inspected route and nearby view.");
+        long? initialTime = map.Region.Current?.Time;
+        var tick = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
+            f.RequestId >= 0 && f.Region?.Current?.Time == initialTime + 1);
+        await WaitForPresentationAsync(tick);
+        var status = FindChild("AtlasCurrentContext", true, false) as Label;
+        AssertNative(tick.DecisionId != map.DecisionId && tick.Region!.Current!.Room == map.Region.Current?.Room &&
+            !NextBridge.Choose(map.DecisionId!, route.Value) && !_depart.IsVisibleInTree() && _exitIntent is null &&
+            _worldAtlas?.Selection is null,
+            "The changed native clock should invalidate the queued-capable exit, not move or replay it.");
+        AssertNative(ReferenceEquals(atlas, _worldAtlas) && zoom.ButtonPressed && row.HasFocus() &&
+            status is not null && status.Text.Contains($"原生时间 {initialTime + 1}", StringComparison.Ordinal),
+            "Native time refresh rebuilt the map and lost view or focus instead of updating the header.");
+
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("100", true);
+        var back = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" && f.RequestId >= 0);
+        await WaitForPresentationAsync(back);
+        PressW1Button(W1Button("InlineNativeToggle"));
+        PressW1Button(W1Button("WorldBack"));
+        GD.Print("ERATW_W1_ATLAS_CONTEXT:PASS nativeClock=true stayedInPlace=true viewPreserved=true focusPreserved=true oldChoiceCleared=true");
+    }
+
     private async Task TestW1ExpiredExitAsync(Guid session)
     {
         EmueraThread.instance.Input("400", true);

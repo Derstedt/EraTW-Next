@@ -164,6 +164,15 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             script = normalized.replace(original, b"COLUMN = 6\nCALL GETMAP(23)\nCOLUMN = 21\nCALL GETMAP(99)", 1)
             script = script.replace(b"53--22--99", b"53--22-23---------------99", 1)
             script = script.replace(b"STR:8099 = Locked store", b"STR:8099 = Locked store\nSTR:8023 = Reed gate")
+            # A separate original test path lets the native clock advance on
+            # one timed map redraw without moving or changing advertised exits.
+            script = script.replace(b"        BEGIN TRAIN\n", b"        BEGIN TRAIN\n"
+                b"    CASE 605\n        FLAG:88 = 1\n        CALL COM400\n        FLAG:88 = 0\n", 1)
+            script = script.replace(b'    TINPUT 80, 999, 0, ""', b'    IF FLAG:88 != 0\n'
+                b'        TINPUT 900, 999, 0, ""\n'
+                b'        IF RESULT == 999 && FLAG:88 == 1\n'
+                b'            TIME += 1\n            FLAG:88 = 2\n        ENDIF\n'
+                b'    ELSE\n        TINPUT 80, 999, 0, ""\n    ENDIF', 1)
         if author_title:
             marker = b"@SYSTEM_TITLE\nADDCHARA 0"
             normalized = script.replace(b"\r\n", b"\n")

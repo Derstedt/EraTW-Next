@@ -346,6 +346,7 @@ public partial class NextWorkbench : Control
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
                 if (!SameVisibleDecision(_shown, frame))
                 {
+                    if (_worldPage == WorldPage.Atlas && !_originalWorld) ClearExitInspection();
                     _choiceOffset = 0;
                     _choiceScroll.ScrollVertical = 0;
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
