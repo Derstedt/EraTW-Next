@@ -241,11 +241,14 @@ public partial class NextRegionMap : VBoxContainer
         return button;
     }
 
-    internal void SetObservedBackdrop(Texture2D? image)
+    internal void SetObservedBackdrop(Texture2D? image, float opacity)
     {
-        if (ReferenceEquals(_chartBackdrop.Texture, image)) return;
-        _chartBackdrop.Texture = image;
-        _chartBackdrop.Visible = image is not null;
+        if (!ReferenceEquals(_chartBackdrop.Texture, image))
+        {
+            _chartBackdrop.Texture = image;
+            _chartBackdrop.Visible = image is not null;
+        }
+        _chartBackdrop.SelfModulate = new Color(1, 1, 1, opacity);
     }
 
     internal void ClearSelection()

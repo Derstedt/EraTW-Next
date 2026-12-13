@@ -132,8 +132,10 @@ public partial class NextPeoplePanel : VBoxContainer
 
     internal void SetReducedMotion(bool reduced) => _portrait.SetReducedMotion(reduced);
 
-    internal void SetObservedBackdrop(Texture2D? image)
+    internal void SetObservedBackdrop(Texture2D? image, float opacity)
     {
+        // SelfModulate never dims the child portrait or any text.
+        _art.SelfModulate = new Color(1, 1, 1, image is null ? 1 : opacity);
         var texture = image ?? _defaultArt;
         if (ReferenceEquals(_art.Texture, texture)) return;
         _art.Texture = texture;

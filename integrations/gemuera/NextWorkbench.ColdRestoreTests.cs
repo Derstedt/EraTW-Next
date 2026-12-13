@@ -56,6 +56,14 @@ public partial class NextWorkbench
         // loading. Reopening an unchanged menu would not prove rollback.
         PressW1Button(W1Button("InlineNativeToggle"));
         PressW1Button(W1Button("WorldBack"));
+        if (W1ObservedBackdrop)
+        {
+            PressW1Button(W1Button("PaletteOpen"));
+            PressW1Button(W1Button("PaletteReduceMotion"));
+            PressW1Button(W1Button("PaletteApply"));
+            AssertNative(ReduceMotion && NextBridge.Latest?.RequestId == saved.RequestId,
+                "Enabling reduced motion before travel changed native input.");
+        }
         EmueraThread.instance.Input("400", true);
         var map = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "COM400" &&
             f.Region?.Candidates.Any(c => c.Kind == "exit" && c.Value == "53") == true);
@@ -71,6 +79,14 @@ public partial class NextWorkbench
             f.Region?.Current?.Room == 53 && f.Region.Movement?.Progress == "arrived");
         await WaitForPresentationAsync(away);
         var awayArt = await RequireW1BackdropAsync(away, 192);
+        if (awayArt is not null)
+        {
+            AssertNative(_localBackdrop.SelfModulate.A == 1 &&
+                (FindChild("AtlasSceneImage", true, false) as TextureRect)?.SelfModulate.A == 1 &&
+                (FindChild("PeopleSceneImage", true, false) as TextureRect)?.SelfModulate.A == 1,
+                "Reduced motion did not show the new observed backdrop immediately.");
+            GD.Print("ERATW_W1_BACKDROP_REDUCED:PASS newSceneImmediate=true");
+        }
         AssertNative(_stageTitle.Text == "Lantern room" && away.Region!.Current!.Time != saved.Region!.Current!.Time,
             "The warm-load test did not actually leave the saved world state.");
         PressW1Button(W1Button("InlineNativeToggle"));
@@ -87,6 +103,8 @@ public partial class NextWorkbench
             f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
         await WaitForPresentationAsync(restored);
         var restoredArt = await RequireW1BackdropAsync(restored, 256);
+        AssertNative(restoredArt is null || _localBackdrop.SelfModulate.A == 1,
+            "Native LOAD replayed a travel reveal from a future place.");
         AssertNative(ReferenceEquals(_nativeMain, existingHost) && restored.DecisionId != away.DecisionId &&
             W1ObservedSnapshot(restored, includeIdentity: false) == W1ObservedSnapshot(saved, includeIdentity: false) &&
             restored.Region!.Movement is null && restored.Region.Action is null &&
@@ -119,7 +137,9 @@ public partial class NextWorkbench
             AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
                 fresh.Region.Movement is null && fresh.Region.Action is null && _stageTitle.Text == "Lantern room",
                 "Second process did not open the original fresh-game menu.");
-            await RequireW1BackdropAsync(fresh, 192);
+            var initialArt = await RequireW1BackdropAsync(fresh, 192);
+            AssertNative(initialArt is null || (!ReduceMotion && _localBackdrop.SelfModulate.A == 1),
+                "A fresh launch was treated as travel, or test motion leaked across processes.");
             PressW1Button(W1Button("WorldOpen"));
             PressW1Button(W1Button("WorldOriginal"));
             AssertNative(!NextBridge.Choose(oldDecision, "300"), "A previous process's decision could be submitted.");
@@ -128,6 +148,8 @@ public partial class NextWorkbench
                 f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
             await WaitForPresentationAsync(restored);
             var restoredArt = await RequireW1BackdropAsync(restored, 256);
+            AssertNative(restoredArt is null || _localBackdrop.SelfModulate.A == 1,
+                "Cold native LOAD was treated as travel despite no arrival.");
             AssertNative(restored.Region!.Movement is null && restored.Region.Action is null && _stageTitle.Text == "Riverside",
                 "Native load retained a previous action fact or scene title.");
             PressW1Button(W1Button("InlineNativeToggle"));

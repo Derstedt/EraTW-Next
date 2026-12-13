@@ -23,7 +23,10 @@ public partial class NextWorkbench
     private BackdropProfile? _backdropProfile;
     private Guid _backdropSession;
     private string? _backdropValue;
-    private long _backdropGeneration;
+    private long _backdropGeneration, _backdropRevealStart;
+    private bool _backdropArrival;
+    private float _backdropOpacity = 1;
+    private const double BackdropRevealSeconds = .22;
     private BackdropJob? _pendingBackdrop;
     private Task<BackdropResult>? _runningBackdrop;
 
@@ -123,11 +126,14 @@ public partial class NextWorkbench
         string? value = ReadBackdropValue(frame, profile);
         var session = frame?.SessionId ?? Guid.Empty;
         if (_backdropSession == session && _backdropValue == value) return;
+        _backdropArrival = session == _backdropSession && _backdropValue is not null &&
+            frame?.Region is { Status: "observed", Movement.Progress: "arrived" };
         _backdropSession = session;
         _backdropValue = value;
         _backdropGeneration++;
         _pendingBackdrop = null;
         _localBackdrop.Texture = null;
+        FinishBackdropReveal();
         ComposeBackdrop();
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
@@ -163,6 +169,17 @@ public partial class NextWorkbench
     private void PumpBackdrop()
     {
         if (_closing) return;
+        if (_backdropRevealStart != 0 && _backdropProfile is { } profile &&
+            BackdropMatchesLatest(profile))
+        {
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_backdropRevealStart).TotalSeconds;
+            if (elapsed >= BackdropRevealSeconds || ReduceMotion) FinishBackdropReveal();
+            else
+            {
+                var remainder = (float)(1 - elapsed / BackdropRevealSeconds);
+                SetBackdropOpacity(1 - .64f * remainder * remainder);
+            }
+        }
         if (_runningBackdrop is { IsCompleted: true } finished)
         {
             _runningBackdrop = null;
@@ -242,6 +259,28 @@ public partial class NextWorkbench
         if (_localBackdrop.StretchMode != mode) _localBackdrop.StretchMode = mode;
     }
 
+    private bool BackdropMatchesLatest(BackdropProfile profile)
+    {
+        var latest = NextBridge.Latest;
+        return latest?.SessionId == _backdropSession && ReadBackdropValue(latest, profile) == _backdropValue;
+    }
+
+    private void SetBackdropOpacity(float opacity)
+    {
+        if (_backdropOpacity == opacity) return;
+        _backdropOpacity = opacity;
+        var tint = new Color(1, 1, 1, opacity);
+        _localBackdrop.SelfModulate = tint;
+        if (_inlinePlaceArtwork is not null) _inlinePlaceArtwork.SelfModulate = tint;
+        ShareExplorationBackdrop(_localBackdrop.Texture);
+    }
+
+    private void FinishBackdropReveal()
+    {
+        _backdropRevealStart = 0;
+        SetBackdropOpacity(1);
+    }
+
     private void ApplyBackdropResult(BackdropResult result)
     {
         // A read can outlive a resize, a newer location, an unmapped location,
@@ -250,9 +289,7 @@ public partial class NextWorkbench
             return;
         // The VM can already have published its newer frame while the UI
         // journal is still processing earlier events within its frame budget.
-        var latest = NextBridge.Latest;
-        if (latest?.SessionId != _backdropSession || ReadBackdropValue(latest, profile) != _backdropValue)
-            return;
+        if (!BackdropMatchesLatest(profile)) return;
         if (result.Bytes is { } bytes)
         {
             using var image = new Image();
@@ -260,6 +297,11 @@ public partial class NextWorkbench
                 image.GetWidth() > 0 && image.GetHeight() > 0)
             {
                 _localBackdrop.Texture = ImageTexture.CreateFromImage(image);
+                if (_backdropArrival && !ReduceMotion)
+                {
+                    _backdropRevealStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                    SetBackdropOpacity(.36f);
+                }
                 ComposeBackdrop();
                 SetBackdropNotice(null);
                 return;

@@ -48,8 +48,12 @@ When using the existing local background map, the atlas and portrait
 backdrop share the single texture accepted for the native scene. The
 atlas keeps route lines and controls above a dimmed copy; the character
 page fits very narrow images to avoid cutting a sliver. Inspecting a
-route never changes the image. A missing or unmapped scene falls back
-across all panels. This does not identify any location omitted by H04.
+route never changes the image. After an observed native arrival, the new
+image is briefly revealed from the theme's base color on all surfaces.
+The previous image is not crossfaded, and the position, text and controls
+remain immediate. Reduce motion, launch, and native LOAD skip the effect.
+A missing or unmapped scene falls back across all panels. This does not
+identify any location omitted by H04.
 
 ## H04 original or verified local play
 Use the existing launcher with an exact locally reviewed H04 region profile

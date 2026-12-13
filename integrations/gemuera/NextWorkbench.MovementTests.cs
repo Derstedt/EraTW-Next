@@ -77,6 +77,27 @@ public partial class NextWorkbench
         return _localBackdrop.Texture;
     }
 
+    private async Task TestW1ArrivalRevealAsync(NativeFrame frame, Texture2D? art)
+    {
+        if (art is null) return;
+        var atlas = FindChild("AtlasSceneImage", true, false) as TextureRect;
+        var people = FindChild("PeopleSceneImage", true, false) as TextureRect;
+        float opacity = _localBackdrop.SelfModulate.A;
+        AssertNative(opacity > 0 && opacity < 1 && !_fallbackBackdrop.Visible &&
+            ReferenceEquals(_localBackdrop.Texture, art) && ReferenceEquals(atlas?.Texture, art) &&
+            ReferenceEquals(people?.Texture, art) && Mathf.IsEqualApprox(atlas!.SelfModulate.A, opacity) &&
+            Mathf.IsEqualApprox(people!.SelfModulate.A, opacity),
+            $"The actual destination did not reveal one verified texture across three surfaces (alpha {opacity}).");
+        var limit = System.Diagnostics.Stopwatch.StartNew();
+        while (_localBackdrop.SelfModulate.A < 1 && limit.Elapsed.TotalSeconds < 2)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_localBackdrop.SelfModulate.A == 1 && atlas!.SelfModulate.A == 1 &&
+            people!.SelfModulate.A == 1 && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt && _stageTitle.Text == "Riverside",
+            "The reveal did not settle, or delayed the native position or input.");
+        GD.Print("ERATW_W1_BACKDROP_REVEAL:PASS sameTexture=true surfaces=3 sameInput=true");
+    }
+
     private void RequireW1SharedBackdrop(string node, Texture2D? expected)
     {
         if (!W1ObservedBackdrop) return;
@@ -396,6 +417,7 @@ public partial class NextWorkbench
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
             var riverArt = await RequireW1BackdropAsync(arrived, 256);
+            await TestW1ArrivalRevealAsync(arrived, riverArt);
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");

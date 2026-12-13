@@ -113,11 +113,12 @@ public partial class NextWorkbench
         row.AddChild(_themePaper);
         row.AddChild(_themeNight);
         _motionToggle = new Button { Name = "PaletteReduceMotion", Text = "减少动态", ToggleMode = true,
-            TooltipText = "定格工作台立绘，不改变原生游戏的演出或等待。" };
+            TooltipText = "定格工作台立绘并关闭换景淡入；不改变原生游戏的演出或等待。" };
         _motionToggle.Toggled += reduced =>
         {
             if (!EditingPalette) return;
             _draftReducedMotion = reduced;
+            if (reduced) FinishBackdropReveal();
             _worldRoster?.SetReducedMotion(reduced);
             _inlineSpeakingPortrait?.SetReducedMotion(reduced);
         };
@@ -246,6 +247,7 @@ public partial class NextWorkbench
         _themeNight.SetPressedNoSignal(p == BlueHour);
         _motionToggle.SetPressedNoSignal(ReduceMotion);
         _worldRoster?.SetReducedMotion(ReduceMotion);
+        if (ReduceMotion) FinishBackdropReveal();
         SyncInlinePlaceStrip();
         _themeOpen.Text = EditingPalette ? "收起外观" : "外观";
         PaintReadingRail();

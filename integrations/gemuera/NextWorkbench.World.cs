@@ -101,8 +101,8 @@ public partial class NextWorkbench
     {
         // Use the same already-decoded, observation-checked object. A
         // page, focus change, or selected exit cannot choose a backdrop.
-        _worldAtlas?.SetObservedBackdrop(observed);
-        _worldRoster?.SetObservedBackdrop(observed);
+        _worldAtlas?.SetObservedBackdrop(observed, _backdropOpacity);
+        _worldRoster?.SetObservedBackdrop(observed, _backdropOpacity);
     }
 
     private VBoxContainer WorldPages
