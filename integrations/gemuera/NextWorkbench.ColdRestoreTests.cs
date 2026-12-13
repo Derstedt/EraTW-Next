@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
@@ -8,14 +10,14 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private static string W1ObservedSnapshot(NativeFrame frame)
+    private static string W1ObservedSnapshot(NativeFrame frame, bool includeIdentity = true)
     {
         var region = frame.Region ?? throw new InvalidOperationException("No H04 observation.");
         var position = region.Current ?? throw new InvalidOperationException("No observed position.");
         return JsonSerializer.Serialize(new
         {
-            session = frame.SessionId,
-            decision = frame.DecisionId,
+            session = includeIdentity ? frame.SessionId : (Guid?)null,
+            decision = includeIdentity ? frame.DecisionId : null,
             position,
             // A person ID carries the live session; only the actual observed
             // slot, name, target and public-to-this-menu fields persist.
@@ -27,7 +29,7 @@ public partial class NextWorkbench
         });
     }
 
-    private async Task SaveW1WorldAsync(NativeFrame before)
+    private async Task<NativeFrame> SaveW1WorldAsync(NativeFrame before)
     {
         PressW1Button(W1Button("WorldOriginal"));
         EmueraThread.instance.Input("600", true);
@@ -38,6 +40,69 @@ public partial class NextWorkbench
             saved.Region.People.Any(p => p.IsTarget && p.Name == "Gardener"),
             "Original save did not follow the completed workbench trip.");
         GD.Print("ERATW_W1_SAVED:" + W1ObservedSnapshot(saved));
+        return saved;
+    }
+
+    private async Task TestWarmRestoreWorkbenchAsync(NativeFrame saved)
+    {
+        AssertNative(saved.Region?.ProfileId == "original-neutral-W1", "Warm restore checks use the original fixture only.");
+        string[] SaveDigests() => Directory.EnumerateFiles(_gameRoot, "save01.*", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).Select(path => Convert.ToHexString(SHA256.HashData(System.IO.File.ReadAllBytes(path))))
+            .ToArray();
+        var bytes = SaveDigests();
+        AssertNative(bytes.Length > 0, "The original save did not exist before warm restore.");
+
+        // Move the actual native world away from the saved position before
+        // loading. Reopening an unchanged menu would not prove rollback.
+        PressW1Button(W1Button("InlineNativeToggle"));
+        PressW1Button(W1Button("WorldBack"));
+        EmueraThread.instance.Input("400", true);
+        var map = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "COM400" &&
+            f.Region?.Candidates.Any(c => c.Kind == "exit" && c.Value == "53") == true);
+        await WaitForPresentationAsync(map);
+        PressW1Button(W1Button("WorldOpen"));
+        var lantern = map.Region!.Candidates.Single(c => c.Kind == "exit" && c.Value == "53");
+        PressW1Button(W1Button($"List_native_{lantern.ChoiceIndex}"));
+        PressW1Button(W1Button("ConfirmWorldExit"));
+        var encounter = await WaitFor(f => f.SessionId == saved.SessionId && f.Region?.Movement?.Progress == "in-progress");
+        await WaitForPresentationAsync(encounter);
+        EmueraThread.instance.Input("1", true);
+        var away = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "MENU" &&
+            f.Region?.Current?.Room == 53 && f.Region.Movement?.Progress == "arrived");
+        await WaitForPresentationAsync(away);
+        var awayArt = await RequireW1BackdropAsync(away, 192);
+        AssertNative(_stageTitle.Text == "Lantern room" && away.Region!.Current!.Time != saved.Region!.Current!.Time,
+            "The warm-load test did not actually leave the saved world state.");
+        PressW1Button(W1Button("InlineNativeToggle"));
+        RequireW1SharedBackdrop("AtlasSceneImage", awayArt);
+        PressW1Button(W1Button("WorldPeople"));
+        var visitor = away.Region.People.Single(person => person.Index == 0);
+        PressW1Button(_worldRoster!.Entry(visitor.Id));
+        AssertNative(_worldRoster.InspectedId == visitor.Id && NextBridge.Latest?.RequestId == away.RequestId,
+            "The future person selection was not present before warm load.");
+        PressW1Button(W1Button("WorldOriginal"));
+        var existingHost = _nativeMain;
+        EmueraThread.instance.Input("601", true);
+        var restored = await WaitFor(f => f.SessionId == saved.SessionId && f.RequestId != away.RequestId &&
+            f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
+        await WaitForPresentationAsync(restored);
+        var restoredArt = await RequireW1BackdropAsync(restored, 256);
+        AssertNative(ReferenceEquals(_nativeMain, existingHost) && restored.DecisionId != away.DecisionId &&
+            W1ObservedSnapshot(restored, includeIdentity: false) == W1ObservedSnapshot(saved, includeIdentity: false) &&
+            restored.Region!.Movement is null && restored.Region.Action is null &&
+            _stageTitle.Text == "Riverside" && bytes.SequenceEqual(SaveDigests()) &&
+            !NextBridge.Choose(away.DecisionId!, "300"),
+            "Warm load failed to discard the future state, preserve the native save or reject old input.");
+        PressW1Button(W1Button("InlineNativeToggle"));
+        RequireW1SharedBackdrop("PeopleSceneImage", restoredArt);
+        AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId is null &&
+            FindChild("RecentConversationHistory", true, false) is not Button { Visible: true } &&
+            NextBridge.Latest?.RequestId == restored.RequestId,
+            "Warm load revived an obsolete person selection or recent-conversation shortcut.");
+        PressW1Button(W1Button("WorldBack"));
+        RequireW1SharedBackdrop("AtlasSceneImage", restoredArt);
+        GD.Print("ERATW_W1_WARM_RESTORE:PASS sameHost=true sameSession=true newDecision=true " +
+            "rewoundPositionAndPeople=true saveBytes=true oldDecisionRefused=true");
     }
 
     private async Task TestColdRestoreWorkbenchAsync(string oldDecision)

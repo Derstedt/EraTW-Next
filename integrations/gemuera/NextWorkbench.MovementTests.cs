@@ -508,7 +508,8 @@ public partial class NextWorkbench
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
             GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true observedRelations=true nativePersonText=true");
-            await SaveW1WorldAsync(talked);
+            var saved = await SaveW1WorldAsync(talked);
+            await TestWarmRestoreWorkbenchAsync(saved);
             await CloseAsync(0);
         }
         catch (Exception error)

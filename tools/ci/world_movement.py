@@ -202,6 +202,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
+            if flag == "--next-w1-movement-test" and not any(
+                line.startswith("ERATW_W1_WARM_RESTORE:PASS ") for line in completed.stdout.splitlines()
+            ):
+                raise RuntimeError("Missing same-process native warm restore evidence.")
             if not flag.startswith("--next-w1-reload-test=") and not any(
                 line.startswith("ERATW_W1_NATIVE_OPTIONS:PASS ") for line in completed.stdout.splitlines()
             ):

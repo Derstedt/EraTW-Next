@@ -191,12 +191,13 @@ at its first frame. Preview is reversible; **应用本次** is session-local,
 and **设为默认** remembers the choice independently of game saves. In capture mode this adds a focused
 portrait view at both window sizes, independently of the people action view.
 
-The headless W1 check also saves using the original fixture menu, closes
-the first Godot process, and opens a separate process against the same
-isolated game copy. After an original **Load**, it checks the map and
-people views against the saved native observation and verifies that load
-left the native save bytes unchanged. No new save controller or file
-format is involved.
+The automated original W1 check saves in **Riverside**, makes the actual
+return trip to **Lantern room**, then uses original **Load** without
+restarting. It checks that native location, time and people match the save
+again, abandons the future backdrop and inspected person, and rejects the
+old menu decision. After closing that Godot process, a separate process
+loads the same slot again. Neither load changes the native save bytes.
+No new save controller or file format is involved.
 
 After a verified return from the native COM300 call, **回看刚才的原生记录**
 opens the existing local history at the interaction's start. It preserves
