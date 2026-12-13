@@ -99,7 +99,11 @@ from **Lantern room** to **Riverside**. The original encounter must not
 present **Riverside** as the current location before arrival. Reopen
 **探索**, open the people page, and use **Inspect people** in
 **原生菜单**. Return with **返回探索**, then inspect **Gardener** before
-confirming the target and **执行：Talk**.
+confirming the target and **执行：Talk**. The relationship section shows only
+the inspected person's observed values. The original target list exposes
+the Gardener's affection but not trust; after native target confirmation,
+the native status can supply trust. Inspecting another person never reuses
+the Gardener's values.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not

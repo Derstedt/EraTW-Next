@@ -75,6 +75,12 @@ public partial class NextWorkbench
             AssertNative(_worldRoster.InspectedName == "Gardener" && target.Id.StartsWith(
                 restored.SessionId.ToString("N"), StringComparison.Ordinal) &&
                 NextBridge.Latest?.RequestId == restored.RequestId, "Restored roster did not use the new session.");
+            var relationship = FindChild("ObservedPersonRelationships", true, false) as Label;
+            AssertNative(relationship is not null && relationship.IsVisibleInTree() &&
+                relationship.Text.Contains("好感：14", StringComparison.Ordinal) &&
+                relationship.Text.Contains("信任：7", StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == restored.RequestId,
+                "Cold restore did not display the new session's native relationship values.");
             GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
             await CloseAsync(0);
         }

@@ -114,6 +114,12 @@ public partial class NextWorkbench
                 (Button)_sceneToolbar.FindChild("WorldOpen", true, false)!);
             AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
                 NextBridge.Latest?.RequestId == targetMenu.RequestId, "Viewing a real projected actor advanced the VM.");
+            var relation = FindChild("ObservedPersonRelationships", true, false) as Label;
+            AssertNative(relation is not null && relation.IsVisibleInTree() &&
+                relation.Text.Contains("好感：12", StringComparison.Ordinal) &&
+                relation.Text.Contains("信任：未观察", StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == targetMenu.RequestId,
+                "Inspecting the original target menu should show observed affection without guessing trust.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
             PressW1Button(W1Button("ConfirmWorldTarget"));
@@ -123,6 +129,12 @@ public partial class NextWorkbench
             AssertNative(chosen.Receipt?.Value == "1" && !NextBridge.Choose(targetMenu.DecisionId!, "1") &&
                 _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal),
                 "Target change was not an authoritative one-time native choice.");
+            AssertNative(relation!.Text.Contains("信任：7", StringComparison.Ordinal),
+                "Confirmed native target did not expose its observed trust on the same person's card.");
+            PressW1Button(otherButton);
+            AssertNative(!relation.IsVisibleInTree() && NextBridge.Latest?.RequestId == chosen.RequestId,
+                "Inspecting another person reused the former relationship values or consumed input.");
+            PressW1Button(gardenerButton);
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
             AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
@@ -150,7 +162,7 @@ public partial class NextWorkbench
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true nativeAtlas=true readingPlace=true observedRelations=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }

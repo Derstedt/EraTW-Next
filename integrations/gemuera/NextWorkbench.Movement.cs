@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -151,9 +152,33 @@ public partial class NextWorkbench
                 (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
                     $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
             var detail = string.Join(" · ", states);
-            return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, detail.Length == 0 ? null : detail);
+            return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, detail.Length == 0 ? null : detail,
+                ProjectObservedRelationships(p));
         }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id);
         ShareExplorationBackdrop(_localBackdrop.Texture);
+    }
+
+    private static PersonRelationships? ProjectObservedRelationships(RegionPerson person)
+    {
+        // Consume only H04's explicitly sourced fields for this inspected
+        // person. No symmetry, scale, guessed defaults, or target fallback.
+        long? Observed(long slot, string unit)
+        {
+            var values = person.Fields.Where(f => f.Variable == "CFLAG" && f.Unit == unit &&
+                f.Indices.Length == 2 && f.Indices[0] == person.Index && f.Indices[1] == slot &&
+                f.Unknown is null && !string.IsNullOrEmpty(f.Source.Revision) &&
+                (f.Source.Function == "INFO_TARGET_SITUATION" || slot == 2 && f.Source.Function == "TARGET_CHANGE"))
+                .Take(2).ToArray();
+            return values is [{ Value: var value }] ? value switch
+            {
+                long number => number,
+                JsonElement json when json.ValueKind == JsonValueKind.Number && json.TryGetInt64(out long number) => number,
+                _ => null
+            } : null;
+        }
+        var affection = Observed(2, "native-affection-unit");
+        var trust = Observed(4, "native-trust-unit");
+        return affection is null && trust is null ? null : new(affection, trust);
     }
 
     private void SelectObservedExit(string? id)
