@@ -264,10 +264,14 @@ internal sealed class BackdropPrediction
 {
     private readonly Dictionary<string, string> _next = new(StringComparer.Ordinal);
     private Guid _session;
+    private long _epoch;
     private string? _last;
-    internal string? Observe(Guid session, string? place)
+    internal string? Observe(Guid session, string? place, long epoch = 0)
     {
-        if (session != _session) { _next.Clear(); _last = null; _session = session; }
+        if (session != _session || epoch != _epoch)
+        {
+            _next.Clear(); _last = null; _session = session; _epoch = epoch;
+        }
         if (place is null) { _last = null; return null; }
         if (_last is { } previous && previous != place)
         {

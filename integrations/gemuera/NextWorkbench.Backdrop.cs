@@ -21,7 +21,7 @@ public partial class NextWorkbench
     private BackdropProfile? _backdropProfile;
     private Guid _backdropSession;
     private string? _backdropValue;
-    private long _backdropGeneration, _backdropRevealStart;
+    private long _backdropGeneration, _backdropRevealStart, _backdropEpoch;
     private bool _backdropArrival;
     private (Guid Session, long Request)? _seenBackdropArrival;
     private float _backdropOpacity = 1;
@@ -111,6 +111,8 @@ public partial class NextWorkbench
         if (_backdropProfile is not { } profile) return;
         string? value = ReadBackdropValue(frame, profile);
         var session = frame?.SessionId ?? Guid.Empty;
+        long epoch = frame?.ContentEpoch ?? 0;
+        if (_backdropSession != session || _backdropEpoch != epoch) _seenBackdropArrival = null;
         bool newArrival = false;
         if (frame is { Ended: false, RequestId: >= 0 } && ObservedCurrentArrival(frame.Region) is { } arrival)
         {
@@ -120,9 +122,10 @@ public partial class NextWorkbench
             // image. A future scene change must not replay this arrival.
             _seenBackdropArrival = stamp;
         }
-        if (_backdropSession == session && _backdropValue == value) return;
-        _backdropArrival = session == _backdropSession && _backdropValue is not null && newArrival;
+        if (_backdropSession == session && _backdropEpoch == epoch && _backdropValue == value) return;
+        _backdropArrival = session == _backdropSession && epoch == _backdropEpoch && _backdropValue is not null && newArrival;
         _backdropSession = session;
+        _backdropEpoch = epoch;
         _backdropValue = value;
         _backdropGeneration++;
         _backdropWorkingSet.Invalidate();
@@ -131,7 +134,7 @@ public partial class NextWorkbench
         ComposeBackdrop();
         _backdropWorkingSet.ReleaseCurrent();
         string? predicted = _backdropPrediction.Observe(session,
-            value is not null && profile.Scenes.ContainsKey(value) ? value : null);
+            epoch > 0 && value is not null && profile.Scenes.ContainsKey(value) ? value : null, epoch);
         if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
         {
             _backdropWorkingSet.Request(new(_backdropGeneration, Path.Combine(profile.Folder, file)));
@@ -231,7 +234,8 @@ public partial class NextWorkbench
     private bool BackdropMatchesLatest(BackdropProfile profile)
     {
         var latest = NextBridge.Latest;
-        return latest?.SessionId == _backdropSession && ReadBackdropValue(latest, profile) == _backdropValue;
+        return latest?.SessionId == _backdropSession && (latest?.ContentEpoch ?? 0) == _backdropEpoch &&
+            ReadBackdropValue(latest, profile) == _backdropValue;
     }
 
     private void SetBackdropOpacity(float opacity)

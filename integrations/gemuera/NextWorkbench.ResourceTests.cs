@@ -42,8 +42,18 @@ public partial class NextWorkbench
             "Real native return uploaded an unchanged scene again.");
         frame = await Act(frame, "", "NEXT_RESOURCE_LOOP_DONE");
         await AssertBackdropAsync(frame, new Color("#c0382c"));
+        // Exercise a same-process native LOAD; the session may stay unchanged.
+        frame = await Act(frame, "30", "NEXT_SAVED:");
+        long epoch = frame.ContentEpoch;
+        frame = await Act(frame, "10", "NEXT_STATE:10:");
+        await AssertBackdropAsync(frame, new Color("#245ca0"));
+        frame = await Act(frame, "40", "NEXT_LOADED:0:");
+        await AssertBackdropAsync(frame, new Color("#c0382c"));
+        AssertNative(frame.ContentEpoch > epoch &&
+            _backdropPrediction.Observe(frame.SessionId, "0", frame.ContentEpoch) is null,
+            "Native LOAD retained predictions from the discarded future.");
         ReportResource("ERATW_RESOURCE_NATIVE", JsonSerializer.Serialize(new {
-            naturalErb = true, predictionDidNotAdvance = true, hotReturn = true,
+            nativeLoadClearedPrediction = true, naturalErb = true, predictionDidNotAdvance = true, hotReturn = true,
             metrics = _backdropWorkingSet.Stats, physicalGpuVerified = false
         }));
         return frame;
@@ -159,7 +169,7 @@ public partial class NextWorkbench
                 AssertNative(prediction.Observe(session, "A") is null &&
                     prediction.Observe(session, "B") is null &&
                     prediction.Observe(session, "A") == "B" &&
-                    prediction.Observe(Guid.NewGuid(), "A") is null,
+                    prediction.Observe(session, "A", 1) is null && prediction.Observe(Guid.NewGuid(), "A") is null,
                     "Prediction guessed an unseen transition or crossed sessions.");
             }
             finally { await warm.StopAsync(); }
