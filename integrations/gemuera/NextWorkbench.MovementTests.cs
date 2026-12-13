@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
@@ -18,12 +19,58 @@ public partial class NextWorkbench
             GetWindow().PushInput(new InputEventKey { Keycode = Key.Enter, Pressed = down }, true);
     }
 
+    private static string? W1CaptureDirectory()
+    {
+        const string prefix = "--next-w1-capture-dir=";
+        return OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.Ordinal))
+            ?[prefix.Length..];
+    }
+
+    private async Task CaptureW1SurfaceAsync(string? directory, string scene, Control anchor)
+    {
+        if (directory is null) return;
+
+        // Cases use the original W1 runner, never an arbitrary live game.
+        var savedSize = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            var viewport = GetViewportRect();
+            AssertNative(GetWindow().Size == size && viewport.Size == new Vector2(size.X, size.Y) &&
+                anchor.IsVisibleInTree() && viewport.Grow(1).Encloses(anchor.GetGlobalRect()),
+                $"Capture {scene}: runtime window, viewport, or expected visible control did not match {size}.");
+            using var image = GetViewport().GetTexture()?.GetImage();
+            if (image is null || image.IsEmpty() || image.GetSize() != size)
+                throw new InvalidOperationException($"Capture {scene}: rendered viewport did not return raw pixels at {size}.");
+            byte[] png = image.SavePngToBuffer();
+            if (png.Length == 0) throw new IOException("Godot did not encode the rendered viewport.");
+            string name = $"{scene}-{size.X}x{size.Y}.png";
+            using var output = new FileStream(Path.Combine(directory, name), FileMode.CreateNew, System.IO.FileAccess.Write);
+            output.Write(png);
+            GD.Print($"ERATW_W1_CAPTURE:PASS file={name} root={GetWindow().Size} viewport={viewport.Size} driver={DisplayServer.GetName()}");
+        }
+        GetWindow().Size = savedSize;
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
         {
+            var capture = W1CaptureDirectory();
+            if (capture is not null)
+            {
+                AssertNative(!DisplayServer.GetName().Equals("headless", StringComparison.OrdinalIgnoreCase),
+                    "W1 window capture requires a graphical Godot display; headless cannot produce evidence.");
+                AssertNative(Path.IsPathFullyQualified(capture) && Directory.Exists(capture),
+                    "W1 window capture requires an existing absolute output directory.");
+            }
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
+            AssertNative(capture is null || first.Region?.ProfileId == "original-neutral-W1",
+                "W1 window capture requires the original fixture profile.");
             AssertNative(GetWindow().Size == new Vector2I(720, 600) &&
                 GetViewportRect().Size == new Vector2(720, 600),
                 $"Native launch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
@@ -63,6 +110,7 @@ public partial class NextWorkbench
             AssertNative(AccentContrast(_departureStatus.GetThemeColor("font_color"),
                 ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                 "Departure hint inherits unreadable text on a dark surface.");
+            await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
@@ -143,6 +191,7 @@ public partial class NextWorkbench
                 NextBridge.Latest?.RequestId == chosen.RequestId,
                 "Inspecting another person reused the former relationship values or consumed input.");
             PressW1Button(gardenerButton);
+            await CaptureW1SurfaceAsync(capture, "people", _confirmConversation);
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
             AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
@@ -186,6 +235,7 @@ public partial class NextWorkbench
                     !_historyText.Text.Contains("〔角色发言〕\n" + partial, StringComparison.Ordinal) &&
                     !_historyText.Text.Contains("〔旁白〕\n" + partial, StringComparison.Ordinal),
                     "Complete mixed original lines need ordered UTF-16 segments, while partial lines must remain plain.");
+                await CaptureW1SurfaceAsync(capture, "history", _historyText);
                 PressW1Button(_historyTechnical);
                 AssertNative(_historyText.Text.Contains(original, StringComparison.Ordinal) &&
                     !_historyText.Text.Contains("〔角色发言〕", StringComparison.Ordinal),

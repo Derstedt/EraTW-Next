@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,8 +37,28 @@ def history_fixture(script):
     return source, {"Annotations": annotations}
 
 
-def run(project, window=None, kojo_history_preview=False):
+def verify_captures(directory, include_history):
+    expected = {f"{scene}-{width}x{height}.png": (width, height)
+                for scene in (("atlas", "people", "history") if include_history else ("atlas", "people"))
+                for width, height in ((1280, 720), (720, 600))}
+    if {p.name for p in directory.iterdir()} != set(expected):
+        raise RuntimeError("W1 window capture did not produce exactly the expected original views.")
+    for name, size in expected.items():
+        with (directory / name).open("rb") as image:
+            header = image.read(24)
+        if (len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or
+                struct.unpack(">II", header[16:24]) != size):
+            raise RuntimeError("W1 capture is not a PNG at its expected raw size: " + name)
+    print(f"ERATW_W1_CAPTURE_SET:PASS original=true graphical=true verified_sizes={len(expected)}")
+
+
+def run(project, window=None, kojo_history_preview=False, capture_dir=None):
     project = project.resolve()
+    if capture_dir is not None:
+        if window:
+            raise ValueError("Manual playback and automated window capture are separate.")
+        capture_dir = capture_dir.resolve()
+        capture_dir.mkdir()  # Exclusive destination: never overwrite an existing evidence directory.
     with tempfile.TemporaryDirectory(prefix="next-world-movement-") as folder:
         root = Path(folder)
         game = root / "game"
@@ -62,7 +83,14 @@ def run(project, window=None, kojo_history_preview=False):
         if declaration is not None:
             binding["Kojo"] = declaration
         profile.write_text(json.dumps(binding), encoding="utf-8")
-        display = ["--resolution", window] if window else ["--headless"]
+        display = ["--resolution", window] if window else (["--headless"] if capture_dir is None else [])
+        screenshot_env = None
+        if capture_dir is not None:
+            screenshot_env = os.environ.copy()
+            for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+                location = root / "app-profile" / key
+                location.mkdir(parents=True)
+                screenshot_env[key] = str(location)
         args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-region=" + str(profile)]
@@ -75,7 +103,10 @@ def run(project, window=None, kojo_history_preview=False):
             return
         def phase(flag, marker):
             size = "1280x720" if flag.startswith("--next-w1-reload-test=") else "720x600"
-            completed = subprocess.run([*args, "--next-window-size=" + size, flag], cwd=project, capture_output=True,
+            captures = ["--next-w1-capture-dir=" + str(capture_dir)] if (
+                capture_dir is not None and flag == "--next-w1-movement-test") else []
+            completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures],
+                                       cwd=project, env=screenshot_env, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
             print(completed.stderr)
@@ -98,16 +129,21 @@ def run(project, window=None, kojo_history_preview=False):
             raise RuntimeError("Observed location, time, target or visible character state did not restore.")
         if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
             raise RuntimeError("Native load changed the save files.")
+        if capture_dir is not None:
+            verify_captures(capture_dir, kojo_history_preview)
         print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
-    parser.add_argument("--window", metavar="WIDTHxHEIGHT", help="Open the original fixture for manual play.")
+    window_mode = parser.add_mutually_exclusive_group()
+    window_mode.add_argument("--window", metavar="WIDTHxHEIGHT", help="Open the original fixture for manual play.")
+    window_mode.add_argument("--capture-dir", type=Path, metavar="NEW_DIR",
+                             help="Automate the original fixture in a real window and save raw PNGs to a new directory.")
     parser.add_argument("--kojo-history-preview", action="store_true",
                         help="Use the annotated original fixture and enable its optional history preview.")
     args = parser.parse_args()
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
-    run(args.project, args.window, args.kojo_history_preview)
+    run(args.project, args.window, args.kojo_history_preview, args.capture_dir)

@@ -128,6 +128,23 @@ explicit H07 annotations, the launcher also accepts
 `--region <profile> --history-performance-preview`. The presentation switch
 does not configure the producer or send data to a network or model.
 
+For automated screenshot evidence on a graphical Godot host such as Snow, use a
+**new directory** (no uploads, no capture of the private game):
+
+```powershell
+python tools/ci/world_movement.py .local/gemuera --capture-dir .local/w1-captures --kojo-history-preview
+```
+
+This mode drives the original fixture and captures the departure confirmation,
+people card and optional history preview from the rendered viewport at
+1280×720 and 720×600. It checks root and viewport dimensions and the visible
+control after resize, then verifies the raw PNG dimensions; the ordinary
+start/restore checks still inspect the actual initial root sizes. It uses
+isolated application settings, refuses a headless driver or reused directory,
+and does not claim physical GPU or hand-operated evidence. Only
+`ERATW_W1_CAPTURE_SET:PASS` confirms the full set. Without the history
+flag, it captures only map and people. **--window** remains manual and separate.
+
 The headless W1 check also saves using the original fixture menu, closes
 the first Godot process, and opens a separate process against the same
 isolated game copy. After an original **Load**, it checks the map and
