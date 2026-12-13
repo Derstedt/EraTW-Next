@@ -30,7 +30,7 @@ public partial class NextRegionMap : VBoxContainer
     private Label? _currentLocation;
     private Label _currentContext = null!, _peoplePreview = null!;
     private NativeAtlasPlot? _plot;
-    private Button? _focusView;
+    private Button? _focusView, _emptyRouteMenu;
     private Label? _atlasLegend, _selectedLandmark;
     private PanelContainer? _landmarkPaper;
     private bool _nearby;
@@ -46,6 +46,7 @@ public partial class NextRegionMap : VBoxContainer
         _focusTint = next;
         if (_chartInk is null) return;
         if (_focusView is not null) PaintMapStates(_focusView);
+        if (_emptyRouteMenu is not null) PaintMapStates(_emptyRouteMenu);
         foreach (var button in _markers.Values) PaintMapStates(button);
         foreach (var button in _candidateRows.Values) PaintMapStates(button);
         UpdateSelectionStyles();
@@ -69,6 +70,8 @@ public partial class NextRegionMap : VBoxContainer
     internal MapPlace? Selection => _selection?.Destination;
     internal bool IsStacked => _layout.Vertical;
     internal event Action<string?>? CandidateSelected;
+    internal event Action<Button>? OriginalExitMenuRequested;
+    private bool NoObservedExitOptions => _nativeGeometry && _visibleExits.Count == 0;
 
     internal void Build(MapView view)
     {
@@ -143,6 +146,23 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
+        if (NoObservedExitOptions)
+        {
+            _scroll.Hide();
+            var explanation = Caption("还没有观察到出口选项。可到原生菜单查看。", Mist, 16);
+            explanation.Name = "AtlasNoObservedExits";
+            explanation.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            rail.AddChild(explanation);
+            var entry = _emptyRouteMenu = new Button
+            {
+                Name = "AtlasOpenOriginalMenu", Text = "打开原生菜单",
+                SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
+                TooltipText = "仅打开同一原生菜单，不提交游戏选项。"
+            };
+            PaintMapStates(entry);
+            entry.Pressed += () => OriginalExitMenuRequested?.Invoke(entry);
+            rail.AddChild(entry);
+        }
         // Action identity is independent of geometry. Rows for missing or
         // repeated IDs remain visible, but they cannot be selected as actions.
         var unique = view.Exits.Where(exit => !string.IsNullOrWhiteSpace(exit.CandidateId))
@@ -230,6 +250,7 @@ public partial class NextRegionMap : VBoxContainer
         _detail = Caption("选择路线可查看出口信息，不会移动。", Mist, 16);
         _detail.Name = "ExitDetail";
         _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _detail.Visible = !NoObservedExitOptions;
         AddChild(_detail);
         Resized += Reflow;
         Reflow();
@@ -244,7 +265,8 @@ public partial class NextRegionMap : VBoxContainer
         _peoplePreview.Visible = people.Length > 0;
     }
 
-    private string AtlasLegend() => _plot is null ? "尚无原生格位；仍可查看列表。" :
+    private string AtlasLegend() => _plot is null
+        ? (NoObservedExitOptions ? "位置来自原生观察；当前没有格位资料。" : "尚无原生格位；仍可查看列表。") :
         _crowded.Count > 0 ? "部分地点过密 · 请从出口清单选择" :
         _nearby ? "当前位置附近 · 所有出口仍在清单" : "原生格位示意 · 地点间不表示路线或距离";
 
@@ -315,7 +337,13 @@ public partial class NextRegionMap : VBoxContainer
     private void Reflow()
     {
         _layout.Vertical = Size.X < 760;
-        _chart.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 144 : 220);
+        bool compactUncharted = _layout.Vertical && NoObservedExitOptions && _plot is null;
+        // The only useful action precedes scenery on a narrow, empty map.
+        // Live atlas layouts still keep the plotted chart first.
+        int chartIndex = compactUncharted ? 1 : 0;
+        if (_chart.GetIndex() != chartIndex) _layout.MoveChild(_chart, chartIndex);
+        _chart.CustomMinimumSize = new Vector2(0, _layout.Vertical
+            ? (compactUncharted ? 104 : 144) : 220);
         _scroll.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 96 : 0);
         PlaceMarkers();
     }
@@ -448,6 +476,9 @@ public partial class NextRegionMap : VBoxContainer
 
     private void DrawChart()
     {
+        // A current backdrop is still useful, but no coordinates means
+        // there is no chart to draw in this empty-route state.
+        if (NoObservedExitOptions && _plot is null) return;
         var size = _chart.Size;
         for (int i = 1; i < 12; i++)
         {

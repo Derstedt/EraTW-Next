@@ -254,6 +254,19 @@ public partial class NextWorkbench
             _worldAtlas.SetAccent(ChosenAccent);
             _worldAtlas.Build(view);
             _worldAtlas.CandidateSelected += SelectObservedExit;
+            var atlas = _worldAtlas;
+            atlas.OriginalExitMenuRequested += entry =>
+            {
+                if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
+                    !entry.IsVisibleInTree() || NativeSurfaceActive ||
+                    _shown is not { Ended: false, RequestId: >= 0,
+                        Region: { Status: "observed", Current: not null } region } shown ||
+                    region.Candidates.Any(c => c.Kind == "exit") ||
+                    NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
+                    live.RequestId != shown.RequestId || live.Revision != shown.Revision)
+                    return;
+                OpenOriginalFromExploration(entry);
+            };
             _observedSession = frame.SessionId;
         }
         else

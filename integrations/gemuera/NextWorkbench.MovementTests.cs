@@ -620,8 +620,9 @@ public partial class NextWorkbench
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
             PressW1Button(W1Button("WorldOpen"));
-            AssertNative(!_worldFallback.IsVisibleInTree() && _worldScroll.IsVisibleInTree(),
-                "A valid original projection still showed the missing-data experience.");
+            AssertNative(!_worldFallback.IsVisibleInTree() && _worldScroll.IsVisibleInTree() &&
+                FindChild("AtlasOpenOriginalMenu", true, false) is not Control { Visible: true },
+                "Observed native exits still showed the no-candidates or missing-projection experience.");
             var currentSpot = FindChild("NativeCurrentLocation", true, false) as Label;
             var riverside = W1Button("Map_0_22");
             var chart = FindChild("RouteChart", true, false) as Control;
