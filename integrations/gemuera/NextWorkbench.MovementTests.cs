@@ -352,6 +352,10 @@ public partial class NextWorkbench
         GetWindow().Size = new Vector2I(1280, 720);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait?.IsVisibleInTree() != true, "The selected NO1 portrait stood in for a different speaker.");
+        var originalNativeRect = _native.GetGlobalRect();
+        var location = (Label)FindChild("InlinePlaceTitle", true, false)!;
+        var caption = (Control)location.GetParent();
+        var band = (Control)FindChild("InlinePlaceStrip", true, false)!;
         AssertNative(firstWait.Region?.People.Any(person => person.Number == 2) != true &&
             !_transcript.Text.Contains("〔角色发言 · "),
             "An offstage authored speaker was mislabeled with the current target's name.");
@@ -365,6 +369,27 @@ public partial class NextWorkbench
             _transcript.Size.Y >= 100 && _native.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
             !portrait!.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
             portrait.MouseFilter == MouseFilterEnum.Ignore, "The verified original speaker did not receive a safe, unobstructed stage.");
+        AssertNative(portrait!.Size.Y >= 164 && portrait.Size.X >= 160 && _transcript.Size.Y >= 150 &&
+            _native.GetGlobalRect().IsEqualApprox(originalNativeRect) &&
+            band.GetGlobalRect().Grow(1).Encloses(portrait.GetGlobalRect()) &&
+            !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()),
+            $"Wide speaker composition must prioritize the portrait without using the native hit area or transcript budget: {portrait.Size}, {_transcript.Size}.");
+        float widePortraitHeight = portrait.Size.Y;
+        GetWindow().Size = new Vector2I(1440, 900);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(portrait.Size.Y > widePortraitHeight && portrait.Size.Y <= 250 &&
+            _transcript.Size.Y >= 150 && !portrait.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
+            !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()) && _native.HasFocus() &&
+            NextBridge.Latest?.RequestId == second.RequestId && NextBridge.Latest?.Receipt == second.Receipt,
+            "The roomy speaker composition did not grow within its safe layout or altered original input.");
+        GetWindow().Size = new Vector2I(1280, 720);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        SetReadingType(LargeType);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(portrait.IsVisibleInTree() && portrait.Size.Y < widePortraitHeight &&
+            _transcript.Size.Y >= 150 && _native.GetGlobalRect().IsEqualApprox(originalNativeRect) && _native.HasFocus(),
+            "Enlarging text did not release stage space without altering the native hit area.");
+        SetReadingType(NormalType);
         const string namedLine = "〔角色发言 · Gardener〕\nI will keep the lantern lit by the river.";
         AssertNative(_transcript.Text.Contains(namedLine) &&
             _transcript.Text.Split("〔角色发言 · ", StringSplitOptions.None).Length == 2,
@@ -380,7 +405,7 @@ public partial class NextWorkbench
         AssertNative(!portrait.IsVisibleInTree() && _transcript.Text.Contains(namedLine), "Compact view did not keep the exact name without the portrait.");
         GetWindow().Size = old;
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        GD.Print("ERATW_W1_SPEAKER_STAGE:PASS unmatchedHidden=true exactSpeaker=true compactFallback=true sameWait=true");
+        GD.Print("ERATW_W1_SPEAKER_STAGE:PASS unmatchedHidden=true exactSpeaker=true compactFallback=true sameWait=true portraitBudget=true largeTypeSpace=true");
         return second;
     }
 

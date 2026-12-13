@@ -7,6 +7,13 @@ using EraTW.Next.GEmuera;
 public partial class NextWorkbench
 {
     private static readonly Color InlinePlaceMatte = new("#182828");
+    private const float InlinePlaceCaptionEnd = 242;
+    private const float InlinePortraitRightInset = 9;
+    private const float InlinePortraitCaptionGap = 9;
+    private const float InlineLandscapeHeight = 72;
+    private const float InlinePortraitMinimumHeight = 128;
+    private const float InlinePortraitMaximumHeight = 240;
+    private const float InlinePortraitMinimumWindowHeight = 560;
     private Control? _inlinePlaceStrip;
     private TextureRect _inlinePlaceArtwork = null!;
     private Label _inlinePlaceTitle = null!;
@@ -19,7 +26,7 @@ public partial class NextWorkbench
         _inlinePlaceStrip = new Control
         {
             Name = "InlinePlaceStrip", Visible = false, ClipContents = true,
-            CustomMinimumSize = new Vector2(0, 72), MouseFilter = MouseFilterEnum.Ignore
+            CustomMinimumSize = new Vector2(0, InlineLandscapeHeight), MouseFilter = MouseFilterEnum.Ignore
         };
         column.AddChild(_inlinePlaceStrip);
         _inlinePlaceArtwork = new TextureRect
@@ -38,8 +45,7 @@ public partial class NextWorkbench
             };
             _inlinePlaceStrip.AddChild(_inlineSpeakingPortrait);
             _inlineSpeakingPortrait.SetAnchorsAndOffsetsPreset(LayoutPreset.RightWide);
-            _inlineSpeakingPortrait.OffsetLeft = -126;
-            _inlineSpeakingPortrait.OffsetRight = -9;
+            _inlineSpeakingPortrait.OffsetRight = -InlinePortraitRightInset;
             _inlineSpeakingPortrait.OffsetTop = 3;
             _inlineSpeakingPortrait.OffsetBottom = -3;
             _inlinePlaceStrip.Resized += SyncInlinePlaceStrip;
@@ -52,7 +58,7 @@ public partial class NextWorkbench
         _inlinePlaceStrip.AddChild(caption);
         caption.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
         caption.OffsetLeft = 8;
-        caption.OffsetRight = 242;
+        caption.OffsetRight = InlinePlaceCaptionEnd;
         caption.OffsetTop = -34;
         caption.OffsetBottom = -6;
         _inlinePlaceTitle = new Label
@@ -138,9 +144,24 @@ public partial class NextWorkbench
         _inlinePlaceStrip.Visible = hasArt;
         if (_inlineSpeakingPortrait is not { } portrait) return;
         portrait.SetReducedMotion(ReduceMotion);
-        bool speaking = portrait.ShowOriginal(hasArt && _inlinePlaceStrip.Size.X >= 378 &&
-            _modern.Size.Y >= 560 && latest?.Revision == shown?.Revision && CanStageOriginalSpeaker(shown!));
-        var size = new Vector2(0, speaking ? 128 : 72);
+        float portraitWidthBudget = _inlinePlaceStrip.Size.X - InlinePlaceCaptionEnd -
+            InlinePortraitRightInset - InlinePortraitCaptionGap;
+        bool speaking = portrait.ShowOriginal(hasArt && portraitWidthBudget >= 118 &&
+            _modern.Size.Y >= InlinePortraitMinimumWindowHeight && latest?.Revision == shown?.Revision &&
+            CanStageOriginalSpeaker(shown!));
+        float stageHeight = InlineLandscapeHeight;
+        if (speaking)
+        {
+            // Share the added room with the passage instead of filling the
+            // rail. Larger type releases some of this decorative allocation.
+            float extra = (_modern.Size.Y - InlinePortraitMinimumWindowHeight) * .56f -
+                Math.Max(0, _readingType - NormalType) * 6f;
+            stageHeight = Mathf.Round(Mathf.Clamp(InlinePortraitMinimumHeight + extra,
+                InlinePortraitMinimumHeight, Math.Min(InlinePortraitMaximumHeight, portraitWidthBudget + 20)));
+            float portraitWidth = Math.Min(portraitWidthBudget, stageHeight * 1.1f);
+            portrait.OffsetLeft = -InlinePortraitRightInset - portraitWidth;
+        }
+        var size = new Vector2(0, stageHeight);
         if (_inlinePlaceStrip.CustomMinimumSize != size) _inlinePlaceStrip.CustomMinimumSize = size;
     }
 }

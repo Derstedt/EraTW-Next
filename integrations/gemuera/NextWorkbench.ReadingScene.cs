@@ -436,7 +436,11 @@ public partial class NextWorkbench
             MeasureChoice(i);
         }
         if (oldPriority != StoryPriorityLayout) ReflowReadingScene();
-        else PaintReadingRail();
+        else
+        {
+            PaintReadingRail();
+            SyncInlinePlaceStrip();
+        }
     }
 
     private void UpdateStoryKeyCue()
