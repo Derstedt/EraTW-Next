@@ -259,6 +259,32 @@ public partial class NextWorkbench
         PressW1Button(W1Button("WorldOpen"));
         var originalEntry = W1Button("WorldOriginal");
         var untouched = NextBridge.Latest!;
+        var peoplePeek = FindChild("AtlasPeoplePreview", true, false) as Label;
+        AssertNative(untouched.Region?.People.Any(p => p.Name == "Gardener") == true &&
+            untouched.Region.People.All(p => p.Name != "Unseen keeper"),
+            "Original map roster check did not begin in the authored visible company.");
+        var priorSize = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var header = FindChild("AtlasCurrentContext", true, false) as Label;
+            AssertNative(peoplePeek is { MouseFilter: MouseFilterEnum.Ignore, ClipText: true } &&
+                peoplePeek.IsVisibleInTree() && peoplePeek.Text.Contains("Gardener", StringComparison.Ordinal) &&
+                peoplePeek.Text.Contains("Visitor", StringComparison.Ordinal) &&
+                !peoplePeek.Text.Contains("Unseen keeper", StringComparison.Ordinal) &&
+                header is not null && peoplePeek.GetGlobalRect().Position.Y >= header.GetGlobalRect().End.Y &&
+                _worldScroll.GetGlobalRect().Grow(1).Encloses(peoplePeek.GetGlobalRect()) &&
+                NextBridge.Latest?.RequestId == untouched.RequestId && NextBridge.Latest?.Receipt == untouched.Receipt,
+                $"Known people did not have a read-only, visible atlas preview at {size}.");
+        }
+        GetWindow().Size = priorSize;
+        PressW1Button(W1Button("WorldPeople"));
+        AssertNative(_worldRoster is { Visible: true } && !peoplePeek!.IsVisibleInTree() &&
+            NextBridge.Latest?.DecisionId == untouched.DecisionId && NextBridge.Latest?.Receipt == untouched.Receipt,
+            "Opening the full original roster kept the map preview or consumed a choice.");
+        PressW1Button(W1Button("WorldBack"));
+        GD.Print("ERATW_W1_ATLAS_ROSTER:PASS originalNames=true unseenHidden=true twoSizes=true sameWait=true fullRoster=true");
         PressW1Button(originalEntry);
         PressW1Button(W1Button("InlineNativeToggle"));
         AssertNative(_worldPage == WorldPage.Atlas && originalEntry.HasFocus() &&

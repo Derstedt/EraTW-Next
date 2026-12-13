@@ -18,7 +18,8 @@ internal sealed record NativeAtlasPlot(Rect2 CellBounds, IReadOnlyList<MapLandma
         first.CellBounds == second.CellBounds && first.Landmarks.SequenceEqual(second.Landmarks);
 }
 internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits,
-    Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null, MapPlace? Current = null);
+    Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null, MapPlace? Current = null,
+    string? PeoplePreview = null);
 
 public partial class NextRegionMap : VBoxContainer
 {
@@ -27,7 +28,7 @@ public partial class NextRegionMap : VBoxContainer
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
     private Vector2? _origin;
     private Label? _currentLocation;
-    private Label _currentContext = null!;
+    private Label _currentContext = null!, _peoplePreview = null!;
     private NativeAtlasPlot? _plot;
     private Button? _focusView;
     private Label? _atlasLegend, _selectedLandmark;
@@ -94,6 +95,13 @@ public partial class NextRegionMap : VBoxContainer
         _currentContext = Caption("", Mist, 17);
         _currentContext.Name = "AtlasCurrentContext";
         AddChild(_currentContext);
+        _peoplePreview = Caption("", Mist, 16);
+        _peoplePreview.Name = "AtlasPeoplePreview";
+        _peoplePreview.ClipText = true;
+        _peoplePreview.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        _peoplePreview.MaxLinesVisible = 1;
+        _peoplePreview.MouseFilter = MouseFilterEnum.Ignore;
+        AddChild(_peoplePreview);
         UpdateObservedContext(view);
         _layout = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _layout.AddThemeConstantOverride("separation", 16);
@@ -231,6 +239,9 @@ public partial class NextRegionMap : VBoxContainer
     {
         var text = $"当前位置 · {view.Location}     {view.Time}     {view.People}";
         if (_currentContext.Text != text) _currentContext.Text = text;
+        var people = view.PeoplePreview ?? "";
+        if (_peoplePreview.Text != people) _peoplePreview.Text = people;
+        _peoplePreview.Visible = people.Length > 0;
     }
 
     private string AtlasLegend() => _plot is null ? "尚无原生格位；仍可查看列表。" :

@@ -227,13 +227,21 @@ public partial class NextWorkbench
                 c.Availability == "gate-accepted-at-sample" ? "原生门禁曾放行；全路线与消耗仍由原生判定。" :
                 "原生菜单已提供；通行与消耗尚未核实。",
             c.Unambiguous && c.Area is not null && c.Room is not null ? $"native_{c.ChoiceIndex}" : null)).ToArray();
+        // The atlas shares the roster's existing visibility boundary. This
+        // is neither a census nor a claim that these people can be targeted.
+        var previewNames = observed.People.Where(p => !string.IsNullOrWhiteSpace(p.Name))
+            .Take(2).Select(p => p.Name).ToArray();
+        int remaining = observed.People.Length - previewNames.Length;
+        string? peoplePreview = previewNames.Length == 0 ? null :
+            $"人物速览 · {string.Join("、", previewNames)}" + (remaining > 0 ? $" · 另 {remaining} 位见人物页" : "");
         var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
             $"已显示人物：{observed.People.Length}", exits,
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
-                ? new MapPlace(NativeNumber(currentArea), currentRoom) : null);
+                ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
+            PeoplePreview: peoplePreview);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
