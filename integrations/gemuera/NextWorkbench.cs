@@ -325,7 +325,7 @@ public partial class NextWorkbench : Control
                 StageVoice? voice = null;
                 var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry, out voice) : entry.Text;
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
-                    entry.Sequence, _previewOriginalW1Portrait ? voice : null));
+                    entry.Sequence, voice));
                 break;
             case "clear": _screen.Clear(); break;
             case "remove":
@@ -382,7 +382,10 @@ public partial class NextWorkbench : Control
         // Bound visible layout work, not source/history retention.
         var lines = new List<string>(200);
         bool showRoles = _showLiveRoles && LiveRolesAvailable;
-        for (var node = _screen.Last; node is not null && lines.Count < 200; node = node.Previous)
+        if (showRoles && _screen.Last is { } newest && LiveSpeakerName(newest.Value) is { } speaker)
+            lines.Add($"〔角色发言 · {speaker}〕\n{newest.Value.Raw}");
+        for (var node = lines.Count > 0 ? _screen.Last?.Previous : _screen.Last;
+            node is not null && lines.Count < 200; node = node.Previous)
             lines.Add(showRoles ? node.Value.RolePreview ?? node.Value.Raw : node.Value.Raw);
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +

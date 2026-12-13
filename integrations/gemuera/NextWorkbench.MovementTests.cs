@@ -352,6 +352,9 @@ public partial class NextWorkbench
         GetWindow().Size = new Vector2I(1280, 720);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait?.IsVisibleInTree() != true, "The selected NO1 portrait stood in for a different speaker.");
+        AssertNative(firstWait.Region?.People.Any(person => person.Number == 2) != true &&
+            !_transcript.Text.Contains("〔角色发言 · "),
+            "An offstage authored speaker was mislabeled with the current target's name.");
         _native.GrabFocus();
         PushEnter();
         var second = await WaitFor(f => f.SessionId == firstWait.SessionId && f.RequestId >= 0 &&
@@ -362,15 +365,19 @@ public partial class NextWorkbench
             _transcript.Size.Y >= 100 && _native.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
             !portrait!.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
             portrait.MouseFilter == MouseFilterEnum.Ignore, "The verified original speaker did not receive a safe, unobstructed stage.");
+        const string namedLine = "〔角色发言 · Gardener〕\nI will keep the lantern lit by the river.";
+        AssertNative(_transcript.Text.Contains(namedLine) &&
+            _transcript.Text.Split("〔角色发言 · ", StringSplitOptions.None).Length == 2,
+            "A previous line acquired the current speaker name or the latest speaker was not named.");
         var roles = W1Button("LiveRoleToggle");
         PressW1Button(roles);
-        AssertNative(!portrait!.IsVisibleInTree() && NextBridge.Latest?.RequestId == second.RequestId,
+        AssertNative(!portrait!.IsVisibleInTree() && !_transcript.Text.Contains("〔角色发言 · ") && NextBridge.Latest?.RequestId == second.RequestId,
             "Raw view retained the authored-stage portrait or changed the native wait.");
         PressW1Button(roles);
         AssertNative(portrait.IsVisibleInTree(), "Restoring the role view did not restore the exact portrait.");
         GetWindow().Size = new Vector2I(720, 600);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(!portrait.IsVisibleInTree(), "Compact view did not give the space back to native text.");
+        AssertNative(!portrait.IsVisibleInTree() && _transcript.Text.Contains(namedLine), "Compact view did not keep the exact name without the portrait.");
         GetWindow().Size = old;
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GD.Print("ERATW_W1_SPEAKER_STAGE:PASS unmatchedHidden=true exactSpeaker=true compactFallback=true sameWait=true");
@@ -696,7 +703,7 @@ public partial class NextWorkbench
                     GetWindow().Size = new Vector2I(1280, 720);
                     for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                     AssertNative(FindChild("InlineSpeakingPortrait", true, false) is not Control { Visible: true } &&
-                        _transcript.Text.Contains("keep the lantern lit"),
+                        _transcript.Text.Contains("keep the lantern lit") && !_transcript.Text.Contains("〔角色发言 · "),
                         "A new native WAIT without an authored line replayed the old speaker.");
                     GetWindow().Size = oldSize;
                     GD.Print("ERATW_W1_SPEAKER_NO_REPLAY:PASS newWait=true oldTextOnly=true");

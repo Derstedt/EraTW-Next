@@ -69,7 +69,6 @@ public partial class NextWorkbench
 
     private void ObserveSpeakingWait(NativeFrame frame)
     {
-        if (_inlineSpeakingPortrait is null) return;
         if (frame is not { Ended: false, FunctionName: "COM300", InputType: "EnterKey", RequestId: >= 0,
                 Kojo.Status: "observed", Region.Action.Function: "COM300" })
         {
@@ -85,19 +84,38 @@ public partial class NextWorkbench
         _speakingWait = (frame.SessionId, frame.RequestId, fresh);
     }
 
-    private bool CanStageOriginalSpeaker(NativeFrame frame)
+    private RegionPerson? ObservedLiveSpeaker(NativeFrame frame, ScreenLine line)
     {
-        if (!_showLiveRoles || ReadingHistory || EditingPalette ||
-            _speakingWait is not { Line: > 0 } wait || wait.Session != frame.SessionId || wait.Request != frame.RequestId ||
-            _screen.Last?.Value is not { } line || line.Sequence != wait.Line ||
-            line.Voice is not { } voice || frame.Kojo?.Epoch != voice.Epoch ||
-            frame.Region is not { } region || region.Action?.RequestId != voice.Command ||
-            OriginalW1PortraitActor(frame, region) is not { } bound)
-            return false;
-        // The neutral package belongs to the observed unique NO1. Speech is
-        // joined by explicitly attested NO, never by selection, text or TARGET.
-        return region.People.Where(person => person.Number == voice.Number).Take(2).ToArray() is [var actual] &&
-            actual.Id == bound;
+        if (_speakingWait is not { Line: > 0 } wait || wait.Session != frame.SessionId ||
+            wait.Request != frame.RequestId || line.Sequence != wait.Line ||
+            line.Voice is not { } voice ||
+            frame.Kojo is not { Status: "observed" } kojo || kojo.Epoch != voice.Epoch ||
+            kojo.LastRootId != voice.Root ||
+            frame.Region is not { Status: "observed" } region || region.Action?.RequestId != voice.Command)
+            return null;
+
+        // Neither today's selection nor TARGET can identify an authored speaker.
+        return region.People.Where(person => person.Number == voice.Number).Take(2).ToArray()
+            is [var actual] ? actual : null;
+    }
+
+    private bool CanStageOriginalSpeaker(NativeFrame frame) =>
+        _showLiveRoles && !ReadingHistory && !EditingPalette &&
+        _screen.Last?.Value is { } line && frame.Region is { } region &&
+        OriginalW1PortraitActor(frame, region) is { } bound &&
+        ObservedLiveSpeaker(frame, line)?.Id == bound;
+
+    private string? LiveSpeakerName(ScreenLine line)
+    {
+        if (_shown is not { } frame || NextBridge.Latest is not { } latest ||
+            latest.SessionId != frame.SessionId || latest.RequestId != frame.RequestId ||
+            latest.Revision != frame.Revision)
+            return null;
+
+        string? name = ObservedLiveSpeaker(frame, line)?.Name?.Trim();
+        return name is { Length: > 0 and <= 64 } &&
+            !name.Any(character => char.IsControl(character) || character is '〔' or '〕' or '\u2028' or '\u2029' ||
+                char.GetUnicodeCategory(character) == System.Globalization.UnicodeCategory.Format) ? name : null;
     }
 
     private void SyncInlinePlaceStrip()
