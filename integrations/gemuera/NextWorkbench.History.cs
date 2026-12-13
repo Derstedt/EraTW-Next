@@ -161,6 +161,7 @@ public partial class NextWorkbench
 
     private void HistoryVisibilityChanged()
     {
+        SyncInlinePlaceStrip();
         Array.Clear(_pressedChoices);
         ApplyNativeInputOwner();
         RenderChoices();
@@ -201,8 +202,15 @@ public partial class NextWorkbench
         _historyText.ScrollToLine(0);
     }
 
-    private static string RenderVerifiedKojoLine(NativeEvent entry)
+    private static string RenderVerifiedKojoLine(NativeEvent entry) => RenderVerifiedKojoLine(entry, out _);
+
+    private readonly record struct StageVoice(long Epoch, long Root, long Command, long Number);
+
+    private static string RenderVerifiedKojoLine(NativeEvent entry, out StageVoice? stageVoice)
     {
+        stageVoice = null;
+        StageVoice? uniform = null;
+        bool singleVoice = true;
         if (entry.Line is not { IsLogicalLine: true, IsLineEnd: true } ||
             entry.KojoSpans is not { IsDefaultOrEmpty: false } spans || string.IsNullOrWhiteSpace(entry.Text))
             return entry.Text;
@@ -226,6 +234,12 @@ public partial class NextWorkbench
                 (role.Kind == "character" ? role.CharacterNumber is null or < 0 :
                     role.Kind != "narrator" || role.CharacterNumber is not null)) return entry.Text;
 
+            // The visual stage needs stronger evidence than a role caption:
+            // a single character and one actual command root across the whole line.
+            StageVoice? voice = role.CharacterNumber is { } number && context.CommandRequestId is { } command &&
+                context.Disposition == "original" ? new(context.Epoch, context.RootId, command, number) : null;
+            if (cursor == 0) uniform = voice;
+            else if (uniform != voice) singleVoice = false;
             if (sections.Count == 0 || sections[^1].Voice != role)
             {
                 if (sections.Count == MaximumSections) return entry.Text;
@@ -235,6 +249,7 @@ public partial class NextWorkbench
         }
         if (cursor != entry.Text.Length || sections.Count == 0) return entry.Text;
 
+        if (singleVoice) stageVoice = uniform;
         var preview = new StringBuilder(entry.Text.Length);
         for (int i = 0; i < sections.Count; i++)
         {

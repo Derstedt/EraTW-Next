@@ -44,7 +44,7 @@ def buffered_person_fixture(script):
     return script
 
 
-def history_fixture(script, live_wait=False):
+def history_fixture(script, live_wait=False, speaker_portrait=False):
     """Extend only the original W1 fixture; bind every annotation to its exact ERB line."""
     talk = b"PRINTL The gardener says the river is calm today."
     authored = [
@@ -56,6 +56,12 @@ def history_fixture(script, live_wait=False):
         (b"PRINT [known fragment]", "character", 2, "original"),
         (b"PRINTL [unknown fragment]", None, None, None),
     ]
+    if speaker_portrait:
+        authored.extend([
+            (b"PRINTL The visitor listens across the water.", "character", 2, "original"),
+            (b"WAIT", None, None, None),
+            (b"PRINTL I will keep the lantern lit by the river.", "character", 1, "original"),
+        ])
     lines = script.splitlines()
     if lines.count(talk) != 1:
         raise RuntimeError("Original W1 talk fixture changed; review the annotations.")
@@ -64,6 +70,8 @@ def history_fixture(script, live_wait=False):
     lines_to_print = [line for line, *_ in authored]
     if live_wait:
         lines_to_print.append(b"WAIT")
+    if speaker_portrait:
+        lines_to_print.append(b"WAIT")  # Same COM300, no new authored line for this wait.
     source = script.replace(talk, newline.join(lines_to_print), 1)
     annotations = [{"File": "ERB/MAIN.ERB", "Function": "COM300", "Line": first + i,
                     "Voice": voice, "CharacterNumber": actor, "Disposition": disposition}
@@ -124,7 +132,7 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
-        observed_backdrops=False, original_portrait=False, buffered_person_output=False):
+        observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -149,7 +157,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             script = buffered_person_fixture(script)
         declaration = None
         if kojo_history_preview:
-            script, declaration = history_fixture(script, live_wait=kojo_live_preview)
+            script, declaration = history_fixture(script, live_wait=kojo_live_preview, speaker_portrait=speaker_portrait)
         main.write_bytes(script)
         profile = root / "region.json"
         binding = {"Adapter": "tw-a-4910", "Id": "original-neutral-W1",
@@ -178,6 +186,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                          "--next-background-map=" + str(backdrops)])
         if original_portrait:
             args.append("--next-w1-original-portrait")
+        if speaker_portrait:
+            args.append("--next-w1-speaker-portrait-test")
         if buffered_person_output:
             args.append("--next-w1-buffered-person-output")
         if window:
@@ -214,6 +224,11 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                 line.startswith("ERATW_W1_LIVE_SCENE:PASS ") for line in completed.stdout.splitlines()
             ):
                 raise RuntimeError("Missing inline scene continuity evidence.")
+            if speaker_portrait and flag == "--next-w1-movement-test" and not all(
+                any(line.startswith(marker + " ") for line in completed.stdout.splitlines())
+                for marker in ("ERATW_W1_SPEAKER_STAGE:PASS", "ERATW_W1_SPEAKER_NO_REPLAY:PASS")
+            ):
+                raise RuntimeError("Missing positive and negative original speaking-stage evidence.")
             if observed_backdrops:
                 scene = "ERATW_W1_BACKDROP_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                     else "ERATW_W1_BACKDROP:PASS"
@@ -265,10 +280,14 @@ if __name__ == "__main__":
                         help="Display the labeled original portrait on the observed fixture Gardener.")
     parser.add_argument("--buffered-person-output", action="store_true",
                         help="Test raw person output through an original temporary TARGET change.")
+    parser.add_argument("--speaker-portrait", action="store_true",
+                        help="Use two verified original speakers to reproduce the optional dialogue portrait.")
     args = parser.parse_args()
+    if args.speaker_portrait and not (args.kojo_live_preview and args.original_portrait and args.observed_backdrops):
+        parser.error("--speaker-portrait requires --kojo-live-preview, --original-portrait and --observed-backdrops")
     if args.kojo_live_preview and not args.kojo_history_preview:
         parser.error("--kojo-live-preview requires --kojo-history-preview")
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
-        args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output)
+        args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait)

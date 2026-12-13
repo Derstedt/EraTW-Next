@@ -26,8 +26,8 @@ public partial class NextWorkbench : Control
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
     private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
-    // Only projected display text is retained here, not H07 trace/actor evidence.
-    private readonly record struct ScreenLine(string Raw, string? RolePreview);
+    // Keep only the reviewed display identity, not full interpreter trace or TARGET.
+    private readonly record struct ScreenLine(string Raw, string? RolePreview, long Sequence, StageVoice? Voice);
     private readonly LinkedList<ScreenLine> _screen = new();
     private bool _showLiveRoles, _startWithLiveRoles;
     private long _cursor, _submittedRevision = -1;
@@ -257,6 +257,7 @@ public partial class NextWorkbench : Control
                 PresentReadingPlace(null);
                 ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
+                _speakingWait = null; _speakingThrough = 0;
                 AddHistorySession(journal);
             }
             if (_presentationFailure is not null) return;
@@ -314,8 +315,10 @@ public partial class NextWorkbench : Control
             case "begin": _screen.Clear(); break;
             case "append":
                 // Keep the reviewed alternative ready for a display-only toggle.
-                var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry) : entry.Text;
-                _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview));
+                StageVoice? voice = null;
+                var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry, out voice) : entry.Text;
+                _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
+                    entry.Sequence, _previewOriginalW1Portrait ? voice : null));
                 break;
             case "clear": _screen.Clear(); break;
             case "remove":
@@ -341,6 +344,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                ObserveSpeakingWait(frame);
                 SyncLiveRoleToggle();
                 ObserveMovementWorld(frame);
                 UpdateExplorationReturn();
@@ -370,6 +374,7 @@ public partial class NextWorkbench : Control
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);
+        SyncInlinePlaceStrip();
     }
 
     private void RenderInput()

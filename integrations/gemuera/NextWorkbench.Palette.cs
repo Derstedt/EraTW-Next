@@ -119,6 +119,7 @@ public partial class NextWorkbench
             if (!EditingPalette) return;
             _draftReducedMotion = reduced;
             _worldRoster?.SetReducedMotion(reduced);
+            _inlineSpeakingPortrait?.SetReducedMotion(reduced);
         };
         row.AddChild(_motionToggle);
         BuildAccentEditor(editors);
@@ -245,6 +246,7 @@ public partial class NextWorkbench
         _themeNight.SetPressedNoSignal(p == BlueHour);
         _motionToggle.SetPressedNoSignal(ReduceMotion);
         _worldRoster?.SetReducedMotion(ReduceMotion);
+        SyncInlinePlaceStrip();
         _themeOpen.Text = EditingPalette ? "收起外观" : "外观";
         PaintReadingRail();
         PaintStageAccent();
