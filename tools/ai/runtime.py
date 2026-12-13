@@ -9,7 +9,8 @@ import sqlite3
 from tools.authoring.document import AuthoringError
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
-from .context import Context, Slot, live_guard, parse_json, validate_output
+from .context import Context, Slot, canonical, digest, live_guard, parse_json, validate_output
+from .budget import SharedBudget
 from .execution import ExecutionSelection, capture_execution
 from .library import lookup, make_draft
 from .providers import Provider, ProviderFailure, request_body
@@ -48,9 +49,11 @@ class HybridRuntime:
     inside generated narration. Every return carries a live adoption guard.
     """
     def __init__(self, native: NativeClient, catalog: Catalog | None, policy: Policy = Policy(),
-                 provider: Provider | None = None, library: Path | None = None):
+                 provider: Provider | None = None, library: Path | None = None,
+                 budget: SharedBudget | None = None):
         self.native, self.catalog, self.policy = native, catalog, policy
-        self.provider, self.library = provider, library
+        self.provider, self.library, self.budget = provider, library, budget
+        self._receipt: dict | None = None
         self.ledger = Ledger()
         self._lock = threading.Lock()
         self._last: tuple[str, str, dict] | None = None
@@ -101,7 +104,7 @@ class HybridRuntime:
                 return None
         return permit
 
-    def _ask(self, context: Context, task: str) -> tuple[dict, dict]:
+    def _ask(self, context: Context, task: str, cancel=None) -> tuple[dict, dict]:
         provider = self.provider
         if not self.policy.network or provider is None:
             raise ProviderFailure("offline")
@@ -109,11 +112,25 @@ class HybridRuntime:
         if provider.config.key_env and not os.environ.get(provider.config.key_env):
             raise ProviderFailure("no_key")
         prompt = context.prompt(task)
-        request_body(provider.config, prompt, context.namespace)  # Preflight, no billable request.
+        body = request_body(provider.config, prompt, context.namespace)  # Preflight; no network.
         reserved = provider.config.max_output_tokens
         if (self.ledger.attempts >= self.policy.max_calls or
                 self.ledger.reserved_or_used_output + reserved > self.policy.max_total_output_tokens):
             raise ProviderFailure("session_budget")
+        if self.budget is not None:
+            self._receipt = self.budget.reserve(
+                task=task, scope=digest([context.namespace, context.frame["SessionId"]]),
+                input_bytes=len(canonical(body).encode("utf-8")), output_tokens=reserved)
+        try:
+            valid, _ = self._current(context, cancel)
+            if not valid:
+                raise ProviderFailure("cancelled" if cancel is not None and cancel.is_set() else "stale")
+            if self.budget is not None:
+                self._receipt = self.budget.dispatch(self._receipt["id"])
+        except (AuthoringError, ProviderFailure, ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+            if self._receipt is not None and self._receipt["state"] == "reserved":
+                self._receipt = self.budget.cancel(self._receipt["id"])
+            raise
         self.ledger.attempts += 1
         self.ledger.reserved_or_used_output += reserved
         # Only an actually attempted request consumes the one-shot decision.
@@ -124,9 +141,13 @@ class HybridRuntime:
         except ProviderFailure as exc:
             if exc.usage is not None:
                 self._account(exc.usage, reserved)
+            if self.budget is not None:
+                self._receipt = self.budget.settle(self._receipt["id"], exc.usage)
             # Unknown billing after a timeout retains the reservation; no retry.
             raise
         self._account(usage, reserved)
+        if self.budget is not None:
+            self._receipt = self.budget.settle(self._receipt["id"], usage)
         return validate_output(value, task, context), usage
 
     def _account(self, usage: dict, reserved: int):
@@ -142,6 +163,7 @@ class HybridRuntime:
         if not self._lock.acquire(blocking=False):
             return {"status": "busy", "overlay": None, "effects": "none"}
         frame = {}
+        self._receipt = None
         try:
             if any(type(flag) is not bool for flag in (manual, action, bake, retry)) or (action and bake):
                 raise ValueError("Explicit boolean action/authoring flags are required.")
@@ -174,6 +196,8 @@ class HybridRuntime:
                     return self._result(frame, "stale", context=context)
             task = "decision" if action else "authoring" if bake else "narration"
             def finish(current_frame, status, **extra):
+                if self._receipt is not None:
+                    extra["budget"] = self._receipt
                 return self._result(current_frame, status, context=context, **extra)
 
             if bake and (not manual or not slot.bake or self.policy.mode == "offline"):
@@ -211,7 +235,7 @@ class HybridRuntime:
             if self._attempted.get(task) == context.guard and not (retry and manual and not action):
                 return finish(frame, "already_attempted")
             try:
-                output, usage = self._ask(context, task)
+                output, usage = self._ask(context, task, cancel)
             except ProviderFailure as exc:
                 return finish(frame, exc.code, usage=exc.usage)
             valid, current = self._current(context, cancel)
@@ -240,6 +264,7 @@ class HybridRuntime:
                                 overlay=None if bake else output, draft=draft, usage=usage)
         except (AuthoringError, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
             # Operational errors remain visible; programming errors are not swallowed.
-            return self._result(frame, "fallback", error=getattr(exc, "code", type(exc).__name__))
+            return self._result(frame, "fallback", error=getattr(exc, "code", type(exc).__name__),
+                                budget=self._receipt)
         finally:
             self._lock.release()

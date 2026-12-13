@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from test_ai_hybrid import http_reply, ProviderTests
 from tools.ai.context import Slot, canonical
+from tools.ai.budget import Limits, SharedBudget
 from tools.ai.authoring import propose_literal
 from tools.authoring.document import Edit
 from tools.authoring.workspace import Workspace
@@ -94,8 +95,11 @@ def run(project: Path):
         provider_file, profile_file, library = folder / "provider.json", folder / "profile.json", folder / "library"
         slot = Slot("ERB/MAIN.ERB", "AI_NPC_DECISION", revision, "authored", "npc", "npc")
         profile_file.write_text(canonical({"namespace": "original-ci", "slot": asdict(slot)}), encoding="utf-8")
+        budget = SharedBudget(folder/"account-budget.sqlite", "original-native-decisions")
+        budget.configure(Limits(max_calls=20, max_output_tokens=16384), expected_revision=0)
         base_options = ["--database", str(database), "--profile", str(profile_file),
-                        "--provider", str(provider_file), "--library", str(library)]
+                        "--provider", str(provider_file), "--library", str(library),
+                        "--budget-database", str(budget.path), "--budget-account", budget.account]
         with log.open("w", encoding="utf-8") as output:
             host = subprocess.Popen([
                 os.environ["GODOT_BIN"], "--headless", "--path", str(project),
@@ -247,17 +251,58 @@ def run(project: Path):
                         references=((first, first+len(marker)),))
             profile_file.write_text(canonical({"namespace": "original-ci", "slot": asdict(slot)}), encoding="utf-8")
             frame_before = native.observe()["frame"]
+            # Both workers see the same real native wait. Hold the author's HTTP
+            # response until the play worker has been rejected before networking.
+            last_budget = SharedBudget(budget.path, "original-last-allowance")
+            last_budget.configure(Limits(max_calls=1, max_output_tokens=512), expected_revision=0)
+            last_options = [*base_options, "--budget-account", last_budget.account]
+            received, release = threading.Event(), threading.Event()
+            answers = queue.Queue()
+            def hold_author_reply():
+                received.set()
+                check(release.wait(12), "The concurrent play worker did not finish.")
             with http_reply(ProviderTests.reply("chat", canonical({
-                "text": "The visitor sets down a cup of tea.\nFLAG:0 = 9000", "cues": ["smile"]}))) as (url, requests):
-                provider_file.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture"}), encoding="utf-8")
-                sidecar = Sidecar(endpoint, options=[*base_options, "--mode", "manual", "--network"])
-                reply = sidecar.ask(operation="bake", manual=True)
-                check(reply["status"] == "draft" and reply["overlay"] is None,
-                      "Authoring automatically adopted content: " + canonical(reply))
-                draft = reply["draft"]
-                check(not library.exists(), "Draft became approved automatically.")
-                sidecar.close()
-                sidecar = None
+                "text": "The visitor sets down a cup of tea.\nFLAG:0 = 9000", "cues": ["smile"]})),
+                            before=hold_author_reply) as (url, requests):
+                provider_file.write_text(canonical({"endpoint": url, "model": "local-neutral-fixture",
+                                                    "timeout": 15}), encoding="utf-8")
+                sidecar = Sidecar(endpoint, options=[*last_options, "--mode", "manual", "--network"])
+                player = Sidecar(endpoint, options=[*last_options, "--mode", "manual", "--network"])
+                def author_request():
+                    try:
+                        answers.put(sidecar.ask(operation="bake", manual=True))
+                    except Exception as error:
+                        answers.put(error)
+                worker = threading.Thread(target=author_request)
+                worker.start()
+                try:
+                    check(received.wait(10), "Author's real HTTP request never started.")
+                    denied = player.ask(operation="narrate", manual=True)
+                    check(denied["status"] == "shared_budget" and denied["overlay"] is None,
+                          "Play competed past the common last allowance: " + canonical(denied))
+                    check(len(requests) == 1 and player.ask(operation="status")["ledger"]["attempts"] == 0,
+                          "Budget rejection happened after a second HTTP request.")
+                    check(last_budget.status()["charged_or_reserved"]["unresolved"] == 1,
+                          "In-flight allowance was not durably held.")
+                    release.set()
+                    reply = answers.get(timeout=15)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    check(reply["status"] == "draft" and reply["overlay"] is None,
+                          "Authoring automatically adopted content: " + canonical(reply))
+                    draft = reply["draft"]
+                    check(not library.exists(), "Draft became approved automatically.")
+                    check(reply["budget"]["state"] == "settled", "Author's reported usage was not settled.")
+                    evidence["sharedLastAllowance"] = {
+                        "actualVm": True, "independentJsonl": 2, "httpRequests": len(requests),
+                        "authorStatus": reply["status"], "playStatus": denied["status"],
+                        "account": last_budget.status(), "cloudRequests": 0}
+                finally:
+                    release.set()
+                    worker.join(timeout=16)
+                    player.close()
+                    sidecar.close()
+                    sidecar = None
             approve(draft, draft["draft_id"], library)
             # The server is now closed; even --network cannot activate offline mode.
             sidecar = Sidecar(endpoint, options=[*base_options, "--mode", "offline", "--network"])
