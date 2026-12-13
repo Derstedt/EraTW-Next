@@ -42,14 +42,31 @@ def run(project, window=None):
             # Keep the temp root alive until Godot exits; don't run self-input.
             subprocess.run(args, cwd=project, check=True)
             return
-        completed = subprocess.run([*args, "--next-w1-movement-test"],
-                                   cwd=project, capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=60)
-        print(completed.stdout)
-        print(completed.stderr)
-        completed.check_returncode()
-        if "ERATW_W1_MOVEMENT:PASS" not in completed.stdout or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr:
-            raise RuntimeError("Did not obtain a real workbench movement result.")
+        def phase(flag, marker):
+            completed = subprocess.run([*args, flag], cwd=project, capture_output=True,
+                                       text=True, encoding="utf-8", errors="replace", timeout=60)
+            print(completed.stdout)
+            print(completed.stderr)
+            completed.check_returncode()
+            records = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
+            if len(records) != 1 or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr or "ERATW_W1_RESTORE:FAIL" in completed.stderr:
+                raise RuntimeError("Did not obtain a real workbench state from " + flag)
+            return json.loads(records[0])
+
+        saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
+        save_files = sorted(game.rglob("save01.*"))
+        if not save_files or not any(p.stat().st_size for p in save_files):
+            raise RuntimeError("The first original host did not produce a native save.")
+        originals = {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in save_files}
+        # subprocess.run has reaped the first Godot process before the next starts.
+        restored = phase("--next-w1-reload-test=" + saved["decision"], "ERATW_W1_RESTORED:")
+        if restored["session"] == saved["session"] or restored["decision"] == saved["decision"]:
+            raise RuntimeError("The second process reused the first session or decision.")
+        if restored["position"] != saved["position"] or restored["people"] != saved["people"]:
+            raise RuntimeError("Observed location, time, target or visible character state did not restore.")
+        if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
+            raise RuntimeError("Native load changed the save files.")
+        print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 
 if __name__ == "__main__":

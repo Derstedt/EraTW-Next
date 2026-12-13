@@ -101,3 +101,10 @@ Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not
 touch it.
+
+The headless W1 check also saves using the original fixture menu, closes
+the first Godot process, and opens a separate process against the same
+isolated game copy. After an original **Load**, it checks the map and
+people views against the saved native observation and verifies that load
+left the native save bytes unchanged. No new save controller or file
+format is involved.

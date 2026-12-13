@@ -7,17 +7,19 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private Button W1Button(string name) => FindChild(name, true, false) as Button
+        ?? throw new InvalidOperationException("Missing W1 workbench control: " + name);
+
+    private void PressW1Button(Button button)
+    {
+        AssertNative(button.IsVisibleInTree() && !button.Disabled, button.Name + " is not available.");
+        button.GrabFocus();
+        foreach (var down in new[] { true, false })
+            GetWindow().PushInput(new InputEventKey { Keycode = Key.Enter, Pressed = down }, true);
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
-        Button ButtonByName(string name) => FindChild(name, true, false) as Button
-            ?? throw new InvalidOperationException("Missing native movement workbench control: " + name);
-        void Press(Button button)
-        {
-            AssertNative(button.IsVisibleInTree() && !button.Disabled, button.Name + " is not available.");
-            button.GrabFocus();
-            foreach (var down in new[] { true, false })
-                GetWindow().PushInput(new InputEventKey { Keycode = Key.Enter, Pressed = down }, true);
-        }
         try
         {
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
@@ -25,25 +27,25 @@ public partial class NextWorkbench
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
-            Press(ButtonByName("WorldOpen"));
+            PressW1Button(W1Button("WorldOpen"));
             var current = NextBridge.Latest;
             AssertNative(current?.DecisionId == map.DecisionId && current.Region?.Current?.Room == 53,
                 "Opening the atlas consumed input or predicted movement.");
             var ambiguous = map.Region!.Candidates.Where(c => !c.Unambiguous).ToArray();
-            AssertNative(ambiguous.Length == 2 && !ButtonByName("ConfirmWorldExit").IsVisibleInTree() &&
+            AssertNative(ambiguous.Length == 2 && !W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 ambiguous.All(c => FindChild($"List_native_{c.ChoiceIndex}", true, false) is null),
                 "Same native value produced an unsafe selectable exit.");
             var exit = map.Region.Candidates.Single(c => c.Value == "22");
-            Press(ButtonByName($"List_native_{exit.ChoiceIndex}"));
+            PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
             AssertNative(NextBridge.Latest?.Region?.Current?.Room == 53 && NextBridge.Latest?.Receipt == map.Receipt,
                 "Inspecting the exit consumed input.");
-            Press(ButtonByName("CancelWorldExit"));
-            AssertNative(!ButtonByName("ConfirmWorldExit").IsVisibleInTree() &&
+            PressW1Button(W1Button("CancelWorldExit"));
+            AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
-            Press(ButtonByName($"List_native_{exit.ChoiceIndex}"));
+            PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
             // Submit once just after a verified harmless timer redraw, not by retrying.
             await WaitFor(f => f.DecisionId == map.DecisionId && f.RequestId != map.RequestId);
-            Press(ButtonByName("ConfirmWorldExit"));
+            PressW1Button(W1Button("ConfirmWorldExit"));
             var encounter = await WaitFor(f => f.Region?.Movement?.Progress == "in-progress");
             await WaitForPresentationAsync(encounter);
             AssertNative(encounter.Region?.Current?.Room == 53 && encounter.SessionId == first.SessionId &&
@@ -52,23 +54,23 @@ public partial class NextWorkbench
             EmueraThread.instance.Input("1", true);
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
-            Press(ButtonByName("InlineNativeToggle"));
+            PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
-            Press(ButtonByName("WorldPeople"));
-            Press(ButtonByName("WorldOriginal"));
+            PressW1Button(W1Button("WorldPeople"));
+            PressW1Button(W1Button("WorldOriginal"));
             EmueraThread.instance.Input("500", true);
             var targetMenu = await WaitFor(f => f.FunctionName == "TARGET_CHANGE" && f.RequestId >= 0 &&
                 f.Region?.Candidates.Any(c => c.Kind == "target" && c.Character == 1) == true);
             await WaitForPresentationAsync(targetMenu);
-            Press(ButtonByName("InlineNativeToggle"));
+            PressW1Button(W1Button("InlineNativeToggle"));
             var gardener = targetMenu.Region!.People.Single(p => p.Index == 1 && p.Name == "Gardener");
-            Press(_worldRoster!.Entry(gardener.Id));
+            PressW1Button(_worldRoster!.Entry(gardener.Id));
             AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
                 NextBridge.Latest?.RequestId == targetMenu.RequestId, "Viewing a real projected actor advanced the VM.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
-            Press(ButtonByName("ConfirmWorldTarget"));
+            PressW1Button(W1Button("ConfirmWorldTarget"));
             var chosen = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId != targetMenu.RequestId &&
                 f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == gardener.Id && p.IsTarget) == true);
             await WaitForPresentationAsync(chosen);
@@ -78,7 +80,7 @@ public partial class NextWorkbench
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;
             AssertNative(NextBridge.Latest?.RequestId == chosen.RequestId, "Choosing the target also ran a command.");
-            Press(ButtonByName("ConfirmObservedConversation"));
+            PressW1Button(W1Button("ConfirmObservedConversation"));
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
                 f.RequestId != chosen.RequestId && f.FunctionName == "MENU" &&
                 f.Region?.Action is { Function: "COM300", Progress: "function-returned" });
@@ -87,11 +89,12 @@ public partial class NextWorkbench
                 ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
-            Press(ButtonByName("InlineNativeToggle"));
-            Press(ButtonByName("WorldBack"));
+            PressW1Button(W1Button("InlineNativeToggle"));
+            PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
             GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true");
+            await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }
         catch (Exception error)

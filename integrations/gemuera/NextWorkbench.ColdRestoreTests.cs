@@ -1,0 +1,81 @@
+#nullable enable
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private static string W1ObservedSnapshot(NativeFrame frame)
+    {
+        var region = frame.Region ?? throw new InvalidOperationException("No H04 observation.");
+        var position = region.Current ?? throw new InvalidOperationException("No observed position.");
+        return JsonSerializer.Serialize(new
+        {
+            session = frame.SessionId,
+            decision = frame.DecisionId,
+            position,
+            // A person ID carries the live session; only the actual observed
+            // slot, name, target and public-to-this-menu fields persist.
+            people = region.People.Select(p => new
+            {
+                p.Index, p.Number, p.Name, p.IsTarget,
+                fields = p.Fields.Select(f => new { f.Variable, f.Indices, f.Value, f.Unit }),
+            }),
+        });
+    }
+
+    private async Task SaveW1WorldAsync(NativeFrame before)
+    {
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("600", true);
+        var saved = await WaitFor(f => f.SessionId == before.SessionId && f.RequestId != before.RequestId &&
+            f.RequestId >= 0 && f.FunctionName == "MENU" && f.Receipt is { Value: "600", Outcome: "handled" });
+        await WaitForPresentationAsync(saved);
+        AssertNative(saved.Region?.Current?.Room == 22 &&
+            saved.Region.People.Any(p => p.IsTarget && p.Name == "Gardener"),
+            "Original save did not follow the completed workbench trip.");
+        GD.Print("ERATW_W1_SAVED:" + W1ObservedSnapshot(saved));
+    }
+
+    private async Task TestColdRestoreWorkbenchAsync(string oldDecision)
+    {
+        try
+        {
+            var fresh = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 &&
+                f.RequestId >= 0);
+            await WaitForPresentationAsync(fresh);
+            AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
+                fresh.Region.Movement is null && fresh.Region.Action is null,
+                "Second process did not open the original fresh-game menu.");
+            PressW1Button(W1Button("WorldOpen"));
+            PressW1Button(W1Button("WorldOriginal"));
+            AssertNative(!NextBridge.Choose(oldDecision, "300"), "A previous process's decision could be submitted.");
+            EmueraThread.instance.Input("601", true);
+            var restored = await WaitFor(f => f.SessionId == fresh.SessionId && f.RequestId >= 0 &&
+                f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
+            await WaitForPresentationAsync(restored);
+            AssertNative(restored.Region!.Movement is null && restored.Region.Action is null,
+                "A native load retained a previous movement or conversation fact.");
+            PressW1Button(W1Button("InlineNativeToggle"));
+            AssertNative(_worldAtlas is { Visible: true } atlas &&
+                atlas.GetChildren().OfType<Label>().Any(label => label.Text.Contains("Riverside", StringComparison.Ordinal)),
+                "The loaded location did not reach the existing explorer.");
+            PressW1Button(W1Button("WorldPeople"));
+            var target = restored.Region.People.Single(p => p.IsTarget);
+            PressW1Button(_worldRoster!.Entry(target.Id));
+            AssertNative(_worldRoster.InspectedName == "Gardener" && target.Id.StartsWith(
+                restored.SessionId.ToString("N"), StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == restored.RequestId, "Restored roster did not use the new session.");
+            GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
+            await CloseAsync(0);
+        }
+        catch (Exception error)
+        {
+            GD.PushError("ERATW_W1_RESTORE:FAIL " + error);
+            await CloseAsync(1);
+        }
+    }
+}
