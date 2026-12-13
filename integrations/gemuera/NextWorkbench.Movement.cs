@@ -274,6 +274,8 @@ public partial class NextWorkbench
             _worldRoster.InspectionChanged += UpdateTargetAction;
             BuildOtherNativeOptions(_worldRoster);
         }
+        var target = observed.People.Where(p => p.IsTarget).Take(2).ToArray() is [var uniqueTarget]
+            ? uniqueTarget.Id : null;
         _worldRoster.Present(frame.SessionId, observed.People.Select(p =>
         {
             var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
@@ -284,8 +286,7 @@ public partial class NextWorkbench
             // Their return-time target is not the identity at buffer append.
             return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null,
                 detail.Length == 0 ? null : detail, ProjectObservedRelationships(p));
-        }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id,
-            OriginalW1PortraitActor(frame, observed));
+        }).ToArray(), target, OriginalW1PortraitActor(frame, observed));
         ShareExplorationBackdrop(_localBackdrop.Texture);
     }
 

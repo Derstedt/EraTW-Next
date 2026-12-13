@@ -189,7 +189,7 @@ public partial class NextPeoplePanel : VBoxContainer
             if (!_buttons.TryGetValue(person.Id, out var row))
             {
                 string id = person.Id;
-                row = new Button { Alignment = HorizontalAlignment.Left,
+                row = new Button { Alignment = HorizontalAlignment.Left, ClipText = true,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
                 _rows.Apply(row, id == InspectedId);
                 row.Pressed += () =>
@@ -204,10 +204,23 @@ public partial class NextPeoplePanel : VBoxContainer
             }
             if (row.GetIndex() != index) _roster.MoveChild(row, index);
             index++;
-            row.Text = person.Role is { Length: > 0 } context ? $"{person.Name}  ·  {context}" : person.Name;
-            row.AccessibilityName = "查看 " + row.Text;
+            UpdateRowIdentity(person, row);
         }
         RefreshDetails();
+    }
+
+    private void UpdateRowIdentity(SeenPerson person, Button row)
+    {
+        bool viewed = person.Id == InspectedId;
+        bool target = person.Id == _nativeTarget;
+        string name = person.Role is { Length: > 0 } role ? $"{person.Name}  ·  {role}" : person.Name;
+        // Keep both meanings readable even when the original name is long.
+        // The control is still a single read-only inspection button.
+        var label = (target ? "互动目标 · " : "") + (viewed ? "查看中 · " : "") + name;
+        if (row.Text != label) row.Text = label;
+        row.AccessibilityName = "查看 " + name;
+        row.AccessibilityDescription = target ? (viewed ? "互动目标、查看中" : "互动目标")
+            : viewed ? "查看中" : "";
     }
 
     private void RefreshDetails()
@@ -230,7 +243,10 @@ public partial class NextPeoplePanel : VBoxContainer
         if (_paintedSelection != InspectedId)
         {
             foreach (var entry in _buttons.Where(entry => entry.Key == InspectedId || entry.Key == _paintedSelection))
+            {
                 _rows.Apply(entry.Value, entry.Key == InspectedId);
+                if (_visible.TryGetValue(entry.Key, out var person)) UpdateRowIdentity(person, entry.Value);
+            }
             _paintedSelection = InspectedId;
         }
     }

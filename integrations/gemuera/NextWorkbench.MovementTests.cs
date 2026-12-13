@@ -716,6 +716,10 @@ public partial class NextWorkbench
                 "Person row inherits unreadable text on a dark surface.");
             RequireW1Portrait(false, targetMenu);
             PressW1Button(gardenerButton);
+            AssertNative(gardenerButton.Text.StartsWith("查看中 · Gardener", StringComparison.Ordinal) &&
+                gardenerButton.AccessibilityDescription == "查看中" && gardenerButton.HasFocus() &&
+                !gardenerButton.Text.Contains("互动目标", StringComparison.Ordinal),
+                "The roster did not explicitly distinguish read-only inspection from a native target.");
             RequireW1Portrait(true, targetMenu);
             await TestW1PortraitLayoutAsync(targetMenu);
             TestW1ReducedMotion(targetMenu);
@@ -746,6 +750,9 @@ public partial class NextWorkbench
                 _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal) &&
                 _worldStatus.Text == confirmedTarget + "：Gardener。",
                 "Target change was not an authoritative one-time native choice.");
+            AssertNative(gardenerButton.Text.StartsWith("互动目标 · 查看中 · Gardener", StringComparison.Ordinal) &&
+                gardenerButton.AccessibilityDescription == "互动目标、查看中",
+                "The authoritative target and the inspection could not coexist on one visible row.");
             AssertNative(relation!.Text.Contains("信任：7", StringComparison.Ordinal),
                 "Confirmed native target did not expose its observed trust on the same person's card.");
             RequireW1UnattributedPersonOutput(chosen);
@@ -756,6 +763,21 @@ public partial class NextWorkbench
                 _departureStatus.Text.Contains("正在查看：Visitor", StringComparison.Ordinal),
                 "Inspecting another person reused the former relationship values or consumed input.");
             RequireW1UnattributedPersonOutput(chosen);
+            var rosterSize = GetWindow().Size;
+            foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+            {
+                GetWindow().Size = size;
+                for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(gardenerButton.Text == "互动目标 · Gardener" &&
+                    gardenerButton.AccessibilityDescription == "互动目标" &&
+                    otherButton.Text == "查看中 · Visitor" && otherButton.AccessibilityDescription == "查看中" &&
+                    otherButton.HasFocus() && gardenerButton.ClipText && otherButton.ClipText &&
+                    otherButton.GetGlobalRect().Size.X <= _worldShell.Size.X &&
+                    NextBridge.Latest?.RequestId == chosen.RequestId && NextBridge.Latest?.Receipt == chosen.Receipt,
+                    $"The actual target and inspected rows were conflated or lost keyboard focus at {size}.");
+            }
+            GetWindow().Size = rosterSize;
+            GD.Print("ERATW_W1_ROSTER_ROLES:PASS originalTarget=true inspectionSeparate=true keyboard=true sameWait=true twoSizes=true");
             await TestW1NativeMenuScopeAsync(chosen, other.Id);
             PressW1Button(gardenerButton);
             RequireW1UnattributedPersonOutput(chosen);
