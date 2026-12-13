@@ -13,13 +13,17 @@
 | 熟悉 ERB／口上创作 | 事件梳理、真实使用场景、编辑体验验收、兼容用例 | 把有作者限制的作品直接上传 |
 | 不编程 | 授权整理、错误报告、招募文案、UI 测试、教程试读 | 不需要硬写代码来“证明参与” |
 
-具体可接任务见[任务目录](TASK_CATALOG.md)与 GitHub Issues。任务编号不是固定职位。
+[任务目录](TASK_CATALOG.md)只列初始状态。用工作包号在 [Issues](https://github.com/Derstedt/EraTW-Next/issues) 中搜索，别把它当作 Issue 编号。例如 `T18` 对应的是 [#6](https://github.com/Derstedt/EraTW-Next/issues/6)，不是 #18。
+
+**标题写着 Ready 就能领吗？** 先看正文状态、Assignees（负责人）、最新评论和关联 PR。
+即使没人被指派，已有认领评论、进行中的分支或已交付的 PR 也不能重复开工。
+记录相互矛盾时在原 Issue 询问，没有合适任务时不要从目录自行占位。
 
 ## 第一轮贡献的操作
 
-1. 注册／登录 GitHub，打开仓库 Issues，选择 Ready 且未认领的任务。
-2. 按 SOP 评论认领。看不懂验收标准先说明，维护者应协助拆小，而不是让你猜。
-3. 有写权限：建立任务分支。没有写权限：先 Fork，再 clone 自己的 Fork。
+1. 选一个 Ready 且无人认领的任务。先说清「只改什么、做哪一步、看到什么算通过」；不确定就先问。
+2. 有写权限就 clone 主仓库，否则先 Fork 再 clone 自己的 Fork。记下主仓库最新 `main` 的提交号（基准 SHA）。
+3. 再查最新评论，按[协作 SOP](COLLABORATION_SOP.md) 的模板评论认领。有写权限就自行指派并登记；否则等维护者确认。认领后从该基准建任务分支。
 4. 只改任务范围；本地验证；提交；推送自己的分支；打开 Draft PR。
 5. 贴上实际命令、结果和不确定之处。回应审查，合并后在 Issue 收尾。
 
@@ -34,12 +38,31 @@ cd EraTW-Next
 git status
 git switch main
 git pull --ff-only
+git rev-parse HEAD
+```
+
+把最后一行命令输出的完整 SHA 和拟用分支名填进认领评论。完成认领后再继续，下面两处 `docs/Txx-clear-purpose` 换成同一个实际分支名。
+
+```sh
 git switch -c docs/Txx-clear-purpose
+```
+
+编辑并保存任务文件，再从仓库根目录运行检查。示例只改新人指南，请把 `git add` 后的路径换成自己实际修改的文件。
+
+```sh
 python tools/check_repo.py
 python -m unittest discover -s tests -v
+git status --short
 git diff
-# 把下行替换成你实际修改的路径，不要无脑 git add .
 git add docs/ONBOARDING.md
+# 未跟踪的新文件不会出现在上面的 git diff 中；在这里核对所有将提交的内容
+git diff --cached
+```
+
+正常情况下，仓库检查显示 `PASS`，单元测试列出测试数并以 `OK` 结束。若失败，保留报错并在 Draft PR 中说明。
+核对暂存差异只有本任务的改动后，替换示例提交说明，再提交并推送：
+
+```sh
 git commit -m "docs: clarify contributor onboarding"
 git push -u origin docs/Txx-clear-purpose
 ```
