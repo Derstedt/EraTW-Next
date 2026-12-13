@@ -10,6 +10,7 @@ from tools.authoring.document import AuthoringError
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
 from .context import Context, Slot, live_guard, parse_json, validate_output
+from .execution import ExecutionSelection, capture_execution
 from .library import lookup, make_draft
 from .providers import Provider, ProviderFailure, request_body
 
@@ -62,7 +63,10 @@ class HybridRuntime:
         return response["frame"]
 
     @staticmethod
-    def _result(frame, status, **extra):
+    def _result(frame, status, *, context: Context | None = None, **extra):
+        if context is not None and context.execution is not None:
+            extra.update(execution=context.execution, placement="supplement-after-native-event",
+                         native_output=parse_json(context.dynamic)["native_output"])
         return {"status": status, "guard": live_guard(frame),
                 "original": frame.get("Lines", []), "overlay": None,
                 "effects": "none", **extra}
@@ -71,7 +75,8 @@ class HybridRuntime:
         latest = self._observe()
         if cancel is not None and cancel.is_set():
             return False, latest
-        self.catalog.document(context.slot.path, context.slot.revision)
+        for path, revision in context.source_versions or ((context.slot.path, context.slot.revision),):
+            self.catalog.document(path, revision)
         return live_guard(latest) == context.guard and not latest.get("Ended"), latest
 
     @staticmethod
@@ -132,7 +137,8 @@ class HybridRuntime:
 
     def step(self, slot: Slot | None = None, *, namespace: str = "", character_notes: str = "",
              memory: str = "", manual: bool = False, action: bool = False,
-             bake: bool = False, retry: bool = False, cancel=None) -> dict:
+             bake: bool = False, retry: bool = False, cancel=None,
+             execution: ExecutionSelection | None = None) -> dict:
         if not self._lock.acquire(blocking=False):
             return {"status": "busy", "overlay": None, "effects": "none"}
         frame = {}
@@ -148,68 +154,89 @@ class HybridRuntime:
                 return self._result(frame, "cancelled")
             if slot is None or self.catalog is None:
                 return self._result(frame, "unbound_slot")
-            context = Context.capture(self.catalog, frame, slot, namespace=namespace,
-                                      character_notes=character_notes, memory=memory)
+            if execution is not None and (action or bake):
+                return self._result(frame, "execution_is_narration_only")
+            if execution is None:
+                context = Context.capture(self.catalog, frame, slot, namespace=namespace,
+                                          character_notes=character_notes, memory=memory)
+            else:
+                context = capture_execution(self.native, self.catalog, frame, slot, execution,
+                                            namespace=namespace, character_notes=character_notes, memory=memory)
+                protected = {"original": "original_preferred", "intentional-silence": "author_silence",
+                             "explicit-refusal": "author_refusal", "unknown": "coverage_unknown"}
+                disposition = context.execution["coverage"]
+                if slot.coverage == "silent":
+                    return self._result(frame, "author_silence", context=context)
+                if disposition in protected:
+                    return self._result(frame, protected[disposition], context=context)
+                valid, frame = self._current(context, cancel)
+                if not valid:
+                    return self._result(frame, "stale", context=context)
             task = "decision" if action else "authoring" if bake else "narration"
+            def finish(current_frame, status, **extra):
+                return self._result(current_frame, status, context=context, **extra)
+
             if bake and (not manual or not slot.bake or self.policy.mode == "offline"):
-                return self._result(frame, "authoring_not_authorized")
+                return finish(frame, "authoring_not_authorized")
             # Offline mode disables *all* model/control activity, even with credentials.
             if action:
                 if self.policy.mode == "offline":
-                    return self._result(frame, "offline")
+                    return finish(frame, "offline")
                 allowed = ((slot.actor == "npc" and self.policy.npc_choices) or
                            (slot.actor == "player" and self.policy.player_choices and manual))
                 permit = self._permit(frame, slot)
                 if not allowed or not frame.get("Choices") or permit is None:
-                    return self._result(frame, "control_not_authorized")
+                    return finish(frame, "control_not_authorized")
                 if permit.get("Submitted") or permit.get("Started") or frame["InputControl"].get("Pending"):
-                    return self._result(frame, "already_attempted")
+                    return finish(frame, "already_attempted")
             elif not bake:
-                if slot.coverage == "silent" and not manual:
-                    return self._result(frame, "author_silence")
+                if context.execution is None and slot.coverage == "silent" and not manual:
+                    return finish(frame, "author_silence")
                 if self.library is not None:
                     saved = lookup(context, self.library)
                     if saved is not None:
                         valid, current = self._current(context, cancel)
-                        return self._result(current, "library" if valid else "stale",
+                        return finish(current, "library" if valid else "stale",
                                             overlay=saved if valid else None)
                 if not retry and self._last and self._last[:2] == (context.guard, context.key):
-                    return self._result(frame, "session_reuse", overlay=self._last[2])
+                    valid, current = self._current(context, cancel)
+                    return finish(current, "session_reuse" if valid else "stale",
+                                  overlay=self._last[2] if valid else None)
                 if self.policy.mode == "offline":
-                    return self._result(frame, "offline_miss")
+                    return finish(frame, "offline_miss")
                 should_generate = manual or (
-                    self.policy.mode == "gaps" and slot.coverage in {"empty", "sparse"})
+                    self.policy.mode == "gaps" and (context.execution is not None or slot.coverage in {"empty", "sparse"}))
                 if not should_generate:
-                    return self._result(frame, "original_preferred")
+                    return finish(frame, "original_preferred")
             if self._attempted.get(task) == context.guard and not (retry and manual and not action):
-                return self._result(frame, "already_attempted")
+                return finish(frame, "already_attempted")
             try:
                 output, usage = self._ask(context, task)
             except ProviderFailure as exc:
-                return self._result(frame, exc.code, usage=exc.usage)
+                return finish(frame, exc.code, usage=exc.usage)
             valid, current = self._current(context, cancel)
             if not valid:
-                return self._result(current, "cancelled" if cancel is not None and cancel.is_set()
+                return finish(current, "cancelled" if cancel is not None and cancel.is_set()
                                     else "stale", usage=usage)
             if action:
                 if output["choice"] is None:
-                    return self._result(current, "native_default", usage=usage)
+                    return finish(current, "native_default", usage=usage)
                 # Marked attempted before sending. A lost reply is not permission to retry.
                 try:
                     result = self.native.request("agent_choose", context=frame["DecisionId"],
                                                  value=output["choice"], permit=permit["Id"])
                 except (OSError, ValueError):
-                    return self._result(current, "delivery_unknown", effects="unknown", usage=usage)
+                    return finish(current, "delivery_unknown", effects="unknown", usage=usage)
                 if not result.get("ok"):
-                    return self._result(current, "native_rejected", usage=usage)
-                return self._result(current, "queued" if result.get("queued") else "native_rejected",
+                    return finish(current, "native_rejected", usage=usage)
+                return finish(current, "queued" if result.get("queued") else "native_rejected",
                                     effects="pending" if result.get("queued") else "none",
                                     usage=usage, native=result)
             if not bake:
                 self._last = (context.guard, context.key, output)
             draft = make_draft(context, output, model=self.provider.config.model,
                                wire=self.provider.config.wire, baked=bake)
-            return self._result(current, "draft" if bake else "generated",
+            return finish(current, "draft" if bake else "generated",
                                 overlay=None if bake else output, draft=draft, usage=usage)
         except (AuthoringError, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
             # Operational errors remain visible; programming errors are not swallowed.

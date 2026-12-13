@@ -112,18 +112,13 @@ class Context:
     frame: dict
     reuse_key: str | None = None
     reuse_facts: str = ""
+    source_versions: tuple[tuple[str, str], ...] = ()
+    execution: dict | None = None
 
     @classmethod
     def capture(cls, catalog: Catalog, frame: dict, slot: Slot, *, namespace: str,
                 character_notes: str = "", memory: str = "") -> "Context":
-        if not isinstance(namespace, str) or not namespace:
-            raise ValueError("An explicit local save/content namespace is required.")
-        if not isinstance(character_notes, str) or not isinstance(memory, str):
-            raise ValueError("Character notes and memory must be text.")
-        if not isinstance(frame, dict) or frame.get("Ended") or frame.get("Error"):
-            raise AuthoringError("state", "No healthy live native snapshot.")
-        if not isinstance(frame.get("SessionId"), str) or not frame.get("DecisionId"):
-            raise AuthoringError("state", "Native identity is unavailable.")
+        cls.validate_identity(frame, namespace, character_notes, memory)
         if frame.get("FunctionName", "").casefold() != slot.function.casefold():
             raise AuthoringError("scope", "This is not the installed decision/presentation slot.")
         source = frame.get("SourceFile", "").replace("\\", "/")
@@ -136,13 +131,8 @@ class Context:
             matches = candidates == [slot.path]
         if not matches:
             raise AuthoringError("scope", "The native source path does not match the installed slot.")
-        doc = catalog.document(slot.path, slot.revision)
+        doc, item, references = cls.source_binding(catalog, slot)
         functions = doc.functions()
-        selected = [f for f in functions if f["name"].casefold() == slot.function.casefold()
-                    and f["occurrence"] == slot.occurrence]
-        if len(selected) != 1:
-            raise AuthoringError("scope", "The selected source function is missing or ambiguous.")
-        item = selected[0]
         # Lexical location is provenance, not an independent condition evaluator.
         line = frame.get("SourceLine")
         end_line = next((f["line"] for f in functions if f["start"] == item["end"]), None)
@@ -158,15 +148,6 @@ class Context:
         facts = {"world": world, "native_text": frame.get("Lines", []),
                  "choices": frame.get("Choices", []), "input_type": frame.get("InputType"),
                  "memory": memory}
-        references = []
-        for start, end in slot.references:
-            if not item["start"] <= start < end <= item["end"]:
-                raise AuthoringError("scope", "Reference bytes lie outside this source function.")
-            # Decode untouched prefixes too: a continuation byte cannot become a
-            # plausible standalone old-codepage excerpt by dropping its lead byte.
-            doc.data[doc.bom_length:start].decode(doc.encoding)
-            text = doc.data[start:end].decode(doc.encoding)
-            references.append({"start": start, "end": end, "text": text})
         # Runtime needs what the original VM actually displayed, not every unexecuted
         # branch in a potentially huge ERB function. Source hashes are still checked.
         # Authors can deliberately include exact relevant reference spans.
@@ -192,6 +173,37 @@ class Context:
         return cls(slot, namespace, stable, dynamic, key, guard, json.loads(canonical(frame)),
                    reuse_key, canonical(reuse_facts))
 
+    @staticmethod
+    def validate_identity(frame: dict, namespace: str, character_notes: str, memory: str) -> None:
+        if not isinstance(namespace, str) or not namespace:
+            raise ValueError("An explicit local save/content namespace is required.")
+        if not isinstance(character_notes, str) or not isinstance(memory, str):
+            raise ValueError("Character notes and memory must be text.")
+        if not isinstance(frame, dict) or frame.get("Ended") or frame.get("Error"):
+            raise AuthoringError("state", "No healthy live native snapshot.")
+        if not isinstance(frame.get("SessionId"), str) or not frame.get("DecisionId"):
+            raise AuthoringError("state", "Native identity is unavailable.")
+
+    @staticmethod
+    def source_binding(catalog: Catalog, slot: Slot):
+        doc = catalog.document(slot.path, slot.revision)
+        functions = doc.functions()
+        selected = [f for f in functions if f["name"].casefold() == slot.function.casefold()
+                    and f["occurrence"] == slot.occurrence]
+        if len(selected) != 1:
+            raise AuthoringError("scope", "The selected source function is missing or ambiguous.")
+        item = selected[0]
+        references = []
+        for start, end in slot.references:
+            if not item["start"] <= start < end <= item["end"]:
+                raise AuthoringError("scope", "Reference bytes lie outside this source function.")
+            # Decode untouched prefixes too: a continuation byte cannot become a
+            # plausible standalone old-codepage excerpt by dropping its lead byte.
+            doc.data[doc.bom_length:start].decode(doc.encoding)
+            text = doc.data[start:end].decode(doc.encoding)
+            references.append({"start": start, "end": end, "text": text})
+        return doc, item, references
+
     def prompt(self, task: str) -> tuple[str, str, str]:
         if task not in {"narration", "decision", "authoring"}:
             raise ValueError("Unknown AI task.")
@@ -202,7 +214,8 @@ class Context:
 def live_guard(frame: dict) -> str:
     return digest({k: frame.get(k) for k in (
         "SessionId", "DecisionId", "Lines", "World", "Receipt", "SourceFile",
-        "SourceLine", "FunctionName", "Ended", "Error", "InputActor", "InputControl")})
+        "SourceLine", "FunctionName", "Ended", "Error", "InputActor", "InputControl",
+        "Region", "Kojo")})
 
 
 def validate_output(value: Any, task: str, context: Context) -> dict:

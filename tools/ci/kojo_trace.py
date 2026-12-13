@@ -80,11 +80,15 @@ def fragments(records):
             yield text, span["Context"], span
 
 
-def run_one(project: Path, enabled: bool):
+def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
     with tempfile.TemporaryDirectory(prefix="next-kojo-") as name:
         folder = Path(name)
         game, originals, profile, watch = prepare(project, folder, enabled)
         endpoint, log = folder/"endpoint.json", folder/"host.log"
+        probe = None
+        if exercise_ai and enabled:
+            from tools.ci.ai_kojo import KojoAIProbe
+            probe = KojoAIProbe(folder, game, profile, endpoint)
         with log.open("w", encoding="utf-8") as output:
             host = subprocess.Popen([os.environ["GODOT_BIN"], "--headless", "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root="+str(game),
@@ -205,6 +209,8 @@ def run_one(project: Path, enabled: bool):
                 results.append({"mode": mode, "text": texts, "world": ready["World"],
                                 "position": ready["Region"]["Current"],
                                 "spirit": field(ready, 0, "BASE", 1)})
+                if probe is not None:
+                    probe.event(client, ready, rows, mode)
                 if not enabled:
                     check(all(not r.get("Kojo") and not r.get("KojoSpans") for r in rows), "Disabled trace emitted metadata.")
                     continue
@@ -286,6 +292,18 @@ def run_one(project: Path, enabled: bool):
                 finally:
                     catalog.close()
                 check(len(seen) > 20, "Source joins did not cover the actual route.")
+                if probe is not None:
+                    def restore_for_late_reply():
+                        previous_session = ready["SessionId"]
+                        check(client.request("restart").get("completed"), "Real restart failed during model request.")
+                        fresh = wait(lambda f: f["SessionId"] != previous_session and f["FunctionName"] == "MENU")
+                        choose(fresh, 601)
+                        loaded = wait(lambda f: f["FunctionName"] == "MENU" and f["RequestId"] != fresh["RequestId"])
+                        check(loaded["Region"]["Action"] is None and
+                              loaded["Region"]["Current"] == saved["Region"]["Current"],
+                              "Original LOAD retained future action or lost saved position.")
+                        return loaded
+                    ready = probe.after_route(restore_for_late_reply)
                 bad = json.loads(profile.read_text(encoding="utf-8"))
                 bad["Kojo"]["Annotations"][0]["Voice"] = "invalid-role"
                 profile.write_text(json.dumps(bad), encoding="utf-8")
@@ -302,7 +320,8 @@ def run_one(project: Path, enabled: bool):
                     "sourceUnchanged": True, "observeMs": timing,
                     "observeMedianMs": statistics.median(timing),
                     "sourceJoins": len(seen) if enabled else 0,
-                    "invalidAnnotationNativeFallback": enabled}
+                    "invalidAnnotationNativeFallback": enabled,
+                    "ai": probe.report() if probe is not None else None}
         finally:
             try:
                 if host.poll() is None and client:
@@ -325,8 +344,8 @@ def run_one(project: Path, enabled: bool):
                   ("nativeStopped", "processingStopped", "readerReleased")), "Shutdown unverified.")
 
 
-def run(project: Path):
-    on = run_one(project.resolve(), True)
+def run(project: Path, *, exercise_ai: bool = False):
+    on = run_one(project.resolve(), True, exercise_ai=exercise_ai)
     off = run_one(project.resolve(), False)
     check(on["results"] == off["results"], "Observation changed native text, RNG, predicate count or settlement.")
     report = {"actualVm": True, "scope": "original H07 only; no private game / model / physical UI",
@@ -338,4 +357,6 @@ def run(project: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
-    run(parser.parse_args().project)
+    parser.add_argument("--ai", action="store_true", help="Exercise existing AI JSONL on the same original route.")
+    args = parser.parse_args()
+    run(args.project, exercise_ai=args.ai)

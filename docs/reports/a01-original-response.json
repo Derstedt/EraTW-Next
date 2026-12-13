@@ -1,0 +1,152 @@
+{
+  "producer": "a6ef4cadd527395a3d803bb4e6bf7dad0d29774d",
+  "run": 49069898533,
+  "note": "Actual original VM / JSONL response field projection; only the legacy current-screen original backlog is omitted. Full response is in the CI artifact. Expired identities cannot be replayed; local fixture model, no cloud.",
+  "selection": {
+    "session": "322f5d34-df3a-477a-bf7d-70f35506445a",
+    "epoch": 3,
+    "root": 47,
+    "command_request": 44,
+    "first": 453
+  },
+  "request_body_bytes": 4493,
+  "omitted_response_fields": [
+    "original"
+  ],
+  "response_projection": {
+    "draft": {
+      "draft_id": "a493fc2931571a6651f03a192ec13676ae8baedc297660c198c3411fe1c5bf4d",
+      "effects": "none",
+      "format": "eratw-approved-narration/1-experimental",
+      "key": "1df017298d31f5361f1b476df961273cfac147865d52b7ec46463205b106c1e3",
+      "kind": "live",
+      "namespace": "original-A01-event-only",
+      "output": {
+        "cues": [],
+        "text": "The sound of the river lingers."
+      },
+      "provenance": {
+        "model": "local-neutral-fixture",
+        "source_revision": "eba68c8fedb13375ec0f99a2980a2be693999e998f7dc8e38e62c6b3335b523e",
+        "wire": "chat"
+      },
+      "slot": {
+        "actor": "narration",
+        "actor_key": "",
+        "bake": false,
+        "coverage": "empty",
+        "cues": [],
+        "function": "KOJO_MESSAGE_SEND",
+        "occurrence": 0,
+        "path": "ERB/KOJO.ERB",
+        "references": [],
+        "reuse_keys": [],
+        "revision": "eba68c8fedb13375ec0f99a2980a2be693999e998f7dc8e38e62c6b3335b523e"
+      }
+    },
+    "effects": "none",
+    "execution": {
+      "call": 47,
+      "coverage": "supplementable",
+      "identity": "65506282f144520b6a69b429a4f62df9061de3bd35e2555a65cc1c6c0977c48a",
+      "output_fragments": 8,
+      "output_utf8_bytes": 1181,
+      "routes": [
+        "author-specific",
+        "unknown"
+      ],
+      "selection": {
+        "command_request": 44,
+        "epoch": 3,
+        "first": 457,
+        "root": 47,
+        "session": "322f5d34-df3a-477a-bf7d-70f35506445a"
+      },
+      "settlement_sequence": 517,
+      "source_count": 2,
+      "source_locations": 44,
+      "unknown_source": false
+    },
+    "guard": "a8bb05b8a8c9881a3f12efc2d1f676386f16008282f8872885d372b84ebf7b55",
+    "native_output": [
+      {
+        "route": "author-specific",
+        "text": "H07_OTHER_CONDITION",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_NARRATOR: The river quietly passes.",
+        "voice": {
+          "character_number": null,
+          "kind": "narrator"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_UNKNOWN: This line has no speaker declaration.",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_WRAP: A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river.",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_RANDOM:5",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_TRANSIENT: This line is removed natively.",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_QUESTION",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      },
+      {
+        "route": "author-specific",
+        "text": "H07_REPLY_THANK",
+        "voice": {
+          "character_number": null,
+          "kind": "unknown"
+        }
+      }
+    ],
+    "overlay": {
+      "cues": [],
+      "text": "The sound of the river lingers."
+    },
+    "placement": "supplement-after-native-event",
+    "status": "generated",
+    "usage": {
+      "cached": 80,
+      "elapsed_ms": 11.377000000010185,
+      "input": 120,
+      "output": 10,
+      "reported": true,
+      "written": null
+    }
+  }
+}
