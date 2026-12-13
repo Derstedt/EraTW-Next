@@ -217,6 +217,7 @@ public partial class NextWorkbench
     private void ComposeBackdrop()
     {
         var texture = _localBackdrop.Texture;
+        ShareExplorationBackdrop(texture);
         _fallbackBackdrop.Visible = texture is null;
         LayoutBackdropNotice();
         var size = _sceneStage.Size;

@@ -43,3 +43,10 @@ changes. Full view remains available; leaving it during a required native wait r
 reviving a stale route or actor. Opening the compatibility surface from
 ordinary reading, or explicitly switching to the full native view, does
 not create this return shortcut.
+
+When using the existing local background map, the atlas and portrait
+backdrop share the single texture accepted for the native scene. The
+atlas keeps route lines and controls above a dimmed copy; the character
+page fits very narrow images to avoid cutting a sliver. Inspecting a
+route never changes the image. A missing or unmapped scene falls back
+across all panels. This does not identify any location omitted by H04.

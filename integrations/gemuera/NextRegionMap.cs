@@ -23,7 +23,8 @@ public partial class NextRegionMap : VBoxContainer
     private IGrouping<MapPlace, MapExit>[] _destinations = [];
     private MapExit? _selection;
     private BoxContainer _layout = null!;
-    private Control _chart = null!;
+    private Control _chart = null!, _chartInk = null!;
+    private TextureRect _chartBackdrop = null!;
     private ScrollContainer _scroll = null!;
     private VBoxContainer _rows = null!;
     private Label _detail = null!;
@@ -44,7 +45,16 @@ public partial class NextRegionMap : VBoxContainer
         _chart = new Control { Name = "RouteChart", ClipContents = true, SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(0, 220) };
         _layout.AddChild(_chart);
-        _chart.Draw += DrawChart;
+        _chart.Draw += () => _chart.DrawRect(new Rect2(Vector2.Zero, _chart.Size), Ink);
+        _chartBackdrop = new TextureRect { Name = "AtlasSceneImage", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+            Modulate = new Color(1, 1, 1, .18f) };
+        _chartBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _chart.AddChild(_chartBackdrop);
+        _chartInk = new Control { MouseFilter = MouseFilterEnum.Ignore };
+        _chartInk.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _chartInk.Draw += DrawChart;
+        _chart.AddChild(_chartInk);
         _chart.Resized += PlaceMarkers;
 
         var side = new PanelContainer { CustomMinimumSize = new Vector2(284, 0) };
@@ -139,6 +149,13 @@ public partial class NextRegionMap : VBoxContainer
         return button;
     }
 
+    internal void SetObservedBackdrop(Texture2D? image)
+    {
+        if (ReferenceEquals(_chartBackdrop.Texture, image)) return;
+        _chartBackdrop.Texture = image;
+        _chartBackdrop.Visible = image is not null;
+    }
+
     private void Select(MapExit exit)
     {
         _selection = exit;
@@ -152,7 +169,7 @@ public partial class NextRegionMap : VBoxContainer
                         Surface(Ink, item.CandidateId == _selection.CandidateId ? Copper : Tone(item.Access), 9));
         }
         _detail.Text = $"{exit.Name}   ·   {Title(exit.Access)}   /   {exit.Detail}";
-        _chart.QueueRedraw();
+        _chartInk.QueueRedraw();
     }
 
     private void Reflow()
@@ -173,22 +190,21 @@ public partial class NextRegionMap : VBoxContainer
             button.Position = point.Clamp(new Vector2(8, 8),
                 new Vector2(Math.Max(8, _chart.Size.X - button.Size.X - 8), Math.Max(8, _chart.Size.Y - button.Size.Y - 8)));
         }
-        _chart.QueueRedraw();
+        _chartInk.QueueRedraw();
     }
 
     private void DrawChart()
     {
         var size = _chart.Size;
-        _chart.DrawRect(new Rect2(Vector2.Zero, size), Ink);
         for (int i = 1; i < 12; i++)
         {
             var x = i * size.X / 12;
-            _chart.DrawLine(new Vector2(x, 0), new Vector2(x, size.Y), Grid);
+            _chartInk.DrawLine(new Vector2(x, 0), new Vector2(x, size.Y), Grid);
         }
         for (int i = 1; i < 8; i++)
         {
             var y = i * size.Y / 8;
-            _chart.DrawLine(new Vector2(0, y), new Vector2(size.X, y), Grid);
+            _chartInk.DrawLine(new Vector2(0, y), new Vector2(size.X, y), Grid);
         }
         for (int band = 0; band < 6; band++)
         {
@@ -200,7 +216,7 @@ public partial class NextRegionMap : VBoxContainer
                     .025f * Mathf.Cos(x * 14 + band * .42f);
                 points[i] = new Vector2(x, y) * size;
             }
-            _chart.DrawPolyline(points, new Color("#36545a"), 1, true);
+            _chartInk.DrawPolyline(points, new Color("#36545a"), 1, true);
         }
         foreach (var place in _destinations)
         {
@@ -210,16 +226,16 @@ public partial class NextRegionMap : VBoxContainer
             var access = place.Key == Selection ? _selection!.Access : RouteTone(place);
             var color = place.Key == Selection ? Copper : Tone(access);
             if (access == ExitAccess.Available)
-                _chart.DrawPolyline([start, bend, end], color, 2, true);
+                _chartInk.DrawPolyline([start, bend, end], color, 2, true);
             else
             {
-                _chart.DrawDashedLine(start, bend, color, 2, 6);
-                _chart.DrawDashedLine(bend, end, color, 2, 6);
+                _chartInk.DrawDashedLine(start, bend, color, 2, 6);
+                _chartInk.DrawDashedLine(bend, end, color, 2, 6);
             }
         }
-        _chart.DrawCircle(Origin * size, 17, Copper, false, 2, true);
-        _chart.DrawCircle(Origin * size, 6, Copper, true, -1, true);
-        _chart.DrawString(GetThemeDefaultFont(), Origin * size + new Vector2(-20, 39), "此处",
+        _chartInk.DrawCircle(Origin * size, 17, Copper, false, 2, true);
+        _chartInk.DrawCircle(Origin * size, 6, Copper, true, -1, true);
+        _chartInk.DrawString(GetThemeDefaultFont(), Origin * size + new Vector2(-20, 39), "此处",
             HorizontalAlignment.Left, -1, 16, Paper);
     }
 

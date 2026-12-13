@@ -20,6 +20,7 @@ public partial class NextPeoplePanel : VBoxContainer
     private string? _nativeTarget;
     private string? _originalPortraitId;
     private TextureRect _art = null!;
+    private Texture2D? _defaultArt;
     private NextPortraitStage _portrait = null!;
     private BoxContainer _columns = null!;
     private VBoxContainer _roster = null!;
@@ -69,10 +70,12 @@ public partial class NextPeoplePanel : VBoxContainer
         var body = new VBoxContainer();
         body.AddThemeConstantOverride("separation", 9);
         frame.AddChild(body);
-        _art = new TextureRect { Texture = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg"),
+        _defaultArt = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg");
+        _art = new TextureRect { Name = "PeopleSceneImage", Texture = _defaultArt,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
             CustomMinimumSize = new Vector2(0, 108), MouseFilter = MouseFilterEnum.Ignore };
         body.AddChild(_art);
+        _art.Resized += FitObservedBackdrop;
         _portrait = new NextPortraitStage { Name = "PortraitStage", MouseFilter = MouseFilterEnum.Ignore,
             ClipContents = true, Visible = false };
         _portrait.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -93,6 +96,23 @@ public partial class NextPeoplePanel : VBoxContainer
         Resized += Reflow;
         Reflow();
         RefreshDetails();
+    }
+
+    internal void SetObservedBackdrop(Texture2D? image)
+    {
+        var texture = image ?? _defaultArt;
+        if (ReferenceEquals(_art.Texture, texture)) return;
+        _art.Texture = texture;
+        FitObservedBackdrop();
+    }
+
+    private void FitObservedBackdrop()
+    {
+        if (_art.Texture is not { } texture || _art.Size.X <= 0 || _art.Size.Y <= 0) return;
+        float stage = _art.Size.X / _art.Size.Y;
+        float image = texture.GetWidth() / (float)texture.GetHeight();
+        _art.StretchMode = ReferenceEquals(texture, _defaultArt) || Math.Min(stage / image, image / stage) >= .45f
+            ? TextureRect.StretchModeEnum.KeepAspectCovered : TextureRect.StretchModeEnum.KeepAspectCentered;
     }
 
     internal void ResetInspection()

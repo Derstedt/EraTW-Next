@@ -89,6 +89,15 @@ public partial class NextWorkbench
             _worldRoster.BindOriginalPortrait("keeper");
         }
         _worldRoster.Present(session, OriginalPeople, null);
+        ShareExplorationBackdrop(_localBackdrop.Texture);
+    }
+
+    private void ShareExplorationBackdrop(Texture2D? observed)
+    {
+        // Use the same already-decoded, observation-checked object. A
+        // page, focus change, or selected exit cannot choose a backdrop.
+        _worldAtlas?.SetObservedBackdrop(observed);
+        _worldRoster?.SetObservedBackdrop(observed);
     }
 
     private VBoxContainer WorldPages

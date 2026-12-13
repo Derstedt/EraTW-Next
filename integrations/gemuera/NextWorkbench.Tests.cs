@@ -295,6 +295,17 @@ public partial class NextWorkbench
         return restored;
     }
 
+    private void AssertExplorationBackdrops()
+    {
+        if (_worldAtlas is null || _worldRoster is null) return;
+        var atlas = _worldAtlas.FindChild("AtlasSceneImage", true, false) as TextureRect;
+        var people = _worldRoster.FindChild("PeopleSceneImage", true, false) as TextureRect;
+        AssertNative(atlas is not null && people is not null && atlas.MouseFilter == MouseFilterEnum.Ignore &&
+            ReferenceEquals(atlas.Texture, _localBackdrop.Texture) &&
+            ReferenceEquals(people.Texture, _localBackdrop.Texture ?? _panoramicFallback),
+            "Exploration views did not share the observed scene texture or clear stale art.");
+    }
+
     private async Task AssertBackdropAsync(NativeFrame frame, Color? expected)
     {
         if (!OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--next-background-map="))) return;
@@ -305,11 +316,15 @@ public partial class NextWorkbench
         var timeout = System.Diagnostics.Stopwatch.StartNew();
         do
         {
-            if (expected is null && image.Texture is null) return;
+            if (expected is null && image.Texture is null) { AssertExplorationBackdrops(); return; }
             if (expected is not null && image.Texture is { } texture && !texture.GetSize().IsEqualApprox(Vector2.Zero))
             {
                 using var pixels = texture.GetImage();
-                if (pixels is not null && pixels.GetPixel(0, 0).IsEqualApprox(expected.Value)) return;
+                if (pixels is not null && pixels.GetPixel(0, 0).IsEqualApprox(expected.Value))
+                {
+                    AssertExplorationBackdrops();
+                    return;
+                }
             }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         } while (timeout.Elapsed.TotalSeconds < 4);
@@ -332,6 +347,7 @@ public partial class NextWorkbench
             ?? throw new InvalidOperationException("Workbench page missing: " + name);
         var journal = NextBridge.Journal;
         Activate(Named("WorldOpen"));
+        AssertExplorationBackdrops();
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_modern.IsVisibleInTree(),
             "Map did not replace reading inside the workbench.");
         var detail = Page("WorldAtlas").FindChild("ExitDetail", true, false) as Label;
@@ -516,6 +532,7 @@ public partial class NextWorkbench
                 var current = _localBackdrop.Texture;
                 ApplyBackdropResult(lateA);
                 AssertNative(ReferenceEquals(current, _localBackdrop.Texture), "Late A replaced current B.");
+                AssertExplorationBackdrops();
             }
             AssertNative(!NextBridge.Submit(initial.SessionId, initial.RequestId, initial.Revision, "10"),
                 "Stale request accepted after the interpreter advanced.");
@@ -550,7 +567,7 @@ public partial class NextWorkbench
                     _backdropNotice.AccessibilityName == _stageStatus.TooltipText &&
                     _localBackdrop.Texture is null && frame.SessionId == initial.SessionId,
                     "Missing file did not leave usable same-session fallback.");
-                GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true");
+                GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true sharedExploration=true");
             }
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
             AssertNative(Transcript(frame).Contains("NEXT_STATE:10:访客🙂"), "Native saved world was not restored.");
