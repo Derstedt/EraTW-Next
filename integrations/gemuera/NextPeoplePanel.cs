@@ -18,6 +18,9 @@ public partial class NextPeoplePanel : VBoxContainer
     private Guid _session;
     private StyleBoxFlat _rowNormal = null!, _rowSelected = null!, _rowFocus = null!;
     private string? _nativeTarget;
+    private string? _originalPortraitId;
+    private TextureRect _art = null!;
+    private NextPortraitStage _portrait = null!;
     private BoxContainer _columns = null!;
     private VBoxContainer _roster = null!;
     private Label _heading = null!, _name = null!, _context = null!, _state = null!, _target = null!;
@@ -66,10 +69,14 @@ public partial class NextPeoplePanel : VBoxContainer
         var body = new VBoxContainer();
         body.AddThemeConstantOverride("separation", 9);
         frame.AddChild(body);
-        var art = new TextureRect { Texture = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg"),
+        _art = new TextureRect { Texture = GD.Load<Texture2D>("res://Next/reading-scene-strip.svg"),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
             CustomMinimumSize = new Vector2(0, 108), MouseFilter = MouseFilterEnum.Ignore };
-        body.AddChild(art);
+        body.AddChild(_art);
+        _portrait = new NextPortraitStage { Name = "PortraitStage", MouseFilter = MouseFilterEnum.Ignore,
+            ClipContents = true, Visible = false };
+        _portrait.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _art.AddChild(_portrait);
         _context = LabelFor("", 16, Copper);
         body.AddChild(_context);
         _name = LabelFor("", 31, Paper);
@@ -87,6 +94,8 @@ public partial class NextPeoplePanel : VBoxContainer
         Reflow();
         RefreshDetails();
     }
+
+    internal void BindOriginalPortrait(string id) => _originalPortraitId = id;
 
     internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget)
     {
@@ -141,6 +150,8 @@ public partial class NextPeoplePanel : VBoxContainer
     private void RefreshDetails()
     {
         var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
+        bool art = _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
+        _art.CustomMinimumSize = new Vector2(0, art ? (IsStacked ? 152 : 210) : 108);
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
         _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
@@ -155,8 +166,11 @@ public partial class NextPeoplePanel : VBoxContainer
         }
     }
 
-    private void Reflow() => _columns.Vertical =
-        Math.Min(GetParent() is Control host ? host.Size.X : Size.X, GetViewportRect().Size.X) < 780;
+    private void Reflow()
+    {
+        _columns.Vertical = Math.Min(GetParent() is Control host ? host.Size.X : Size.X, GetViewportRect().Size.X) < 780;
+        _art.CustomMinimumSize = new Vector2(0, _portrait.Visible ? (IsStacked ? 152 : 210) : 108);
+    }
 
     private static Label LabelFor(string caption, int px, Color color)
     {

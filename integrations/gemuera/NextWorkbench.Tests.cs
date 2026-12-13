@@ -353,6 +353,17 @@ public partial class NextWorkbench
         var roster = (NextPeoplePanel)Page("WorldPeopleView");
         Activate(roster.Entry("keeper"));
         AssertNative(roster.InspectedId == "keeper", "Keyboard did not inspect the expected person.");
+        var stage = Page("WorldPeopleView").FindChild("PortraitStage", true, false) as NextPortraitStage;
+        AssertNative(stage is { Visible: true, MouseFilter: MouseFilterEnum.Ignore },
+            "Original layered portrait did not enter the existing people page.");
+        AssertNative(stage?.CompositionBounds == new Rect2(0, -12, 296, 495),
+            "Signed offsets or the atlas destination size were lost.");
+        AssertNative(stage!.FrameAt(2, 499) == 0 && stage.FrameAt(2, 500) == 1 &&
+            stage.FrameAt(2, 1050) == 0, "Exported frame cadence was lost.");
+        Activate(roster.Entry("traveller"));
+        AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
+        Activate(roster.Entry("keeper"));
+        AssertNative(stage is { Visible: true }, "Returning to the bound person did not restore the portrait.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
@@ -365,7 +376,7 @@ public partial class NextWorkbench
         AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
             current.Receipt == frame.Receipt && ReferenceEquals(journal, NextBridge.Journal),
             "Read-only navigation consumed or replaced the native request.");
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true");
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true");
     }
 
     private async Task SelfTestAsync()

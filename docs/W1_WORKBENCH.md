@@ -19,3 +19,19 @@ map marker moves focus to its routes but does not pick one. The route marked
 身份未明 must leave a native-menu fallback and not become a selectable action.
 The sample identities just exercise lookup and focus; only H04 can identify
 actual game candidates, and H03 is still responsible for submission.
+
+## Original layered character
+With `--next-w1-original`, enter **探索 → 同场人物 → 青岚**. The ferry
+keeper uses the original neutral coat/head/scarf above the existing river
+backdrop. Select **白芷**: the stage falls back to the landscape, without
+reusing the previous face. Check both window widths above and return to the
+atlas or native menu.
+
+`integrations/gemuera/w1-original-portrait/` is the unedited output of the
+#41 exporter at `c89356f7c10767bd288f9ec569cfcd4fe265c117`, using only the
+repository contributors' original neutral art, not either private game
+source. The exporter's default authorization flag was not changed and
+confers no rights for other packages. Renderer order is explicitly coat,
+head, scarf; scarf frames keep 500/550 ms durations and the signed offsets.
+The debug sample does not bind actual game character IDs, clothing,
+expressions, or game clocks and is not official game art.

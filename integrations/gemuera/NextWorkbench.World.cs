@@ -83,6 +83,7 @@ public partial class NextWorkbench
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
+            _worldRoster.BindOriginalPortrait("keeper");
         }
         _worldRoster.Present(session, OriginalPeople, null);
     }
