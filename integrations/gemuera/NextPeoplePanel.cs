@@ -95,6 +95,12 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
+    internal void ResetInspection()
+    {
+        InspectedId = null;
+        RefreshDetails();
+    }
+
     internal void BindOriginalPortrait(string id) => _originalPortraitId = id;
 
     internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget)

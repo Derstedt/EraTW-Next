@@ -143,6 +143,7 @@ public partial class NextWorkbench : Control
     {
         if (_surfaceMode == mode) return;
         if (mode != SurfaceMode.Reading && Exploring) GoToWorld(WorldPage.Reading, false);
+        if (mode != SurfaceMode.InlineNative) _explorationReturn = null;
         bool hadNativeFocus = _native.HasFocus();
         _surfaceMode = mode;
         Array.Clear(_pressedChoices);
@@ -167,7 +168,7 @@ public partial class NextWorkbench : Control
         _worldShell.Visible = Exploring && !NativeSurfaceActive;
         _worldOpen.Disabled = NativeSurfaceActive || Exploring;
         _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
-        _inlineToggle.Text = _surfaceMode == SurfaceMode.InlineNative ? "返回阅读" : "局部原生";
+        UpdateExplorationReturn();
         _viewToggle.Text = full ? "返回阅读" : "原生全视图";
         ReflowReadingScene();
         SyncNativeRect();
@@ -222,6 +223,7 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
+                UpdateExplorationReturn();
                 ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
@@ -303,6 +305,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                UpdateExplorationReturn();
                 ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";

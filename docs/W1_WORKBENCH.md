@@ -35,3 +35,11 @@ confers no rights for other packages. Renderer order is explicitly coat,
 head, scarf; scarf frames keep 500/550 ms durations and the signed offsets.
 The debug sample does not bind actual game character IDs, clothing,
 expressions, or game clocks and is not official game art.
+
+Opening **原生菜单** from the atlas or a person offers **返回探索**:
+the explicit return goes to the page that opened it. During a forced or
+timed native wait the return stays unavailable until the native request
+changes. A different decision clears the old inspection instead of
+reviving a stale route or actor. Opening the compatibility surface from
+ordinary reading, or explicitly switching to the full native view, does
+not create this return shortcut.

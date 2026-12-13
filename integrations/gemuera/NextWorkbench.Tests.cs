@@ -317,7 +317,7 @@ public partial class NextWorkbench
     }
 
     // Run through the actual workbench and interpreter, not the two study scenes.
-    private async Task TestWorldNavigationAsync(NativeFrame frame)
+    private async Task<NativeFrame> TestWorldNavigationAsync(NativeFrame frame)
     {
         Button Named(string name) => FindChild(name, true, false) as Button
             ?? throw new InvalidOperationException("Workbench navigation missing: " + name);
@@ -364,19 +364,46 @@ public partial class NextWorkbench
         AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
         Activate(roster.Entry("keeper"));
         AssertNative(stage is { Visible: true }, "Returning to the bound person did not restore the portrait.");
+        Activate(Named("WorldOriginal"));
+        AssertNative(_native.IsVisibleInTree() && _native.HasFocus(), "Original VM surface was not reachable.");
+        Activate(Named("InlineNativeToggle"));
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && !_native.IsVisibleInTree() &&
+            roster.InspectedId == "keeper" && Page("WorldHeading").HasFocus(),
+            "Manual native fallback did not resume the originating people page.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
         Activate(Named("WorldOriginal"));
-        AssertNative(_native.IsVisibleInTree() && _native.HasFocus(), "Original VM surface was not reachable.");
-        SetLegacy(false);
+        Activate(Named("InlineNativeToggle"));
+        AssertNative(Page("WorldAtlas").IsVisibleInTree(), "Manual native fallback did not resume the atlas.");
+        Activate(Named("WorldBack"));
         AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var current = NextBridge.Latest;
         AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
             current.Receipt == frame.Receipt && ReferenceEquals(journal, NextBridge.Journal),
             "Read-only navigation consumed or replaced the native request.");
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true");
+        // Exercise the real existing INPUTMOUSEKEY fixture through the
+        // manual return route, separate from the no-submit checks above.
+        Activate(Named("WorldOpen"));
+        Activate(Named("WorldPeople"));
+        Activate(roster.Entry("keeper"));
+        Activate(Named("WorldOriginal"));
+        EmueraThread.instance.Input("83", true);
+        var pending = await WaitFor(f => f.InputType == "PrimitiveMouseKey" && f.RequiresLegacy);
+        await WaitForPresentationAsync(pending);
+        AssertNative(pending.SessionId == frame.SessionId && Named("InlineNativeToggle").Disabled &&
+            _native.IsVisibleInTree(), "Manual world return hid a forced timed native wait.");
+        var next = await WaitFor(f => f.SessionId == frame.SessionId && f.RequestId != pending.RequestId &&
+            f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
+        await WaitForPresentationAsync(next);
+        Activate(Named("InlineNativeToggle"));
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && roster.InspectedId is null,
+            "Resuming after a different native decision retained a stale inspection.");
+        Activate(Named("WorldBack"));
+        Activate(Named("WorldBack"));
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true resume=true forcedWait=true");
+        return next;
     }
 
     private async Task SelfTestAsync()
@@ -389,7 +416,7 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
-            await TestWorldNavigationAsync(frame);
+            frame = await TestWorldNavigationAsync(frame);
             await TestBackdropCompositionAsync(frame, portrait: false);
             await TestAppearancePersistenceAsync(frame);
             await TestThemePreviewAsync(frame);

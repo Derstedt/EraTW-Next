@@ -7,6 +7,8 @@ public partial class NextWorkbench
 {
     private enum WorldPage { Reading, Atlas, People }
     private WorldPage _worldPage;
+    private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision);
+    private ExplorationReturn? _explorationReturn;
     private bool Exploring => _worldPage != WorldPage.Reading;
     private PanelContainer _worldShell = null!;
     private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
@@ -43,11 +45,12 @@ public partial class NextWorkbench
         _worldPeople = new Button { Name = "WorldPeople", Text = "同场人物" };
         _worldPeople.Pressed += () => GoToWorld(WorldPage.People, true);
         tabs.AddChild(_worldPeople);
-        _worldHeading = new Label { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.All };
+        _worldHeading = new Label { Name = "WorldHeading", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            FocusMode = FocusModeEnum.All };
         _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
         tabs.AddChild(_worldHeading);
         var originalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
-        originalMenu.Pressed += () => SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+        originalMenu.Pressed += OpenOriginalFromExploration;
         tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
@@ -97,6 +100,58 @@ public partial class NextWorkbench
                     SizeFlagsVertical = SizeFlags.ExpandFill });
             return (VBoxContainer)_worldScroll.GetChild(0);
         }
+    }
+
+    private void OpenOriginalFromExploration()
+    {
+        if (!Exploring || _shown is not { Ended: false } frame || _transitioning || _closing ||
+            ReadingHistory || EditingPalette) return;
+        _explorationReturn = new(_worldPage, frame.SessionId, frame.RequestId, frame.DecisionId);
+        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+    }
+
+    private bool CanReturnToExploration(ExplorationReturn origin)
+    {
+        // Receipt progress is not a game phase. Wait for the current native
+        // request to be projected; never cover a forced or timed native wait.
+        return _shown is { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0, RequestId: >= 0 } shown &&
+            NextBridge.Latest is { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0 } latest &&
+            latest.SessionId == origin.Session && shown.SessionId == origin.Session &&
+            shown.RequestId == latest.RequestId && shown.DecisionId == latest.DecisionId;
+    }
+
+    private void UpdateExplorationReturn()
+    {
+        if (_explorationReturn is { } saved &&
+            (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
+            _explorationReturn = null;
+        var origin = _surfaceMode == SurfaceMode.InlineNative ? _explorationReturn : null;
+        _inlineToggle.Text = _surfaceMode != SurfaceMode.InlineNative ? "局部原生" :
+            origin is null ? "返回阅读" : "返回探索";
+        _inlineToggle.Disabled = origin is not null && !CanReturnToExploration(origin);
+        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "完成当前原生等待后可返回探索。" : "";
+    }
+
+    private void ToggleInlineNative()
+    {
+        if (_surfaceMode != SurfaceMode.InlineNative)
+        {
+            SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+            return;
+        }
+        if (_explorationReturn is not { } origin)
+        {
+            SetSurfaceMode(SurfaceMode.Reading);
+            return;
+        }
+        if (_transitioning || _closing || ReadingHistory || EditingPalette || !CanReturnToExploration(origin)) return;
+        if (_shown!.RequestId != origin.Request || _shown.DecisionId != origin.Decision)
+        {
+            _worldSession = Guid.Empty;
+            _worldRoster?.ResetInspection();
+        }
+        SetSurfaceMode(SurfaceMode.Reading);
+        GoToWorld(origin.Page, true);
     }
 
     private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);

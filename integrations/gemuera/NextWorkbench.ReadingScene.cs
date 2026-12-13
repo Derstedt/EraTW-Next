@@ -91,13 +91,7 @@ public partial class NextWorkbench
         compatibility.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(compatibility);
         _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生", Flat = true };
-        _inlineToggle.Pressed += () =>
-        {
-            if (_surfaceMode == SurfaceMode.InlineNative)
-                SetSurfaceMode(SurfaceMode.Reading);
-            else
-                SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-        };
+        _inlineToggle.Pressed += ToggleInlineNative;
         compatibility.AddChild(_inlineToggle);
         _viewToggle = new Button { Text = "原生全视图", Flat = true };
         _viewToggle.Pressed += () =>
