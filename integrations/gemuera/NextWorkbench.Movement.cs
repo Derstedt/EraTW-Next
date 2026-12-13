@@ -84,6 +84,19 @@ public partial class NextWorkbench
         UpdateTargetAction();
     }
 
+    private bool _previewOriginalW1Portrait;
+
+    private string? OriginalW1PortraitActor(NativeFrame frame, NativeRegionFrame observed)
+    {
+        if (!_previewOriginalW1Portrait || frame.Ended || observed.ProfileId != "original-neutral-W1")
+            return null;
+        // This is the explicit asset binding authored for the original W1 fixture.
+        // Require exactly one currently visible instance; TARGET and speech are
+        // not identity and the exported layers do not describe game wardrobe.
+        var actors = observed.People.Where(p => p.Number == 1).Take(2).ToArray();
+        return actors is [var actor] ? actor.Id : null;
+    }
+
     private void PresentObservedWorld(NativeFrame frame)
     {
         if (frame.Region is not { Status: "observed", Current: { } position } observed)
@@ -161,7 +174,8 @@ public partial class NextWorkbench
             return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, detail.Length == 0 ? null : detail,
                 ProjectObservedRelationships(p), ProjectObservedAppearance(observed, p.Id),
                 ProjectObservedEquipment(observed, p.Id));
-        }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id);
+        }).ToArray(), observed.People.FirstOrDefault(p => p.IsTarget)?.Id,
+            OriginalW1PortraitActor(frame, observed));
         ShareExplorationBackdrop(_localBackdrop.Texture);
     }
 

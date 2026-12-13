@@ -106,6 +106,7 @@ public partial class NextPeoplePanel : VBoxContainer
         _dossier.AddThemeConstantOverride("separation", 11);
         _heroComposition.AddChild(_dossier);
         _context = LabelFor("", 15, Copper);
+        _context.Name = "PeopleInspectionContext";
         _dossier.AddChild(_context);
         _name = LabelFor("", 32, Paper);
         _dossier.AddChild(_name);
@@ -181,10 +182,10 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
-    internal void BindOriginalPortrait(string id) => _originalPortraitId = id;
-
-    internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget)
+    internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget,
+        string? originalPortraitId = null)
     {
+        _originalPortraitId = originalPortraitId;
         if (_session != session)
         {
             _session = session;
@@ -246,10 +247,11 @@ public partial class NextPeoplePanel : VBoxContainer
     private void RefreshDetails()
     {
         var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
-        _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
+        bool originalPortrait = _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
         FitPortraitComposition();
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
+        if (originalPortrait) _context.Text += " · 原创立绘样例";
         _appearanceText.Text = inspected?.ObservedAppearance ?? "";
         _appearanceObservation.Visible = _appearanceText.Text.Length != 0;
         _equipmentText.Text = inspected?.ObservedEquipment ?? "";

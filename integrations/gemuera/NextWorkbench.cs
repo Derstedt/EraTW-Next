@@ -46,6 +46,7 @@ public partial class NextWorkbench : Control
     public override void _Ready()
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
+        _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
         var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root="));
         _gameRoot = Path.GetFullPath(rootArg is null

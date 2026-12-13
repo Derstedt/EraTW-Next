@@ -81,10 +81,12 @@ def original_backdrop_profile(root):
     return watch, backdrops
 
 
-def verify_captures(directory, include_history, include_live, include_reading=False):
+def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False):
     scenes = ["atlas", "people"]
     if include_reading:
         scenes.append("reading")
+    if include_portrait:
+        scenes.append("portrait")
     if include_history:
         scenes.append("history")
     if include_live:
@@ -104,7 +106,7 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
-        observed_backdrops=False):
+        observed_backdrops=False, original_portrait=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -154,6 +156,8 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             watch, backdrops = original_backdrop_profile(root)
             args.extend(["--next-w1-observed-backdrops", "--next-watch=" + str(watch),
                          "--next-background-map=" + str(backdrops)])
+        if original_portrait:
+            args.append("--next-w1-original-portrait")
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
@@ -177,6 +181,11 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                     else "ERATW_W1_BACKDROP:PASS"
                 if not any(line.startswith(scene + " ") for line in completed.stdout.splitlines()):
                     raise RuntimeError("Missing native backdrop acceptance evidence from " + flag)
+            if original_portrait:
+                portrait = "ERATW_W1_PORTRAIT_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
+                    else "ERATW_W1_PORTRAIT:PASS"
+                if not any(line.startswith(portrait + " ") for line in completed.stdout.splitlines()):
+                    raise RuntimeError("Missing original portrait acceptance evidence from " + flag)
             return json.loads(records[0])
 
         saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
@@ -193,7 +202,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
         if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
             raise RuntimeError("Native load changed the save files.")
         if capture_dir is not None:
-            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview, observed_backdrops)
+            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview, observed_backdrops, original_portrait)
         print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 
@@ -210,10 +219,12 @@ if __name__ == "__main__":
                         help="Also exercise the optional live reading preview at an original WAIT.")
     parser.add_argument("--observed-backdrops", action="store_true",
                         help="Use original backdrop samples keyed to native locations.")
+    parser.add_argument("--original-portrait", action="store_true",
+                        help="Display the labeled original portrait on the observed fixture Gardener.")
     args = parser.parse_args()
     if args.kojo_live_preview and not args.kojo_history_preview:
         parser.error("--kojo-live-preview requires --kojo-history-preview")
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
-        args.kojo_live_preview, args.observed_backdrops)
+        args.kojo_live_preview, args.observed_backdrops, args.original_portrait)

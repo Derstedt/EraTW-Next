@@ -26,16 +26,23 @@ public partial class NextWorkbench
             ?[prefix.Length..];
     }
 
-    private async Task CaptureW1SurfaceAsync(string? directory, string scene, Control anchor)
+    private async Task CaptureW1SurfaceAsync(string? directory, string scene, Control anchor,
+        ScrollContainer? scrolling = null)
     {
         if (directory is null) return;
 
         // Cases use the original W1 runner, never an arbitrary live game.
         var savedSize = GetWindow().Size;
+        int savedScroll = scrolling?.ScrollVertical ?? 0;
         foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
         {
             GetWindow().Size = size;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (scrolling is not null)
+            {
+                scrolling.EnsureControlVisible(anchor);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             var viewport = GetViewportRect();
             AssertNative(GetWindow().Size == size && viewport.Size == new Vector2(size.X, size.Y) &&
@@ -53,6 +60,7 @@ public partial class NextWorkbench
         }
         GetWindow().Size = savedSize;
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (scrolling is not null) scrolling.ScrollVertical = savedScroll;
     }
 
     private static bool W1ObservedBackdrop => OS.GetCmdlineUserArgs().Contains("--next-w1-observed-backdrops");
@@ -76,6 +84,49 @@ public partial class NextWorkbench
         AssertNative(expected is not null && art is not null &&
             art.IsVisibleInTree() && ReferenceEquals(art.Texture, expected),
             node + " did not keep the same observed texture object as reading.");
+    }
+
+    private static bool W1OriginalPortrait => OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
+
+    private void RequireW1Portrait(bool inspected, NativeFrame frame)
+    {
+        var stage = _worldRoster!.FindChild("PortraitStage", true, false) as NextPortraitStage;
+        var context = _worldRoster.FindChild("PeopleInspectionContext", true, false) as Label;
+        bool shown = inspected && W1OriginalPortrait;
+        AssertNative(stage is not null && stage.IsVisibleInTree() == shown &&
+            (!shown || (stage.CompositionBounds == new Rect2(0, -12, 296, 495) &&
+                stage.MouseFilter == MouseFilterEnum.Ignore &&
+                context?.Text.Contains("原创立绘样例", StringComparison.Ordinal) == true)) &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest.RequestId == frame.RequestId,
+            "Original W1 portrait must belong only to the visibly inspected fixture person without consuming input.");
+    }
+
+    private async Task TestW1PortraitLayoutAsync(NativeFrame frame)
+    {
+        if (!W1OriginalPortrait) return;
+        var stage = (Control)_worldRoster!.FindChild("PortraitStage", true, false)!;
+        var art = (Control)_worldRoster.FindChild("PeopleSceneImage", true, false)!;
+        var dossier = (Control)_worldRoster.FindChild("PeopleDossier", true, false)!;
+        var before = GetWindow().Size;
+        foreach (var (size, compact) in new[] { (new Vector2I(1280,720), false), (new Vector2I(720,600), true) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            int oldScroll = _worldScroll.ScrollVertical;
+            _worldScroll.EnsureControlVisible(stage);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var scene = art.GetGlobalRect();
+            var facts = dossier.GetGlobalRect();
+            AssertNative(GetWindow().Size == size && scene.Grow(1).Encloses(stage.GetGlobalRect()) &&
+                GetViewportRect().Grow(1).Encloses(stage.GetGlobalRect()) &&
+                scene.Size.Y >= (compact ? 180 : 290) &&
+                (compact ? scene.End.Y <= facts.Position.Y : scene.End.X <= facts.Position.X),
+                $"Original portrait layout compromised the visible character stage at {size}.");
+            RequireW1Portrait(true, frame);
+            _worldScroll.ScrollVertical = oldScroll;
+        }
+        GetWindow().Size = before;
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private async Task TestMovementWorkbenchAsync()
@@ -195,7 +246,10 @@ public partial class NextWorkbench
             AssertNative(AccentContrast(gardenerButton.GetThemeColor("font_color"),
                 ((StyleBoxFlat)gardenerButton.GetThemeStylebox("normal")).BgColor) >= 4.5,
                 "Person row inherits unreadable text on a dark surface.");
+            RequireW1Portrait(false, targetMenu);
             PressW1Button(gardenerButton);
+            RequireW1Portrait(true, targetMenu);
+            await TestW1PortraitLayoutAsync(targetMenu);
             var otherButton = _worldRoster.Entry(targetMenu.Region.People.First(p => p.Id != gardener.Id).Id);
             CheckWorkbenchSurfaceStates(otherButton, gardenerButton,
                 (Button)_sceneToolbar.FindChild("WorldOpen", true, false)!);
@@ -238,6 +292,7 @@ public partial class NextWorkbench
                 NextBridge.Latest?.RequestId == chosen.RequestId,
                 "The read-only native equipment record changed the original text or input.");
             PressW1Button(otherButton);
+            RequireW1Portrait(false, chosen);
             AssertNative(!relation.IsVisibleInTree() && !observation!.IsVisibleInTree() &&
                 NextBridge.Latest?.RequestId == chosen.RequestId,
                 "Inspecting another person reused the former relationship values or consumed input.");
@@ -246,6 +301,13 @@ public partial class NextWorkbench
             PressW1Button(gardenerButton);
             AssertNative(gear.IsVisibleInTree() && !gearText.IsVisibleInTree() &&
                 NextBridge.Latest?.RequestId == chosen.RequestId, "Returning to the person should not reopen or submit equipment.");
+            RequireW1Portrait(true, chosen);
+            if (W1OriginalPortrait)
+            {
+                var stage = (Control)_worldRoster.FindChild("PortraitStage", true, false)!;
+                await CaptureW1SurfaceAsync(capture, "portrait", stage, _worldScroll);
+                GD.Print("ERATW_W1_PORTRAIT:PASS oneVisiblePerson=true sameVM=true layout=2");
+            }
             await CaptureW1SurfaceAsync(capture, "people", _confirmConversation);
             var journal = NextBridge.Journal ?? throw new InvalidOperationException("Native journal not open.");
             long beforeTalk = journal.Count;

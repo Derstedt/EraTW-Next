@@ -176,6 +176,13 @@ then matches one decoded texture across the arrived chart, reading and people
 views. The second process checks that the native save selects the right image
 again. These swatches are only for verification, not shipped game artwork.
 
+Append `--original-portrait` to the original W1 command to put the exported
+three-layer study into the normal people page. Inspect the observed
+**Gardener** to see the labeled fictional sample and **Visitor** to clear it.
+The preview does not select an interaction target, identify a speaker or
+claim the character wore these layers. In capture mode this adds a focused
+portrait view at both window sizes, independently of the people action view.
+
 The headless W1 check also saves using the original fixture menu, closes
 the first Godot process, and opens a separate process against the same
 isolated game copy. After an original **Load**, it checks the map and

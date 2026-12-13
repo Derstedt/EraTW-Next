@@ -76,7 +76,10 @@ public partial class NextWorkbench
             AssertNative(FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A cold load revived a previous process's conversation bookmark.");
             var target = restored.Region.People.Single(p => p.IsTarget);
+            RequireW1Portrait(false, restored);
             PressW1Button(_worldRoster!.Entry(target.Id));
+            RequireW1Portrait(true, restored);
+            if (W1OriginalPortrait) GD.Print("ERATW_W1_PORTRAIT_RESTORE:PASS freshSelection=true");
             AssertNative(_worldRoster.InspectedName == "Gardener" && target.Id.StartsWith(
                 restored.SessionId.ToString("N"), StringComparison.Ordinal) &&
                 NextBridge.Latest?.RequestId == restored.RequestId, "Restored roster did not use the new session.");

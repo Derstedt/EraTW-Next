@@ -91,9 +91,8 @@ public partial class NextWorkbench
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
             _worldRoster.SetAccent(ChosenAccent);
-            _worldRoster.BindOriginalPortrait("keeper");
         }
-        _worldRoster.Present(session, OriginalPeople, null);
+        _worldRoster.Present(session, OriginalPeople, null, "keeper");
         ShareExplorationBackdrop(_localBackdrop.Texture);
     }
 
