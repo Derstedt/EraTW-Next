@@ -264,6 +264,15 @@ than covering the location mark. A gap, decorative line, or neighboring
 cell does not imply a passable route or distance.
 
 
+### Atlas shortcuts to visible people
+
+The atlas shows up to two observed names under **人物速览**. Select a name to
+inspect that person's dossier without changing the original target or sending
+an action. The roster uses the same labels for visible namesakes. **返回地图**
+restores the originating control and scroll on the same map/decision; stale or
+departed identities do not open another person. **同场人物** still opens the
+full roster.
+
 ### Optional reviewed offline supplement
 
 Normal play does not start a review process or access an approval library.

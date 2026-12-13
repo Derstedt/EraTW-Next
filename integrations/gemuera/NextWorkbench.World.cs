@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -11,7 +12,8 @@ public partial class NextWorkbench
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
         bool ReviewConversation = false, Button? ReturnFocus = null);
     private ExplorationReturn? _explorationReturn;
-    private sealed record AtlasBrowseReturn(NextRegionMap Atlas, Guid Session, string Decision, Vector2I Window, int Scroll);
+    private sealed record AtlasBrowseReturn(NextRegionMap Atlas, Guid Session, string Decision, Vector2I Window,
+        int Scroll, Button? ReturnFocus);
     private AtlasBrowseReturn? _atlasBrowseReturn;
     private long _worldNavigationVersion;
     private bool Exploring => _worldPage != WorldPage.Reading;
@@ -258,14 +260,36 @@ public partial class NextWorkbench
 
     private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);
 
-    private AtlasBrowseReturn? RememberAtlasScroll()
+    private void OpenAtlasPerson(NextRegionMap atlas, string id, Button entry)
     {
-        if (_originalWorld || _worldScroll.ScrollVertical <= 0 || _worldAtlas is not { } atlas ||
+        if (_worldPage != WorldPage.Atlas || _originalWorld || !ReferenceEquals(atlas, _worldAtlas) ||
+            !entry.IsVisibleInTree() || OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+            _transitioning || _closing ||
+            _shown is not { Ended: false, RequestId: >= 0,
+                Region: { Status: "observed", Current: not null } } shown ||
+            NextBridge.Latest is not { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0,
+                Region: { Status: "observed", Current: not null } region } live ||
+            live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
+            live.DecisionId != shown.DecisionId || live.Revision != shown.Revision ||
+            region.People.Count(person => person.Id == id) != 1 ||
+            _worldRoster?.ObservedDisplayName(id) is null)
+            return;
+
+        GoToWorld(WorldPage.People, focus: false, atlasReturnFocus: entry);
+        if (_worldPage != WorldPage.People || _worldRoster?.Inspect(id, focus: true) != true)
+        {
+            GoToWorld(WorldPage.Atlas, focus: true);
+        }
+    }
+
+    private AtlasBrowseReturn? RememberAtlasScroll(Button? returnFocus)
+    {
+        if (_originalWorld || (_worldScroll.ScrollVertical <= 0 && returnFocus is null) || _worldAtlas is not { } atlas ||
             !atlas.IsVisibleInTree() || _shown is not { Ended: false, RequestId: >= 0, DecisionId: { } decision } shown ||
             NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
             live.DecisionId != decision)
             return null;
-        return new(atlas, shown.SessionId, decision, GetWindow().Size, _worldScroll.ScrollVertical);
+        return new(atlas, shown.SessionId, decision, GetWindow().Size, _worldScroll.ScrollVertical, returnFocus);
     }
 
     private async Task RestoreAtlasScrollAsync(AtlasBrowseReturn saved, long navigation)
@@ -283,7 +307,7 @@ public partial class NextWorkbench
         _worldScroll.ScrollVertical = saved.Scroll;
     }
 
-    private void GoToWorld(WorldPage page, bool focus)
+    private void GoToWorld(WorldPage page, bool focus, Button? atlasReturnFocus = null)
     {
         if (page != WorldPage.Reading && (OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
@@ -293,7 +317,7 @@ public partial class NextWorkbench
         {
             _worldNavigationVersion++;
             _atlasBrowseReturn = previous == WorldPage.Atlas && page == WorldPage.People
-                ? RememberAtlasScroll() : null;
+                ? RememberAtlasScroll(atlasReturnFocus) : null;
         }
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
             ClearExitInspection();
@@ -321,7 +345,15 @@ public partial class NextWorkbench
         if (browse is not null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion);
         if (!focus) return;
         if (page == WorldPage.Reading) _worldOpen.GrabFocus();
-        else if (previous == WorldPage.People && page == WorldPage.Atlas) _worldPeople.GrabFocus();
+        else if (previous == WorldPage.People && page == WorldPage.Atlas)
+        {
+            if (browse is { ReturnFocus: { } entry } && ReferenceEquals(_worldAtlas, browse.Atlas) &&
+                NextBridge.Latest is { Ended: false } live && live.SessionId == browse.Session &&
+                live.DecisionId == browse.Decision && GodotObject.IsInstanceValid(entry) &&
+                entry.IsVisibleInTree() && !entry.Disabled)
+                entry.GrabFocus();
+            else _worldPeople.GrabFocus();
+        }
         else if (_worldFallback.IsVisibleInTree()) _worldFallbackNative.GrabFocus();
         else _worldHeading.GrabFocus();
     }

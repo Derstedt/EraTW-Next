@@ -170,21 +170,10 @@ public partial class NextPeoplePanel : VBoxContainer
             foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
             _buttons.Clear();
         }
-        var ordered = people.Where(person => !string.IsNullOrWhiteSpace(person.Id))
-            .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
-            .Select(group => group.Single()).ToArray();
+        var ordered = UniquePeople(people);
         _visible = ordered.ToDictionary(person => person.Id, StringComparer.Ordinal);
         _namesakes.Clear();
-        // A badge only distinguishes entries in the currently observed
-        // roster. Keep its assignment independent of visible row order,
-        // but never expose or replace the producer's opaque actor identity.
-        foreach (var group in ordered.GroupBy(person => person.Name.Trim(), StringComparer.Ordinal))
-        {
-            if (group.Count() < 2) continue;
-            int number = 0;
-            foreach (var person in group.OrderBy(person => person.Id, StringComparer.Ordinal))
-                _namesakes.Add(person.Id, ++number);
-        }
+        foreach (var (id, rank) in NamesakeRanks(ordered)) _namesakes.Add(id, rank);
         _nativeTarget = nativeTarget;
         if (InspectedId is not null && !_visible.ContainsKey(InspectedId)) InspectedId = null;
         foreach (var id in _buttons.Keys.Where(id => !_visible.ContainsKey(id)).ToArray())
@@ -207,9 +196,7 @@ public partial class NextPeoplePanel : VBoxContainer
                 row.Pressed += () =>
                 {
                     if (!_buttons.TryGetValue(id, out var active) || active != row) return;
-                    InspectedId = id;
-                    RefreshDetails();
-                    InspectionChanged?.Invoke();
+                    Inspect(id, focus: false);
                 };
                 _buttons.Add(id, row);
                 _roster.AddChild(row);
@@ -221,8 +208,39 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
-    private string NamesakePrefix(SeenPerson person) => _namesakes.TryGetValue(person.Id, out int number)
-        ? "同名" + number.ToString(CultureInfo.InvariantCulture) + " · " : "";
+    internal bool Inspect(string id, bool focus)
+    {
+        if (!_visible.ContainsKey(id) || !_buttons.TryGetValue(id, out var row) || !row.IsVisibleInTree())
+            return false;
+        InspectedId = id;
+        RefreshDetails();
+        InspectionChanged?.Invoke();
+        if (focus) row.GrabFocus();
+        return true;
+    }
+
+    internal static SeenPerson[] UniquePeople(IEnumerable<SeenPerson> people) => people
+        .Where(person => !string.IsNullOrWhiteSpace(person.Id))
+        .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
+        .Select(group => group.Single()).ToArray();
+
+    internal static Dictionary<string, int> NamesakeRanks(IEnumerable<SeenPerson> people)
+    {
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var group in people.GroupBy(person => person.Name.Trim(), StringComparer.Ordinal))
+        {
+            if (group.Count() < 2) continue;
+            int number = 0;
+            foreach (var person in group.OrderBy(person => person.Id, StringComparer.Ordinal))
+                ranks.Add(person.Id, ++number);
+        }
+        return ranks;
+    }
+
+    internal static string NamesakePrefix(string id, IReadOnlyDictionary<string, int> ranks) =>
+        ranks.TryGetValue(id, out int number) ? "同名" + number.ToString(CultureInfo.InvariantCulture) + " · " : "";
+
+    private string NamesakePrefix(SeenPerson person) => NamesakePrefix(person.Id, _namesakes);
 
     internal string? ObservedDisplayName(string id) => _visible.TryGetValue(id, out var person)
         ? NamesakePrefix(person) + person.Name : null;

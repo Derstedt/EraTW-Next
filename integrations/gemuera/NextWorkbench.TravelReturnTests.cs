@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
@@ -321,6 +322,38 @@ public partial class NextWorkbench
             f.FunctionName == "MENU" && f.Region is { } region && region.People.Count(p => p.Name == "Gardener") == 2);
         await WaitForPresentationAsync(shared);
         PressW1Button(W1Button("WorldOpen"));
+        var preview = FindChild("AtlasPeopleEntries", true, false);
+        var entries = preview?.GetChildren().OfType<Button>().ToArray() ?? [];
+        AssertNative(entries.Length == 2 && entries.All(e => e.IsVisibleInTree()) &&
+            entries[0].AccessibilityName != entries[1].AccessibilityName,
+            "ATLAS_PERSON_DETAIL_MISSING: two observed namesakes need distinct direct-focus controls.");
+        var atlasSize = GetWindow().Size;
+        var nativeTarget = shared.Region!.People.SingleOrDefault(p => p.IsTarget)?.Id;
+        foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var visited = new HashSet<string>();
+            foreach (var entry in entries)
+            {
+                int atlasScroll = _worldScroll.ScrollVertical;
+                PressW1Button(entry);
+                var person = _worldRoster?.InspectedId;
+                AssertNative(_worldPage == WorldPage.People && person is not null && visited.Add(person) &&
+                    _worldRoster!.Entry(person).HasFocus() && entry.AccessibilityName == "查看 " + _worldRoster.InspectedName &&
+                    NextBridge.Latest is { } after && after.SessionId == shared.SessionId &&
+                    after.RequestId == shared.RequestId && after.Receipt == shared.Receipt &&
+                    after.Region?.People.SingleOrDefault(p => p.IsTarget)?.Id == nativeTarget,
+                    "Map person shortcut did not open the matching read-only dossier.");
+                PressW1Button(W1Button("WorldBack"));
+                for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                AssertNative(_worldPage == WorldPage.Atlas && entry.HasFocus() &&
+                    _worldScroll.ScrollVertical == atlasScroll && NextBridge.Latest?.Receipt == shared.Receipt,
+                    "Map person shortcut did not restore its atlas focus and scroll.");
+            }
+        }
+        GetWindow().Size = atlasSize;
+        GD.Print("ERATW_W1_ATLAS_PERSON_DETAILS:PASS namesakes=true sameWait=true focusReturn=true twoSizes=true");
         PressW1Button(W1Button("WorldPeople"));
         var people = shared.Region!.People.Where(p => p.Name == "Gardener").ToArray();
         var firstRow = _worldRoster!.Entry(people[0].Id);
@@ -358,7 +391,31 @@ public partial class NextWorkbench
             secondRow.AccessibilityName == "查看 Gardener",
             "Old same-name labels survived the authoritative visible-name refresh.");
         PressW1Button(W1Button("WorldBack"));
+        var withdrawn = FindChild("AtlasPeopleEntries", true, false)!.GetChildren()
+            .OfType<Button>().Single(entry => entry.Text == "Gardener");
+        EmueraThread.instance.Input("610", true);
+        // Keep the atlas one frame behind the actual original VM. This is a
+        // controlled UI delivery order, not a claim about physical timing.
+        AssertNative(System.Threading.SpinWait.SpinUntil(() =>
+            NextBridge.Latest is { } live && live.SessionId == session && live.RequestId > separated.RequestId &&
+                live.FunctionName == "MENU" && live.Region is { } region &&
+                region.People.All(person => person.Id != people[1].Id), 4000),
+            "The original fixture did not withdraw the observed Gardener.");
+        var afterDeparture = NextBridge.Latest!;
+        PressW1Button(withdrawn);
+        AssertNative(_worldPage == WorldPage.Atlas && NextBridge.Latest?.Receipt == afterDeparture.Receipt,
+            "A stale map shortcut opened a departed person or submitted another input.");
+        await WaitForPresentationAsync(afterDeparture);
+        AssertNative(!GodotObject.IsInstanceValid(withdrawn) || !withdrawn.IsInsideTree(),
+            "A departed person still had an atlas entry.");
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("611", true);
+        var restored = await WaitFor(f => f.SessionId == session && f.RequestId > afterDeparture.RequestId &&
+            f.FunctionName == "MENU" && f.Region?.People.Any(person => person.Id == people[1].Id) == true);
+        await WaitForPresentationAsync(restored);
+        PressW1Button(W1Button("InlineNativeToggle"));
         PressW1Button(W1Button("WorldBack"));
+        GD.Print("ERATW_W1_ATLAS_PERSON_WITHDRAWN:PASS authoredDeparture=true staleClickIgnored=true");
         GD.Print("ERATW_W1_NAMESAKES:PASS actualObserved=true twoSizes=true separateIdentity=true noConsumedInput=true clearOnRename=true");
     }
 
@@ -396,10 +453,11 @@ public partial class NextWorkbench
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(sideEntry!.HasFocus() && NextBridge.Latest?.Receipt == untouched.Receipt,
                 "The same unchanged original wait lost the contextual entry focus.");
+            var links = FindChild("AtlasPeopleEntries", true, false)?.GetChildren().OfType<Button>()
+                .Where(link => link.IsVisibleInTree()).Select(link => link.Text).ToArray() ?? [];
             AssertNative(peoplePeek is { MouseFilter: MouseFilterEnum.Ignore, ClipText: true } &&
-                peoplePeek.IsVisibleInTree() && peoplePeek.Text.Contains("Gardener", StringComparison.Ordinal) &&
-                peoplePeek.Text.Contains("Visitor", StringComparison.Ordinal) &&
-                !peoplePeek.Text.Contains("Unseen keeper", StringComparison.Ordinal) &&
+                peoplePeek.IsVisibleInTree() && links.Contains("Gardener") && links.Contains("Visitor") &&
+                !links.Contains("Unseen keeper") &&
                 header is not null && peoplePeek.GetGlobalRect().Position.Y >= header.GetGlobalRect().End.Y &&
                 _worldScroll.GetGlobalRect().Grow(1).Encloses(peoplePeek.GetGlobalRect()) &&
                 NextBridge.Latest?.RequestId == untouched.RequestId && NextBridge.Latest?.Receipt == untouched.Receipt,

@@ -225,13 +225,23 @@ public partial class NextWorkbench
                 c.Availability == "gate-accepted-at-sample" ? "原生门禁曾放行；全路线与消耗仍由原生判定。" :
                 "原生菜单已提供；通行与消耗尚未核实。",
             c.Unambiguous && c.Area is not null && c.Room is not null ? $"native_{c.ChoiceIndex}" : null)).ToArray();
-        // The atlas shares the roster's existing visibility boundary. This
-        // is neither a census nor a claim that these people can be targeted.
-        var previewNames = observed.People.Where(p => !string.IsNullOrWhiteSpace(p.Name))
-            .Take(2).Select(p => p.Name).ToArray();
-        int remaining = observed.People.Length - previewNames.Length;
-        string? peoplePreview = previewNames.Length == 0 ? null :
-            $"人物速览 · {string.Join("、", previewNames)}" + (remaining > 0 ? $" · 另 {remaining} 位见人物页" : "");
+        var roster = NextPeoplePanel.UniquePeople(observed.People.Select(p =>
+        {
+            var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
+                (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
+                    $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
+            var detail = string.Join(" · ", states);
+            // Native LOOK_AT/SHOW_EQUIP_2 remain in the reading journal.
+            // Their return-time target is not the identity at buffer append.
+            return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null,
+                detail.Length == 0 ? null : detail, ProjectObservedRelationships(p));
+        }));
+        var ranks = NextPeoplePanel.NamesakeRanks(roster);
+        // The atlas shares the roster's visibility filter, not its target.
+        var named = observed.People.Where(p => !string.IsNullOrWhiteSpace(p.Name))
+            .Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        var links = roster.Where(p => named.Contains(p.Id)).Take(2)
+            .Select(p => new AtlasPersonLink(p.Id, NextPeoplePanel.NamesakePrefix(p.Id, ranks) + p.Name)).ToArray();
         var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
@@ -239,7 +249,7 @@ public partial class NextWorkbench
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
                 ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
-            PeoplePreview: peoplePreview);
+            PeopleLinks: links, OtherPeople: roster.Length - links.Length);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
@@ -264,6 +274,8 @@ public partial class NextWorkbench
             _worldAtlas.Build(view);
             _worldAtlas.CandidateSelected += SelectObservedExit;
             var atlas = _worldAtlas;
+            atlas.PersonFocusWithdrawn += () => _worldHeading.GrabFocus();
+            atlas.PersonRequested += (id, entry) => OpenAtlasPerson(atlas, id, entry);
             atlas.OriginalExitMenuRequested += entry =>
             {
                 if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
@@ -298,17 +310,7 @@ public partial class NextWorkbench
         }
         var target = observed.People.Where(p => p.IsTarget).Take(2).ToArray() is [var uniqueTarget]
             ? uniqueTarget.Id : null;
-        _worldRoster.Present(frame.SessionId, observed.People.Select(p =>
-        {
-            var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
-                (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
-                    $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
-            var detail = string.Join(" · ", states);
-            // Native LOOK_AT/SHOW_EQUIP_2 remain in the reading journal.
-            // Their return-time target is not the identity at buffer append.
-            return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null,
-                detail.Length == 0 ? null : detail, ProjectObservedRelationships(p));
-        }).ToArray(), target, OriginalW1PortraitActor(frame, observed));
+        _worldRoster.Present(frame.SessionId, roster, target, OriginalW1PortraitActor(frame, observed));
         ShareExplorationBackdrop(_localBackdrop.Texture);
     }
 

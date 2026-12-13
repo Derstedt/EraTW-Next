@@ -17,9 +17,10 @@ internal sealed record NativeAtlasPlot(Rect2 CellBounds, IReadOnlyList<MapLandma
         first is null ? second is null : second is not null &&
         first.CellBounds == second.CellBounds && first.Landmarks.SequenceEqual(second.Landmarks);
 }
+internal sealed record AtlasPersonLink(string Id, string Label);
 internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits,
     Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null, MapPlace? Current = null,
-    string? PeoplePreview = null);
+    IReadOnlyList<AtlasPersonLink>? PeopleLinks = null, int OtherPeople = 0);
 
 public partial class NextRegionMap : VBoxContainer
 {
@@ -29,6 +30,8 @@ public partial class NextRegionMap : VBoxContainer
     private Vector2? _origin;
     private Label? _currentLocation;
     private Label _currentContext = null!, _peoplePreview = null!;
+    private HBoxContainer _peopleEntries = null!;
+    private readonly Dictionary<string, Button> _peopleButtons = new(StringComparer.Ordinal);
     private NativeAtlasPlot? _plot;
     private Button? _focusView, _emptyRouteMenu;
     private Label? _atlasLegend, _selectedLandmark;
@@ -49,6 +52,7 @@ public partial class NextRegionMap : VBoxContainer
         if (_emptyRouteMenu is not null) PaintMapStates(_emptyRouteMenu);
         foreach (var button in _markers.Values) PaintMapStates(button);
         foreach (var button in _candidateRows.Values) PaintMapStates(button);
+        foreach (var button in _peopleButtons.Values) PaintMapStates(button);
         UpdateSelectionStyles();
     }
 
@@ -71,6 +75,8 @@ public partial class NextRegionMap : VBoxContainer
     internal bool IsStacked => _layout.Vertical;
     internal event Action<string?>? CandidateSelected;
     internal event Action<Button>? OriginalExitMenuRequested;
+    internal event Action<string, Button>? PersonRequested;
+    internal event Action? PersonFocusWithdrawn;
     private bool NoObservedExitOptions => _nativeGeometry && _visibleExits.Count == 0;
 
     internal void Build(MapView view)
@@ -105,6 +111,9 @@ public partial class NextRegionMap : VBoxContainer
         _peoplePreview.MaxLinesVisible = 1;
         _peoplePreview.MouseFilter = MouseFilterEnum.Ignore;
         AddChild(_peoplePreview);
+        _peopleEntries = new HBoxContainer { Name = "AtlasPeopleEntries" };
+        _peopleEntries.AddThemeConstantOverride("separation", 8);
+        AddChild(_peopleEntries);
         UpdateObservedContext(view);
         _layout = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _layout.AddThemeConstantOverride("separation", 16);
@@ -260,9 +269,43 @@ public partial class NextRegionMap : VBoxContainer
     {
         var text = $"当前位置 · {view.Location}     {view.Time}     {view.People}";
         if (_currentContext.Text != text) _currentContext.Text = text;
-        var people = view.PeoplePreview ?? "";
-        if (_peoplePreview.Text != people) _peoplePreview.Text = people;
-        _peoplePreview.Visible = people.Length > 0;
+        var links = view.PeopleLinks ?? [];
+        var caption = view.OtherPeople > 0 ? $"人物速览 · 另 {view.OtherPeople} 位见人物页" : "人物速览 · 仅查看";
+        if (_peoplePreview.Text != caption) _peoplePreview.Text = caption;
+        foreach (var id in _peopleButtons.Keys.Where(id => !links.Any(link => link.Id == id)).ToArray())
+        {
+            var old = _peopleButtons[id];
+            if (old.HasFocus()) PersonFocusWithdrawn?.Invoke();
+            _peopleButtons.Remove(id);
+            _peopleEntries.RemoveChild(old);
+            old.QueueFree();
+        }
+        _peoplePreview.Visible = _peopleEntries.Visible = links.Count > 0;
+        for (int i = 0; i < links.Count; ++i)
+        {
+            var link = links[i];
+            if (!_peopleButtons.TryGetValue(link.Id, out var button))
+            {
+                button = new Button { ClipText = true, Alignment = HorizontalAlignment.Left,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                    SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                PaintMapStates(button);
+                button.Pressed += () =>
+                {
+                    if (_peopleButtons.GetValueOrDefault(link.Id) == button && button.IsVisibleInTree())
+                        PersonRequested?.Invoke(link.Id, button);
+                };
+                _peopleButtons.Add(link.Id, button);
+                _peopleEntries.AddChild(button);
+            }
+            if (button.GetIndex() != i) _peopleEntries.MoveChild(button, i);
+            if (button.Text != link.Label)
+            {
+                button.Text = link.Label;
+                button.AccessibilityName = "查看 " + link.Label;
+                button.TooltipText = $"查看 {link.Label}（不切换互动目标）";
+            }
+        }
     }
 
     private string AtlasLegend() => _plot is null

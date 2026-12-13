@@ -193,7 +193,9 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             raise RuntimeError("Review the original namesake fixture.")
         script = script.replace(time_case,
             b"    CASE 608\n        CALLNAME:0 = Gardener\n"
-            b"    CASE 609\n        CALLNAME:0 = Visitor\n" + time_case, 1)
+            b"    CASE 609\n        CALLNAME:0 = Visitor\n"
+            b"    CASE 610\n        CFLAG:1:300 = 99\n"
+            b"    CASE 611\n        CFLAG:1:300 = CFLAG:MASTER:300\n" + time_case, 1)
         # Variant of our original fixture, so selecting the gardener requires
         # a real target change, rather than re-selecting the initial target.
         old = b"TARGET = 1"
