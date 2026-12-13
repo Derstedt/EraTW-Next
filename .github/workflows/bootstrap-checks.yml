@@ -45,3 +45,17 @@ jobs:
           path: artifacts/author-preview.json
           if-no-files-found: error
           retention-days: 7
+      - name: Read exact shared-budget performance baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 8bef013457048cc4d0d201f0dab5c7c686ba1d36
+          path: .local/budget-baseline
+          persist-credentials: false
+      - name: Measure accounting queries and FULL-sync transactions against baseline
+        run: python tools/ci/measure_budget.py --baseline .local/budget-baseline/tools/ai/budget.py --output artifacts/budget-query.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: budget-query-${{ matrix.os }}-${{ github.run_id }}
+          path: artifacts/budget-query.json
+          if-no-files-found: error
+          retention-days: 7
