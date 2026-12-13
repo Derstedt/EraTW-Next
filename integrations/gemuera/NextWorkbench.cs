@@ -144,6 +144,8 @@ public partial class NextWorkbench : Control
         _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
         _viewport.AddChild(_nativeMain);
         ApplyRequestedWindowSize();
+        if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
+            _ = PrintGraphicsBaselineAsync();
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();

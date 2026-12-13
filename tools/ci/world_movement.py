@@ -137,7 +137,9 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
         observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False,
-        dense_atlas=False, author_title=False):
+        dense_atlas=False, author_title=False, gpu_baseline=False):
+    if gpu_baseline and (not window or capture_dir is not None):
+        raise ValueError("GPU baseline is a separate manual-window pass without PNG capture.")
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -248,7 +250,7 @@ ADDCHARA 0"""
         profile.write_text(json.dumps(binding), encoding="utf-8")
         display = ["--resolution", window] if window else (["--headless"] if capture_dir is None else [])
         run_env = None
-        if window is None:
+        if window is None or gpu_baseline:
             run_env = os.environ.copy()
             for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
                 location = root / "app-profile" / key
@@ -276,9 +278,12 @@ ADDCHARA 0"""
         if buffered_person_output:
             args.append("--next-w1-buffered-person-output")
         if window:
-            # Manual window run uses the same isolated, hashed original data.
-            # Keep the temp root alive until Godot exits; don't run self-input.
-            subprocess.run([*args, "--next-window-size=" + window], cwd=project, check=True)
+            # Keep the original temp game alive until Godot exits. The
+            # optional provenance pass isolates app settings and never
+            # activates self-input, readback, PNG writes or a headless driver.
+            if gpu_baseline:
+                args.append("--next-w1-gpu-baseline")
+            subprocess.run([*args, "--next-window-size=" + window], cwd=project, env=run_env, check=True)
             return
         def phase(flag, marker):
             size = "1280x720" if flag.startswith("--next-w1-reload-test=") else "720x600"
@@ -366,6 +371,8 @@ if __name__ == "__main__":
     window_mode.add_argument("--window", metavar="WIDTHxHEIGHT", help="Open the original fixture for manual play.")
     window_mode.add_argument("--capture-dir", type=Path, metavar="NEW_DIR",
                              help="Automate the original fixture in a real window and save raw PNGs to a new directory.")
+    parser.add_argument("--gpu-baseline", action="store_true",
+                        help="In a manual --window run, isolate settings and report runtime graphics identity; no PNG.")
     parser.add_argument("--kojo-history-preview", action="store_true",
                         help="Use the annotated original fixture and enable its optional history preview.")
     parser.add_argument("--kojo-live-preview", action="store_true",
@@ -383,6 +390,8 @@ if __name__ == "__main__":
     parser.add_argument("--speaker-portrait", action="store_true",
                         help="Use two verified original speakers to reproduce the optional dialogue portrait.")
     args = parser.parse_args()
+    if args.gpu_baseline and not args.window:
+        parser.error("--gpu-baseline requires --window (no automated PNG capture)")
     if args.speaker_portrait and not (args.kojo_live_preview and args.original_portrait and args.observed_backdrops):
         parser.error("--speaker-portrait requires --kojo-live-preview, --original-portrait and --observed-backdrops")
     if args.kojo_live_preview and not args.kojo_history_preview:
@@ -391,4 +400,4 @@ if __name__ == "__main__":
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
         args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas,
-        args.author_title)
+        args.author_title, gpu_baseline=args.gpu_baseline)

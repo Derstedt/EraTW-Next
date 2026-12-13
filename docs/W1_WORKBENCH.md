@@ -188,8 +188,9 @@ conversation and the next native menu. The reading rail shows only the
 currently displayed spans, and the original key advances the native wait.
 With `--capture-dir` this also captures the live passage in both widths.
 When a verified current backdrop is available, the wide live reading rail
-retains a small scene strip alongside the original input surface; compact
-or short windows leave the passage that space. The strip reuses the actual
+retains a small scene strip alongside the original input surface. An authored
+pause at 720×600 can use a shallower strip; a short window or large compact
+text gives that space back to the passage. The strip reuses the actual
 current image and cannot take focus or infer a speaking character.
 
 For automated screenshot evidence on a graphical Godot host such as Snow, use a
@@ -280,3 +281,37 @@ model provider, executes a cue or submits input. A missing, stale or
 unreviewed result leaves the native game unchanged. Approval is not reusable
 across unrelated sessions; the examples are stamped with expired identities.
 See [A01 executed context](A01_EXECUTED_CONTEXT.md).
+
+### Q03 hardware-frame baseline (manual, no screenshots)
+
+Record the exact source SHA and engine package. Set `GODOT_BIN` to the prepared
+Godot console binary and use the same fixture flags twice on Snow, changing
+only the actual window size for the comparison:
+
+```powershell
+python tools/ci/world_movement.py .local/gemuera --window 720x600 --gpu-baseline --author-title --dense-atlas --observed-backdrops --original-portrait --speaker-portrait --kojo-history-preview --kojo-live-preview
+python tools/ci/world_movement.py .local/gemuera --window 1280x720 --gpu-baseline --author-title --dense-atlas --observed-backdrops --original-portrait --speaker-portrait --kojo-history-preview --kojo-live-preview
+```
+
+This mode uses an isolated temporary game/app profile and manual input. The
+one-time `ERATW_W1_GPU_BASELINE` JSON line reports the actual runtime
+adapter, driver/API, renderer, root and viewport, process ID, VSync and cap.
+It is not a GPU timing result or proof against a software adapter. Headless
+reports unavailable. Leaving out both `--window` and `--capture-dir` would
+normally select **headless**, not a windowed timing pass. Run the existing
+separate PNG capture for visuals only; never include its readback/write in
+pacing samples.
+
+Use the same route, map → encounter → Riverside → Gardener → original
+dialogue → map, for at least three separate cold and warm passes. Record OS
+graphics driver version, refresh and scaling alongside JSON. If PresentMon
+is already available, capture only this process with
+`PresentMon.exe --process_id <pid> --output_file w1-warm-720.csv --qpc_time_ms --no_track_input`,
+retaining dropped-frame rows. Compare present/display cadence and
+P50/P95/P99/max, not a single average or unsupported zero counter. Use
+[Godot Visual Profiler](https://docs.godotengine.org/en/4.7/tutorials/scripting/debug/debugger_panel.html#visual-profiler)
+in a separate attribution pass; Linux headless timing, CPU script time,
+GPU render work and OS display cadence are distinct. For the [PresentMon
+OpenGL limitations](https://github.com/GameTechDev/PresentMon/blob/main/README.md#analyzing-opengl-and-vulkan-applications),
+report missing counters as unavailable. Keep traces local, no game files,
+saves, screenshots or private paths in shared reports.
