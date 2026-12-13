@@ -174,6 +174,45 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true sameWait=true focusReturned=true noCommit=true");
     }
 
+    private async Task TestW1AtlasFocusAsync(NativeFrame map, Control chart, Control current, Button exit)
+    {
+        var zoom = FindChild("AtlasFocus", true, false) as Button;
+        AssertNative(zoom?.IsVisibleInTree() == true, "Observed map has no independent nearby view.");
+        var far = W1Button("Map_0_99");
+        bool cropped = false;
+        var original = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var overview = current.GetGlobalRect();
+            PressW1Button(zoom!);
+            for (int i = 0; i < 2; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var live = NextBridge.Latest;
+            var bounds = chart.GetGlobalRect();
+            AssertNative(zoom!.ButtonPressed && !_depart.Disabled && _depart.IsVisibleInTree() &&
+                live?.DecisionId == map.DecisionId && live.Region?.Current?.Room == 53 && live.Receipt == map.Receipt,
+                "Atlas view changed the inspected route or submitted native input.");
+            AssertNative(Math.Abs(current.GetGlobalRect().GetCenter().X - bounds.GetCenter().X) <= 2 &&
+                current.GetGlobalRect().Position.DistanceTo(overview.Position) > 3 &&
+                (!exit.IsVisibleInTree() || bounds.Encloses(exit.GetGlobalRect())),
+                $"Nearby view did not center the real current cell or clipped a clickable exit at {size}.");
+            cropped |= !far.IsVisibleInTree();
+            AssertNative((exit.IsVisibleInTree() || exit.FocusMode == Control.FocusModeEnum.None) &&
+                (far.IsVisibleInTree() || far.FocusMode == Control.FocusModeEnum.None),
+                "A cropped map marker can steal keyboard focus from the usable list.");
+            PressW1Button(zoom);
+            for (int i = 0; i < 2; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(!zoom.ButtonPressed && exit.IsVisibleInTree() && exit.FocusMode != Control.FocusModeEnum.None &&
+                far.IsVisibleInTree() && far.FocusMode != Control.FocusModeEnum.None &&
+                current.GetGlobalRect().IsEqualApprox(overview) && _depart.IsVisibleInTree(),
+                "Returning to overview did not restore the route marker and selected exit.");
+        }
+        GetWindow().Size = original;
+        AssertNative(cropped, "The real far marker never left the cropped map.");
+        GD.Print("ERATW_W1_ATLAS_FOCUS:PASS authoredCells=true decisionUnchanged=true exitSelectionPreserved=true offscreenNotFocusable=true");
+    }
+
     private async Task TestW1LiveSceneRailAsync(NativeFrame pause, Texture2D? riverArt)
     {
         var band = FindChild("InlinePlaceStrip", true, false) as Control;
@@ -333,6 +372,7 @@ public partial class NextWorkbench
                 ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                 "Departure hint inherits unreadable text on a dark surface.");
             RequireW1SharedBackdrop("AtlasSceneImage", lanternArt);
+            await TestW1AtlasFocusAsync(map, chart!, currentSpot!, riverside);
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&

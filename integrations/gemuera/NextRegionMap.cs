@@ -28,6 +28,9 @@ public partial class NextRegionMap : VBoxContainer
     private Vector2? _origin;
     private Label? _currentLocation;
     private NativeAtlasPlot? _plot;
+    private Button? _focusView;
+    private Label? _atlasLegend;
+    private bool _nearby;
     private readonly Dictionary<MapPlace, int> _mapNumbers = new();
     private Color _focusTint = WorkbenchSurface.WorldAccent;
 
@@ -37,6 +40,7 @@ public partial class NextRegionMap : VBoxContainer
         if (_focusTint == next) return;
         _focusTint = next;
         if (_chartInk is null) return;
+        if (_focusView is not null) PaintMapStates(_focusView);
         foreach (var button in _markers.Values) PaintMapStates(button);
         foreach (var button in _candidateRows.Values) PaintMapStates(button);
         UpdateSelectionStyles();
@@ -175,10 +179,30 @@ public partial class NextRegionMap : VBoxContainer
 
         if (view.NativeGeometry)
         {
-            var legend = Caption(_plot is null ? "尚无原生格位；仍可查看列表。" :
-                "原生格位示意 · 地点间不表示路线或距离", Mist, 14);
-            legend.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            AddChild(legend);
+            var viewTools = new HBoxContainer();
+            viewTools.AddThemeConstantOverride("separation", 12);
+            AddChild(viewTools);
+            _atlasLegend = Caption(AtlasLegend(), Mist, 14);
+            _atlasLegend.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            _atlasLegend.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            viewTools.AddChild(_atlasLegend);
+            if (_plot is not null && _origin is not null)
+            {
+                _focusView = new Button
+                {
+                    Name = "AtlasFocus", Text = "查看附近", ToggleMode = true,
+                    TooltipText = "只改变地图视图；不会改变出口或推进游戏。",
+                };
+                PaintMapStates(_focusView);
+                _focusView.Toggled += nearby =>
+                {
+                    _nearby = nearby;
+                    _focusView.Text = nearby ? "返回全图" : "查看附近";
+                    _atlasLegend.Text = AtlasLegend();
+                    PlaceMarkers();
+                };
+                viewTools.AddChild(_focusView);
+            }
         }
         _detail = Caption("选择路线可查看出口信息，不会移动。", Mist, 16);
         _detail.Name = "ExitDetail";
@@ -187,6 +211,9 @@ public partial class NextRegionMap : VBoxContainer
         Resized += Reflow;
         Reflow();
     }
+
+    private string AtlasLegend() => _plot is null ? "尚无原生格位；仍可查看列表。" :
+        _nearby ? "当前位置附近 · 所有出口仍在清单" : "原生格位示意 · 地点间不表示路线或距离";
 
     private static Label Caption(string text, Color color, int size)
     {
@@ -264,6 +291,8 @@ public partial class NextRegionMap : VBoxContainer
         var drawable = new Vector2(Math.Max(1, size.X - 148), Math.Max(1, size.Y - 76));
         float scale = Math.Min(drawable.X / Math.Max(1, bounds.Size.X),
             drawable.Y / Math.Max(1, bounds.Size.Y));
+        if (_nearby && _origin is { } origin)
+            return size * .5f + (coordinate - origin) * (scale * 2);
         return size * .5f + (coordinate - bounds.GetCenter()) * scale;
     }
 
@@ -273,7 +302,14 @@ public partial class NextRegionMap : VBoxContainer
         {
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            button.Position = ClipToChart(ChartPoint(place.First().Marker!.Value) - button.Size / 2, button.Size);
+            var projected = ChartPoint(place.First().Marker!.Value) - button.Size / 2;
+            // Dragging distant destinations to the border would misrepresent
+            // their position, produce overlaps, and leave clipped Tab stops.
+            bool visible = !_nearby || new Rect2(Vector2.Zero, _chart.Size).Encloses(new Rect2(projected, button.Size));
+            if (!visible && button.HasFocus()) _focusView?.GrabFocus();
+            button.FocusMode = visible ? FocusModeEnum.All : FocusModeEnum.None;
+            button.Visible = visible;
+            button.Position = _nearby ? projected : ClipToChart(projected, button.Size);
         }
         if (_currentLocation is { } current && _origin is { } origin)
         {
