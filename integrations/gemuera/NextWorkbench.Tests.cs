@@ -394,6 +394,14 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(pending);
         AssertNative(pending.SessionId == frame.SessionId && Named("InlineNativeToggle").Disabled &&
             _native.IsVisibleInTree(), "Manual world return hid a forced timed native wait.");
+        Activate(_viewToggle);
+        AssertNative(_surfaceMode == SurfaceMode.FullNative && _native.IsVisibleInTree(),
+            "Forced native wait lost access to the full view.");
+        Activate(_viewToggle);
+        AssertNative(_surfaceMode == SurfaceMode.InlineNative && _native.IsVisibleInTree() &&
+            !_viewport.GuiDisableInput && Named("InlineNativeToggle").Disabled &&
+            NextBridge.Latest?.RequestId == pending.RequestId,
+            "Full-view return hid or advanced the required native surface.");
         var next = await WaitFor(f => f.SessionId == frame.SessionId && f.RequestId != pending.RequestId &&
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
         await WaitForPresentationAsync(next);
@@ -402,7 +410,7 @@ public partial class NextWorkbench
             "Resuming after a different native decision retained a stale inspection.");
         Activate(Named("WorldBack"));
         Activate(Named("WorldBack"));
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true resume=true forcedWait=true");
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true resume=true forcedWait=true fullNativeRoundTrip=true");
         return next;
     }
 

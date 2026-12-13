@@ -128,8 +128,11 @@ public partial class NextWorkbench
         var origin = _surfaceMode == SurfaceMode.InlineNative ? _explorationReturn : null;
         _inlineToggle.Text = _surfaceMode != SurfaceMode.InlineNative ? "局部原生" :
             origin is null ? "返回阅读" : "返回探索";
-        _inlineToggle.Disabled = origin is not null && !CanReturnToExploration(origin);
-        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "完成当前原生等待后可返回探索。" : "";
+        _inlineToggle.Disabled = _surfaceMode == SurfaceMode.InlineNative && (origin is null
+            ? MustKeepNativeVisible() : !CanReturnToExploration(origin));
+        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "完成当前原生等待后可退出此视图。" : "";
+        _viewToggle.Text = _surfaceMode != SurfaceMode.FullNative ? "原生全视图" :
+            MustKeepNativeVisible() ? "返回局部原生" : "返回阅读";
     }
 
     private void ToggleInlineNative()

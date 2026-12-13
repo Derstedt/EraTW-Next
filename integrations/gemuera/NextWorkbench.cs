@@ -139,11 +139,24 @@ public partial class NextWorkbench : Control
         _reader?.Dispose();
     }
 
+    private bool MustKeepNativeVisible()
+    {
+        var frame = NextBridge.Latest ?? _shown;
+        return frame is { Ended: false, RequestId: >= 0 } &&
+            (frame.RequiresLegacy || (_explorationReturn?.Session == frame.SessionId && frame.TimeoutMs > 0));
+    }
+
     private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false)
     {
+        // All entry points share this guard, including the full-view toggle.
+        if (mode == SurfaceMode.Reading && MustKeepNativeVisible())
+        {
+            mode = SurfaceMode.InlineNative;
+            focusNative = true;
+        }
         if (_surfaceMode == mode) return;
         if (mode != SurfaceMode.Reading && Exploring) GoToWorld(WorldPage.Reading, false);
-        if (mode != SurfaceMode.InlineNative) _explorationReturn = null;
+        if (mode == SurfaceMode.Reading) _explorationReturn = null;
         bool hadNativeFocus = _native.HasFocus();
         _surfaceMode = mode;
         Array.Clear(_pressedChoices);
@@ -169,7 +182,6 @@ public partial class NextWorkbench : Control
         _worldOpen.Disabled = NativeSurfaceActive || Exploring;
         _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
         UpdateExplorationReturn();
-        _viewToggle.Text = full ? "返回阅读" : "原生全视图";
         ReflowReadingScene();
         SyncNativeRect();
         _native.Visible = NativeSurfaceActive;

@@ -9,7 +9,7 @@ This checkpoint stacks pinned #28 `22f988b`, #47 `6c43707`, #50 `040cea2`, and #
 & $godot --path $project --resolution 720x600 res://Next/NextWorkbench.tscn -- --next-w1-original
 ```
 
-Wait for the bundled original ERB to start. Open **探索**, pick an exit to read its details, open **同场人物**, inspect a person, then return to the atlas. Try both pointer and Tab/Enter. Escape from the atlas returns to reading; **原生菜单** opens the same native surface and **返回阅读** restores the original story choices. To check the fallback, start the same bundled ERB *without* the original-display flag: the explorer must show unavailable facts rather than sample names. The fixture flag never supplies data when an explicit game root is passed on a normal launch.
+Wait for the bundled original ERB to start. Open **探索**, pick an exit to read its details, open **同场人物**, inspect a person, then return to the atlas. Try both pointer and Tab/Enter. Escape from the atlas returns to reading; **原生菜单** opens the same native surface and **返回探索** returns to the atlas or person. Back from the atlas restores the original story choices. To check the fallback, start the same bundled ERB *without* the original-display flag: the explorer must show unavailable facts rather than sample names. The fixture flag never supplies data when an explicit game root is passed on a normal launch.
 
 Keep screenshots at 1280×720 and 720×600. For actual A data, do not share it or its saves or visuals here; this checkpoint has no H04 producer binding. The native boundary test in `tools/ci/native.py` exercises the real workbench and original ERB in headless Godot and compares session, request, receipt and journal after navigation. It is not a physical input, rendered window, movement, or actual A acceptance.
 
@@ -39,7 +39,7 @@ expressions, or game clocks and is not official game art.
 Opening **原生菜单** from the atlas or a person offers **返回探索**:
 the explicit return goes to the page that opened it. During a forced or
 timed native wait the return stays unavailable until the native request
-changes. A different decision clears the old inspection instead of
+changes. Full view remains available; leaving it during a required native wait restores the embedded native surface rather than hiding the wait. A different decision clears the old inspection instead of
 reviving a stale route or actor. Opening the compatibility surface from
 ordinary reading, or explicitly switching to the full native view, does
 not create this return shortcut.
