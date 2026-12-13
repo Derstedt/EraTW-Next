@@ -25,13 +25,9 @@ public partial class NextWorkbench
         _departureStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = false };
         bar.AddChild(_departureStatus);
-        _cancelDeparture = new Button { Name = "CancelWorldExit", Text = "取消选路", Visible = false };
-        _cancelDeparture.Pressed += () =>
-        {
-            ClearExitInspection();
-            UpdateDepartureControl();
-            _worldHeading.GrabFocus();
-        };
+        _cancelDeparture = new Button { Name = "CancelWorldExit", Text = "取消选路", Visible = false,
+            TooltipText = "只取消当前选路，留在地图（Esc）。" };
+        _cancelDeparture.Pressed += () => CancelObservedExit();
         bar.AddChild(_cancelDeparture);
         _depart = new Button { Name = "ConfirmWorldExit", Text = "确认出发", Disabled = true, Visible = false };
         _depart.Pressed += ConfirmObservedExit;
@@ -335,6 +331,25 @@ public partial class NextWorkbench
             candidate.Availability is "not-evaluated" or "gate-accepted-at-sample")
             _exitIntent = new(frame.SessionId, decision, place, candidate);
         UpdateDepartureControl();
+    }
+
+    private bool CancelObservedExit()
+    {
+        if (_originalWorld || _worldPage != WorldPage.Atlas || _exitIntent is not { } inspected ||
+            NativeSurfaceActive || ReadingHistory || EditingPalette || _transitioning || _closing)
+            return false;
+
+        ClearExitInspection();
+        UpdateDepartureControl();
+        // A timer redraw can preserve the same decision; a changed menu may
+        // reuse a list index, so do not restore focus by index alone.
+        if (NextBridge.Latest is { Ended: false, Region: { Status: "observed" } region } live &&
+            live.SessionId == inspected.Session && live.DecisionId == inspected.Decision &&
+            region.Candidates.Contains(inspected.Candidate) &&
+            _worldAtlas?.FocusExitRow($"native_{inspected.Candidate.ChoiceIndex}") == true)
+            return true;
+        _worldHeading.GrabFocus();
+        return true;
     }
 
     private void ClearExitInspection()

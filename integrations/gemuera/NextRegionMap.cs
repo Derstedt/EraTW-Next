@@ -306,6 +306,14 @@ public partial class NextRegionMap : VBoxContainer
         _chartBackdrop.SelfModulate = new Color(1, 1, 1, opacity);
     }
 
+    internal bool FocusExitRow(string id)
+    {
+        if (!_candidateRows.TryGetValue(id, out var row) || !row.IsVisibleInTree() || row.Disabled)
+            return false;
+        row.GrabFocus();
+        return row.HasFocus();
+    }
+
     internal void ClearSelection()
     {
         _selection = null;

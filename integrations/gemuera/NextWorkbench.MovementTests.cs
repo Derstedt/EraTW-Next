@@ -659,12 +659,33 @@ public partial class NextWorkbench
             if (capture is not null && W1DenseAtlas) PressW1Button(W1Button("AtlasFocus"));
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             if (capture is not null && W1DenseAtlas) PressW1Button(W1Button("AtlasFocus"));
+            var selectedRoute = W1Button($"List_native_{exit.ChoiceIndex}");
+            var preCancelSize = GetWindow().Size;
+            foreach (var viewportSize in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+            {
+                GetWindow().Size = viewportSize;
+                for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                PressW1Button(selectedRoute);
+                _depart.GrabFocus();
+                var observed = NextBridge.Latest!;
+                using var escDown = new InputEventKey { Keycode = Key.Escape, Pressed = true };
+                using var escUp = new InputEventKey { Keycode = Key.Escape, Pressed = false };
+                GetWindow().PushInput(escDown, true);
+                GetWindow().PushInput(escUp, true);
+                AssertNative(_worldPage == WorldPage.Atlas && selectedRoute.HasFocus() &&
+                    !_depart.IsVisibleInTree() && _exitIntent is null &&
+                    NextBridge.Latest?.DecisionId == observed.DecisionId && NextBridge.Latest?.Receipt == observed.Receipt,
+                    $"Escape did not clear just the pending original route or return its keyboard focus at {viewportSize}.");
+            }
+            GetWindow().Size = preCancelSize;
+            PressW1Button(selectedRoute);
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!(FindChild("SelectedAtlasLandmark", true, false) is Control name && name.IsVisibleInTree()),
                 "Cancelling a route left its annotation on the chart.");
-            AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
-                NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
-            PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
+            AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() && selectedRoute.HasFocus() &&
+                NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced, lost focus, or retained a submit action.");
+            GD.Print("ERATW_W1_CANCEL_ROUTE:PASS escape=true button=true focus=true bothSizes=true sameDecision=true noInput=true");
+            PressW1Button(selectedRoute);
             // Submit once just after a new visible redraw, not by retrying.
             var confirm = W1Button("ConfirmWorldExit");
             await WaitForFreshW1TimedMapAsync(map);

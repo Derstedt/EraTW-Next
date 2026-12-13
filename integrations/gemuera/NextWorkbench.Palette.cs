@@ -325,7 +325,7 @@ public partial class NextWorkbench
         {
             if (Exploring && IsReadingPanelCancel(@event))
             {
-                if (!@event.IsEcho() && !DismissOtherNativeOptions()) BackFromWorld();
+                if (!@event.IsEcho() && !DismissOtherNativeOptions() && !CancelObservedExit()) BackFromWorld();
                 GetViewport().SetInputAsHandled();
             }
             return;
