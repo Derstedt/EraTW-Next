@@ -15,6 +15,9 @@ internal sealed record NativeFrame(
     public long ButtonGeneration { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }
+    // UI-only observation. Preserve the wire and journal contracts.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool AuthorShowsTimer { get; init; }
 }
 internal sealed record NativeSource(string File, int Line, string Function);
 internal sealed record NativeEvent(

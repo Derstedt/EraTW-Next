@@ -21,6 +21,7 @@ def main() -> int:
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
+    parser.add_argument("--background-map", type=Path, help="Opt-in local backdrop JSON; uses existing observation profile.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit native NPC input points bound to source revisions (JSON).")
     args = parser.parse_args()
@@ -48,6 +49,8 @@ def main() -> int:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
     if args.npc_points is not None:
         options.append("--next-npc-points=" + str(args.npc_points.resolve(strict=True)))
+    if args.background_map is not None:
+        options.append("--next-background-map=" + str(args.background_map.resolve(strict=True)))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 

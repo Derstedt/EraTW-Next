@@ -15,7 +15,7 @@ public partial class NextWorkbench
         if (_transitioning || _closing) return false;
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        SetLegacy(_legacy);
+        ApplyNativeInputOwner();
         RenderChoices(); RenderInput();
         try
         {
@@ -26,13 +26,14 @@ public partial class NextWorkbench
         catch (Exception error)
         {
             _state.Text = "会话切换未完成，保留原宿主：" + error.Message;
+            _diagnostics.Show();
             GD.PushError(error.ToString());
             return false;
         }
         finally
         {
             _transitioning = false;
-            SetLegacy(_legacy);
+            ApplyNativeInputOwner();
             RenderChoices(); RenderInput();
             _lifecycle.Release();
         }
@@ -52,7 +53,7 @@ public partial class NextWorkbench
         _closing = true;
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        SetLegacy(_legacy);
+        ApplyNativeInputOwner();
         try
         {
             await _nativeMain.NextStopAsync();
@@ -80,6 +81,7 @@ public partial class NextWorkbench
         {
             _closing = false;
             _state.Text = "退出未完成，原运行时仍需处理：" + error.Message;
+            _diagnostics.Show();
             GD.PushError(error.ToString());
             if (_test) GetTree().Quit(3);
         }

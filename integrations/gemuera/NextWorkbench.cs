@@ -9,11 +9,11 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench : Control
 {
-    private SubViewportContainer _native = null!;
+    private NextNativeSurface _native = null!;
+    private Control _hostArea = null!;
     private SubViewport _viewport = null!;
     private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
-    private StyleBoxFlat _background = null!;
     private RichTextLabel _transcript = null!;
     private Label _state = null!, _source = null!, _page = null!;
     private VBoxContainer _choices = null!;
@@ -29,7 +29,11 @@ public partial class NextWorkbench : Control
     private readonly LinkedList<string> _screen = new();
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
-    private bool _test, _legacy;
+    private bool _test;
+    private enum SurfaceMode { Reading, InlineNative, FullNative }
+    private SurfaceMode _surfaceMode;
+    private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
+    private Window.ContentScaleModeEnum _legacyScaleMode;
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
@@ -62,85 +66,35 @@ public partial class NextWorkbench : Control
         var layout = new VBoxContainer();
         layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(layout);
-        var toolbar = new HBoxContainer();
-        layout.AddChild(toolbar);
-        var mode = new Button { Text = "现代 / 原生视图" };
-        mode.Pressed += () => SetLegacy(!_legacy);
-        toolbar.AddChild(mode);
-        var history = new Button { Text = "完整历史" };
-        history.Pressed += ShowHistory;
-        toolbar.AddChild(history);
-        _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        toolbar.AddChild(_state);
-        _stop = new Button { Text = "停止", Disabled = true };
-        _restart = new Button { Text = "重新开始", Disabled = true };
-        _stop.Pressed += () => _ = StopAsync();
-        _restart.Pressed += () => _ = RestartAsync();
-        toolbar.AddChild(_stop); toolbar.AddChild(_restart);
+        ConfigureAppearance();
+        BuildSceneToolbar(layout);
 
-        var area = new Control { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(area);
-        _native = new SubViewportContainer { Stretch = true };
-        _native.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        area.AddChild(_native);
+        _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
+        layout.AddChild(_hostArea);
+        _native = new NextNativeSurface
+        {
+            Name = "NativeSurface", Stretch = true, Visible = false, FocusMode = FocusModeEnum.All,
+            AccessibilityName = "原生游戏交互"
+        };
         _viewport = new SubViewport
         {
             Size = new Vector2I(1280, 720), HandleInputLocally = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
         };
         _native.AddChild(_viewport);
-        _modern = new PanelContainer();
-        _background = new StyleBoxFlat { BgColor = new Color(0.08f, 0.08f, 0.08f) };
-        _modern.AddThemeStyleboxOverride("panel", _background);
-        _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        area.AddChild(_modern);
-        var column = new VBoxContainer();
-        _modern.AddChild(column);
-        _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
-        column.AddChild(_source);
-        _transcript = new RichTextLabel
-        {
-            BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
-        };
-        column.AddChild(_transcript);
-        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
-        column.AddChild(scroll);
-        _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        scroll.AddChild(_choices);
-        for (int i = 0; i < _choiceButtons.Length; i++)
-        {
-            int slot = i;
-            var button = new Button { Visible = false };
-            button.Pressed += () =>
-            {
-                if (_shown is { } frame && _choiceOffset + slot < frame.Choices.Length)
-                    Submit(frame, frame.Choices[_choiceOffset + slot].Value);
-            };
-            _choices.AddChild(button);
-            _choiceButtons[i] = button;
-        }
-        var pages = new HBoxContainer();
-        column.AddChild(pages);
-        var previous = new Button { Text = "上一页选项" };
-        var next = new Button { Text = "下一页选项" };
-        _page = new Label();
-        pages.AddChild(previous); pages.AddChild(_page); pages.AddChild(next);
-        previous.Pressed += () => { _choiceOffset = Math.Max(0, _choiceOffset - ChoicePageSize); RenderChoices(); };
-        next.Pressed += () =>
-        {
-            if (_shown is { } current && _choiceOffset + ChoicePageSize < current.Choices.Length)
-                _choiceOffset += ChoicePageSize;
-            RenderChoices();
-        };
-        var entry = new HBoxContainer();
-        column.AddChild(entry);
-        _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _send = new Button { Text = "提交 / 继续", Disabled = true };
-        _send.Pressed += SendText;
-        _input.TextSubmitted += _ => SendText();
-        entry.AddChild(_input); entry.AddChild(_send);
+        BuildReadingScene(_hostArea);
+        const string backgroundArg = "--next-background-map=";
+        ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
+            ?[backgroundArg.Length..]);
+        // Keep the same parent and same subtree for the lifespan of the VM.
+        // Later sibling order also makes the native overlay receive the hit.
+        _hostArea.AddChild(_native);
+        _hostArea.Resized += SyncNativeRect;
+        _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
-        SetLegacy(false);
+        _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
+        _legacyScaleMode = GetWindow().ContentScaleMode;
+        ApplyNativeSurface();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -183,13 +137,55 @@ public partial class NextWorkbench : Control
         _reader?.Dispose();
     }
 
-    private void SetLegacy(bool enabled)
+    private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false)
     {
-        _legacy = enabled;
-        _modern.Visible = !enabled;
-        _native.Visible = enabled;
-        _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        _viewport.GuiDisableInput = !enabled || _transitioning;
+        if (_surfaceMode == mode) return;
+        bool hadNativeFocus = _native.HasFocus();
+        _surfaceMode = mode;
+        Array.Clear(_pressedChoices);
+        ApplyNativeSurface();
+        RenderChoices();
+        RenderInput();
+        if (focusNative && NativeSurfaceActive && !_native.InputSuspended)
+            _native.GrabFocus();
+        else if (hadNativeFocus && !NativeSurfaceActive)
+            _inlineToggle.GrabFocus();
+    }
+
+    // Tests and explicit full-native toggle keep the full-view escape hatch.
+    private void SetLegacy(bool enabled) =>
+        SetSurfaceMode(enabled ? SurfaceMode.FullNative : SurfaceMode.Reading);
+
+    private void ApplyNativeSurface()
+    {
+        bool full = _surfaceMode == SurfaceMode.FullNative;
+        GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
+        _modern.Visible = !full;
+        _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
+        _inlineToggle.Text = _surfaceMode == SurfaceMode.InlineNative ? "返回阅读" : "局部原生";
+        _viewToggle.Text = full ? "返回阅读" : "原生全视图";
+        ReflowReadingScene();
+        SyncNativeRect();
+        _native.Visible = NativeSurfaceActive;
+        ApplyNativeInputOwner();
+    }
+
+    private void SyncNativeRect()
+    {
+        if (!NativeSurfaceActive || !_native.IsInsideTree()) return;
+        Rect2 target = _surfaceMode == SurfaceMode.InlineNative
+            ? _sceneStage.GetGlobalRect()
+            : _hostArea.GetGlobalRect();
+        _native.GlobalPosition = target.Position;
+        _native.Size = target.Size;
+    }
+
+    private void ApplyNativeInputOwner()
+    {
+        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette;
+        _native.InputSuspended = !allowed;
+        _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        _viewport.GuiDisableInput = !allowed;
     }
 
     public override void _Process(double delta)
@@ -200,7 +196,11 @@ public partial class NextWorkbench : Control
             GD.PushError("Local native control stopped: " + controlFailure);
         }
         var journal = NextBridge.Journal;
-        if (journal is null) return;
+        if (journal is null)
+        {
+            _timedInputNotice.Hide();
+            return;
+        }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         bool worked = false;
         try
@@ -216,6 +216,7 @@ public partial class NextWorkbench : Control
                 _reader = new PresentationCursor(journal);
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
+                ObserveBackdrop(null);
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 AddHistorySession(journal);
             }
@@ -238,10 +239,12 @@ public partial class NextWorkbench : Control
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
+            PumpBackdrop();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
+                _diagnostics.Show();
                 _send.Disabled = true; _input.Editable = false;
             }
         }
@@ -251,11 +254,13 @@ public partial class NextWorkbench : Control
             // A new session gets a new cursor; the broken history is not deleted.
             _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
+            _diagnostics.Show();
             GD.PushError(error.ToString());
             _ = StopAsync();
         }
         finally
         {
+            RenderTimedInputNotice();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
             if (_test && worked) _projectionSamples.Add(elapsed);
@@ -279,18 +284,26 @@ public partial class NextWorkbench : Control
                 break;
             case "background":
                 uint argb = uint.Parse(entry.Text, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                _background.BgColor = new Color(((argb >> 16) & 255) / 255f,
-                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, (argb >> 24) / 255f);
+                _legacySceneColor = new Color(((argb >> 16) & 255) / 255f,
+                    ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, 1f);
+                PaintStageAccent();
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
-                if (_shown?.RequestId != frame.RequestId) _choiceOffset = 0;
+                if (!SameVisibleDecision(_shown, frame))
+                {
+                    _choiceOffset = 0;
+                    _choiceScroll.ScrollVertical = 0;
+                    if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
+                }
                 _shown = frame;
+                ObserveBackdrop(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
                 RenderInput();
-                if (frame.RequiresLegacy) SetLegacy(true);
+                if (frame.RequiresLegacy && _surfaceMode == SurfaceMode.Reading)
+                    SetSurfaceMode(SurfaceMode.InlineNative);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;
@@ -311,10 +324,27 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        UpdateStoryKeyCue();
+        bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
-        _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
-        _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        string? type = _shown?.InputType;
+        string kind = type switch
+        {
+            "StrValue" => "文字",
+            "IntValue" => "编号",
+            "AnyValue" => "文字或编号",
+            _ => ""
+        };
+        bool continuing = type is "EnterKey" or "AnyKey";
+        _input.Editable = waiting && kind.Length > 0;
+        _input.AccessibilityName = "输入" + kind;
+        _send.Disabled = !waiting || type is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        _input.Visible = _input.Editable;
+        _readingInputKind.Visible = _input.Visible;
+        _readingInputKind.Text = kind;
+        _send.Visible = _input.Visible || (waiting && continuing);
+        _send.Text = continuing ? "继续" : "提交";
+        _send.AccessibilityName = continuing ? "继续演出" : "提交" + kind;
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
     }
@@ -322,24 +352,42 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
+        bool canChoose = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !_transitioning && !_closing &&
+            _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
+            _submittedRevision != frame.Revision;
+        int count = frame?.Choices.Length ?? 0;
+        // A redraw of the same decision may revise the number of visible choices.
+        _choiceOffset = Math.Min(_choiceOffset, Math.Max(0, (count - 1) / ChoicePageSize * ChoicePageSize));
         for (int i = 0; i < _choiceButtons.Length; i++)
         {
             var button = _choiceButtons[i];
             int index = _choiceOffset + i;
             bool present = frame is not null && index < frame.Choices.Length;
             button.Visible = present;
-            if (!present) continue;
-            button.Text = frame!.Choices[index].Label;
-            button.Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
-                _submittedRevision == frame.Revision || _presentationFailure is not null;
+            if (!present) { _visibleChoices[i] = null; continue; }
+            var choice = frame!.Choices[index];
+            _visibleChoices[i] = new ChoiceIntent(frame, choice.Value);
+            if (_choiceLabels[i].Text != choice.Label)
+            {
+                _choiceLabels[i].Text = choice.Label;
+                button.AccessibilityName = choice.Label;
+                MeasureChoice(i);
+            }
+            button.Disabled = !canChoose;
         }
-        _page.Text = frame is null || frame.Choices.Length == 0 ? "" :
-            $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, frame.Choices.Length)} / {frame.Choices.Length}";
+        _choiceScroll.Visible = frame is not null && frame.Choices.Length > 0;
+        _actionHeading.Visible = _choiceScroll.Visible;
+        UpdateChoiceReadHint();
+        _pager.Visible = count > ChoicePageSize;
+        _previousChoices.Disabled = !canChoose || _choiceOffset == 0;
+        _nextChoices.Disabled = !canChoose || _choiceOffset + ChoicePageSize >= count;
+        _page.Text = count == 0 ? "" :
+            $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, count)} / {count}";
     }
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (_presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (EditingPalette || ReadingHistory || NativeSurfaceActive || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

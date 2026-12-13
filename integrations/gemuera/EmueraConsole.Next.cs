@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using EraTW.Next.GEmuera;
 
 namespace MinorShift.Emuera.GameView;
@@ -43,6 +45,7 @@ internal sealed partial class EmueraConsole
         var lines = GetDisplayLinesSnapshotForuEmuera();
         var text = ImmutableArray.CreateBuilder<string>();
         var choices = ImmutableArray.CreateBuilder<NativeChoice>();
+        Dictionary<object, (int Index, StringBuilder Label)>? continuations = null;
         bool legacy = InputType == GameProc.InputType.PrimitiveMouseKey;
         foreach (var line in lines)
         {
@@ -55,15 +58,35 @@ internal sealed partial class EmueraConsole
                     !button.IsButton || button.Generation != LastButtonGeneration) continue;
                 string value = button.IsInteger
                     ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
-                choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value));
+                string label = string.Concat(button.StrArray.Select(p => p.Str ?? ""));
+                if (button.NextFragmentGroup is { } group)
+                {
+                    continuations ??= new();
+                    if (continuations.TryGetValue(group, out var earlier))
+                    {
+                        earlier.Label.Append(label);
+                        continue;
+                    }
+                    continuations.Add(group, (choices.Count, new StringBuilder(label)));
+                }
+                choices.Add(new NativeChoice(label, value));
             }
         }
+        // Only the choice presentation joins actual continuations. Transcript
+        // lines, native hit targets, and independently authored equal values stay intact.
+        if (continuations is not null)
+            foreach (var piece in continuations.Values)
+                choices[piece.Index] = choices[piece.Index] with { Label = piece.Label.ToString() };
         var code = GlobalStatic.Process?.State?.CurrentLine;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
             code?.ParentLabelLine?.LabelName ?? "",
             Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
-            World: NativeObservation.Capture()) { ButtonGeneration = LastButtonGeneration };
+            World: NativeObservation.Capture())
+        {
+            ButtonGeneration = LastButtonGeneration,
+            AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
+        };
     }
 }

@@ -9,8 +9,15 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private Window _historyWindow = null!;
+    private Control _historyWindow = null!;
+    private PanelContainer _historyPanel = null!;
+    private Button _historyOpen = null!, _historyPrevious = null!, _historyNext = null!, _historyLatest = null!;
+    private bool _historyLoading;
+    private Control[] _historyTabs = [];
+    private bool ReadingHistory => _historyWindow is { Visible: true };
     private OptionButton _historySessions = null!;
+    private CheckButton _historyTechnical = null!;
+    private (string Narrative, string Trace)? _historyViews;
     private RichTextLabel _historyText = null!;
     private Label _historyLocation = null!;
     private readonly List<string> _historyPaths = new();
@@ -20,26 +27,77 @@ public partial class NextWorkbench
 
     private void BuildHistory()
     {
-        _historyWindow = new Window { Title = "完整演出记录（仅保存在本机）", Size = new Vector2I(900, 600), Visible = false };
+        _historyWindow = new ColorRect
+        {
+            Name = "HistoryOverlay", Color = new Color(0, 0, 0, .56f), Visible = false,
+            MouseFilter = MouseFilterEnum.Stop, Theme = _readingTheme
+        };
         AddChild(_historyWindow);
-        _historyWindow.CloseRequested += _historyWindow.Hide;
+        _historyWindow.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        var center = new CenterContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _historyWindow.AddChild(center);
+        center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _historyPanel = new PanelContainer { Name = "HistoryPanel" };
+        center.AddChild(_historyPanel);
         var layout = new VBoxContainer();
-        layout.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        _historyWindow.AddChild(layout);
-        _historySessions = new OptionButton();
+        layout.AddThemeConstantOverride("separation", 8);
+        _historyPanel.AddChild(layout);
+        var title = new Label { Text = "演出历史 · 仅本机" };
+        title.AddThemeFontSizeOverride("font_size", 18);
+        layout.AddChild(title);
+        _historySessions = new OptionButton
+        {
+            AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
         _historySessions.ItemSelected += index => { _historyOffset = 0; _ = RenderHistoryAsync(); };
-        layout.AddChild(_historySessions);
-        _historyLocation = new Label();
+        var filters = new HBoxContainer();
+        layout.AddChild(filters);
+        filters.AddChild(_historySessions);
+        _historyTechnical = new CheckButton
+        {
+            Name = "HistoryTechnical", Text = "技术记录",
+            TooltipText = "显示同一页的来源、请求和非正文事件"
+        };
+        _historyTechnical.Toggled += _ => ApplyHistoryView();
+        filters.AddChild(_historyTechnical);
+        _historyLocation = new Label { Text = "尚无记录" };
         layout.AddChild(_historyLocation);
-        _historyText = new RichTextLabel { BbcodeEnabled = false, Threaded = true, SizeFlagsVertical = SizeFlags.ExpandFill };
+        _historyText = new RichTextLabel
+        {
+            BbcodeEnabled = false, Threaded = true, SizeFlagsVertical = SizeFlags.ExpandFill,
+            SelectionEnabled = true, FocusMode = FocusModeEnum.All,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart, AccessibilityName = "演出记录正文"
+        };
         layout.AddChild(_historyText);
         var row = new HBoxContainer();
         layout.AddChild(row);
-        var previous = new Button { Text = "上一页" };
-        var next = new Button { Text = "下一页 / 刷新" };
-        previous.Pressed += () => { _historyOffset = Math.Max(0, _historyOffset - HistoryPageSize); _ = RenderHistoryAsync(); };
-        next.Pressed += () => { _historyOffset += HistoryPageSize; _ = RenderHistoryAsync(); };
-        row.AddChild(previous); row.AddChild(next);
+        _historyPrevious = new Button { Name = "HistoryPrevious", Text = "上一页", Disabled = true };
+        _historyNext = new Button { Name = "HistoryNext", Text = "下一页", Disabled = true };
+        _historyLatest = new Button { Name = "HistoryLatest", Text = "最新记录",
+            TooltipText = "刷新并跳到当前会话的最后一页" };
+        var back = new Button { Name = "HistoryReturn", Text = "返回游戏" };
+        _historyPrevious.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyPrevious.Disabled)
+                _ = RenderHistoryAsync(firstOverride: _historyOffset - HistoryPageSize);
+        };
+        _historyNext.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyNext.Disabled)
+                _ = RenderHistoryAsync(firstOverride: _historyOffset + HistoryPageSize);
+        };
+        _historyLatest.Pressed += () =>
+        {
+            if (!_historyLoading && !_historyLatest.Disabled) _ = RenderHistoryAsync(latest: true);
+        };
+        back.Pressed += CloseHistory;
+        row.AddChild(_historyPrevious); row.AddChild(_historyNext);
+        row.AddChild(_historyLatest); row.AddChild(back);
+        _historyTabs = [_historySessions, _historyTechnical, _historyText, _historyPrevious, _historyNext,
+            _historyLatest, back];
+        GetWindow().SizeChanged += ReflowHistory;
+        ReflowHistory();
         Directory.CreateDirectory(NextBridge.HistoryDirectory);
         foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
             AddHistoryPath(path);
@@ -59,19 +117,102 @@ public partial class NextWorkbench
         if (_historyPaths.Count > 0)
         {
             _historySessions.Select(_historyPaths.Count - 1);
-            _historyOffset = 0;
         }
-        _ = RenderHistoryAsync();
-        _historyWindow.PopupCentered();
+        _historyPanel.AddThemeStyleboxOverride("panel", Surface(CurrentPalette.Rail, 18, 12));
+        _historyText.AddThemeFontOverride("normal_font", _transcript.GetThemeFont("normal_font"));
+        _historyText.AddThemeFontSizeOverride("normal_font_size", _readingType);
+        ReflowHistory();
+        _historyTechnical.SetPressedNoSignal(false);
+        _historyWindow.Show();
+        _historyText.GrabFocus();
+        _ = RenderHistoryAsync(latest: true);
     }
 
-    private async Task RenderHistoryAsync()
+    private void ReflowHistory()
+    {
+        var size = GetWindow().Size;
+        _historyPanel.CustomMinimumSize = new Vector2(
+            Math.Clamp(size.X - 24, 1, 900), Math.Clamp(size.Y - 32, 1, 600));
+        _historyPanel.ResetSize();
+    }
+
+    private void CloseHistory()
+    {
+        if (!ReadingHistory) return;
+        _historyWindow.Hide();
+        _historyOpen.GrabFocus();
+    }
+
+    private void HistoryVisibilityChanged()
+    {
+        Array.Clear(_pressedChoices);
+        ApplyNativeInputOwner();
+        RenderChoices();
+        RenderInput();
+    }
+
+    private void RouteHistoryInput(InputEvent @event)
+    {
+        var viewport = GetViewport();
+        if (IsReadingPanelCancel(@event))
+        {
+            if (!@event.IsEcho()) CloseHistory();
+            viewport.SetInputAsHandled();
+            return;
+        }
+        if (@event is not InputEventKey { Pressed: true } key) return;
+        bool backwards = key.IsActionPressed("ui_focus_prev", true, true);
+        if (!backwards && !key.IsActionPressed("ui_focus_next", true, true)) return;
+        int index = Array.IndexOf(_historyTabs, viewport.GuiGetFocusOwner());
+        int count = _historyTabs.Length;
+        if (backwards && index < 0) index = 0;
+        for (int i = 0; i < count; i++)
+        {
+            index = (index + count + (backwards ? -1 : 1)) % count;
+            var target = _historyTabs[index];
+            if (!target.IsVisibleInTree() || target is BaseButton { Disabled: true }) continue;
+            target.GrabFocus();
+            break;
+        }
+        viewport.SetInputAsHandled();
+    }
+
+    private void ApplyHistoryView()
+    {
+        if (_historyViews is not { } views) return;
+        _historyText.Text = _historyTechnical.ButtonPressed ? views.Trace : views.Narrative;
+        _historyText.ScrollToLine(0);
+    }
+
+    private void UpdateHistoryNavigation(long offset, long count)
+    {
+        bool previousHadFocus = _historyPrevious.HasFocus();
+        bool nextHadFocus = _historyNext.HasFocus();
+        _historyPrevious.Disabled = offset == 0;
+        _historyNext.Disabled = offset + HistoryPageSize >= count;
+        _historyLatest.Disabled = _historySessions.Selected < 0;
+        if (ReadingHistory && ((previousHadFocus && _historyPrevious.Disabled) ||
+            (nextHadFocus && _historyNext.Disabled)))
+            _historyText.GrabFocus();
+    }
+
+    private async Task RenderHistoryAsync(bool latest = false, long? firstOverride = null)
     {
         long request = ++_historyRequest;
-        if (_historySessions.Selected < 0) { _historyText.Text = "尚无记录。"; return; }
+        _historyLoading = true;
+        _historyViews = null;
+        _historyText.Text = _historySessions.Selected < 0 ? "尚无记录。" : "正在读取记录…";
+        if (_historySessions.Selected < 0)
+        {
+            _historyLocation.Text = "尚无记录";
+            _historyLocation.TooltipText = "";
+            _historyLoading = false;
+            UpdateHistoryNavigation(0, 0);
+            return;
+        }
         string path = _historyPaths[_historySessions.Selected];
         var live = NextBridge.Journal;
-        long first = _historyOffset;
+        long first = firstOverride ?? _historyOffset;
         try
         {
             var result = await Task.Run(() =>
@@ -79,22 +220,42 @@ public partial class NextWorkbench
                 using var archive = live?.Path == path ? null : PresentationJournal.OpenReadOnly(path);
                 var journal = archive ?? live!;
                 long count = journal.Count;
-                long offset = first >= count ? (count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize) : first;
+                long lastPage = count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize;
+                long offset = latest || first >= count ? lastPage : Math.Max(0, first);
                 var page = journal.ReadPage(offset, HistoryPageSize);
-                string text = string.Join("\n", page.Select(e =>
-                    $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}\n{e.Text}" +
+                // The reading view shows what was printed, including text later
+                // removed. It is not a replay of the final on-screen state.
+                string narrative = string.Join("\n", page.Where(e => e.Kind == "append").Select(e => e.Text));
+                string trace = string.Join("\n", page.Select(e =>
+                    $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
+                    (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +
                     (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
-                return (Offset: offset, Count: count, Length: page.Count, Text: text);
+                return (Offset: offset, Count: count, Length: page.Count, Narrative: narrative, Trace: trace);
             });
             if (request != _historyRequest || !IsInsideTree()) return;
             _historyOffset = result.Offset;
-            _historyLocation.Text = $"{result.Offset + 1}–{result.Offset + result.Length} / {result.Count} · {path}";
-            _historyText.Text = result.Text;
+            UpdateHistoryNavigation(result.Offset, result.Count);
+            _historyLocation.Text = result.Length == 0 ? "尚无记录" :
+                $"记录 {result.Offset + 1}–{result.Offset + result.Length} / 共 {result.Count} 条";
+            _historyLocation.TooltipText = path;
+            _historyViews = (
+                string.IsNullOrWhiteSpace(result.Narrative) ? "本页没有正文，可翻页或查看技术记录。" : result.Narrative,
+                result.Length == 0 ? "尚无记录。" : result.Trace);
+            ApplyHistoryView();
         }
         catch (Exception error)
         {
             if (request == _historyRequest && IsInsideTree())
+            {
+                UpdateHistoryNavigation(0, 0);
+                _historyLocation.Text = "无法读取记录";
+                _historyLocation.TooltipText = path;
                 _historyText.Text = "无法读取记录：" + error.Message;
+            }
+        }
+        finally
+        {
+            if (request == _historyRequest) _historyLoading = false;
         }
     }
 }

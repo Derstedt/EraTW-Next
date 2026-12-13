@@ -1,0 +1,7 @@
+# Double-size Chinese reading probe
+
+- Own draft #28, base `7246cc3`. Scope is a headless feasibility check for 36 px (2× the current 18 px default), not a new setting or a claim about physical character size.
+- Exercise the existing original ERB with a wrapped 131 action and the real Godot viewport at 720×420. Observe story, scene, action, input and submit geometry; measure how much of the action is visible and whether vertical scrolling reveals its last line without changing the original wait.
+- If a full choice cannot fit, record its measured size and the available viewport, plus what keyboard interaction must provide before exposing scale. Preserve defaults, typography preferences and native paths. Run the usual smoke lanes and repository gates; document what remains untested.
+- Follow-on after the measurement: when a tall action has focus in the modern list, provide a same-row keyboard cue and let unmodified Page Up / Page Down scroll only within that action with overlap between steps. Scope keys to the action, never input or a native surface. Do not change which action Enter submits or intercept arrows/Tab; short actions should not show the cue.
+- Add actual key events to the original fixture, observing last and first line, same focused button and VM receipt, then complete native selection. Check the existing 23 px layout and 36 px probe; the 36 px setting stays internal.
