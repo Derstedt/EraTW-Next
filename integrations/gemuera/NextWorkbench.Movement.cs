@@ -89,7 +89,8 @@ public partial class NextWorkbench
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
             ? EncounterRouteNotice(frame) ?? "途中 · 当前选择由原生处理"
             : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
-            : "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
+            : TimedNativeMapNotice(frame) ??
+                "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
         if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
             ClearExitInspection();
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
@@ -99,6 +100,27 @@ public partial class NextWorkbench
         _worldStatus.Text = ConfirmedTargetNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();
+    }
+
+    private static string? TimedNativeMapNotice(NativeFrame frame)
+    {
+        if (frame is not { Ended: false, RequestId: >= 0, TimeoutMs: > 0, FunctionName: "COM400",
+            Region: { Status: "observed", MapMode: "LOCAL", Current: { Area: not null, Room: { } room } current } region })
+            return null;
+        int observed = 0;
+        bool hasSharedValue = false;
+        foreach (var candidate in region.Candidates)
+        {
+            if (candidate.Kind != "exit") continue;
+            observed++;
+            hasSharedValue |= !candidate.Unambiguous;
+        }
+        if (observed == 0) return null;
+        var place = ObservedTravelPlace(current);
+        if (!SafeTravelLabel(place)) place = $"地点 {NativeNumber(room)}";
+        var guidance = hasSharedValue ? "同值选项请在原生区区分。" : "请在原生区选择。";
+        // A row count is not a count of passable routes or distinct places.
+        return $"原生限时地图 · 当前位置：{place}\n已观察 {observed} 个原生出口选项，通行由原生判定。{guidance}";
     }
 
     private static bool MatchesExitReceipt(ExitSubmission sent, NativeInputReceipt receipt) =>

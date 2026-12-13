@@ -258,6 +258,25 @@ public partial class NextWorkbench
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
         await WaitForPresentationAsync(originalMap);
+        var oldSize = GetWindow().Size;
+        var exitCount = originalMap.Region!.Candidates.Count(candidate => candidate.Kind == "exit");
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(_inlineNativeNotice.IsVisibleInTree() &&
+                _inlineNativeNotice.Text.Contains("当前位置：Lantern room", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains($"已观察 {exitCount} 个原生出口选项", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains("同值选项请在原生区区分", StringComparison.Ordinal) &&
+                !_inlineNativeNotice.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
+                _readingRail.GetGlobalRect().Grow(1).Encloses(_inlineNativeNotice.GetGlobalRect()) &&
+                _native.HasFocus() && !_native.InputSuspended &&
+                NextBridge.Latest?.DecisionId == originalMap.DecisionId && NextBridge.Latest?.Receipt == originalMap.Receipt,
+                $"The actual timed native atlas did not preserve readable route context and original focus at {size}.");
+        }
+        GetWindow().Size = oldSize;
+        await WaitFor(f => f.DecisionId == originalMap.DecisionId && f.RequestId != originalMap.RequestId);
+        GD.Print("ERATW_W1_NATIVE_MAP_PEEK:PASS observedContext=true duplicatesKept=true scopeReadOnly=true twoSizes=true");
         EmueraThread.instance.Input("99", true);
         var denied = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.RequestId != originalMap.RequestId && f.Lines.Any(l => l.Contains("H04_DENIED", StringComparison.Ordinal)));
@@ -265,6 +284,8 @@ public partial class NextWorkbench
         AssertNative(_native.IsVisibleInTree() && denied.Region?.Current?.Room == 53 &&
             denied.Region.Movement is null && denied.Region.Gates.Any(g => g.Kind == "MAP_CAN_MOVE" && g.Result == 0),
             "The real original gate denial did not preserve the location and original input surface.");
+        AssertNative(!_inlineNativeNotice.Text.Contains("原生出口选项", StringComparison.Ordinal),
+            "The native refusal wait retained the previous map menu context.");
         EmueraThread.instance.Input("0", true);
         var backMenu = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.RequestId != denied.RequestId && f.FunctionName == "COM400");
