@@ -375,6 +375,34 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_REDUCED_MOTION:PASS preview=true cancel=true apply=true sameInput=true");
     }
 
+    private void TestW1SessionGameAudio(NativeFrame frame)
+    {
+        int master = AudioServer.GetBusIndex("Master");
+        AssertNative(master >= 0, "The Godot host did not expose its game mix.");
+        bool initial = AudioServer.IsBusMute(master);
+        float gain = AudioServer.GetBusVolumeDb(master);
+        PressW1Button(W1Button("PaletteOpen"));
+        var mute = FindChild("PaletteGameMute", true, false) as Button;
+        AssertNative(mute?.IsVisibleInTree() == true && mute.ButtonPressed == initial,
+            "The settings do not reflect the actual game audio bus.");
+        PressW1Button(mute!);
+        AssertNative(AudioServer.IsBusMute(master) != initial, "The audio preview did not change the real host bus.");
+        PressW1Button(W1Button("PaletteCancel"));
+        AssertNative(AudioServer.IsBusMute(master) == initial, "Cancel kept a preview mute.");
+        PressW1Button(W1Button("PaletteOpen"));
+        PressW1Button(mute!);
+        PressW1Button(W1Button("PaletteApply"));
+        AssertNative(AudioServer.IsBusMute(master) != initial, "Apply did not retain this session's mute state.");
+        PressW1Button(W1Button("PaletteOpen"));
+        AssertNative(mute!.ButtonPressed != initial, "Reopening settings lost the applied audio state.");
+        PressW1Button(mute);
+        PressW1Button(W1Button("PaletteApply"));
+        AssertNative(AudioServer.IsBusMute(master) == initial && AudioServer.GetBusVolumeDb(master) == gain &&
+            NextBridge.Latest is { } live && live.SessionId == frame.SessionId && live.RequestId == frame.RequestId &&
+            live.Receipt == frame.Receipt, "Audio changed author gain or advanced the native game.");
+        GD.Print("ERATW_W1_GAME_AUDIO:PASS godotBus=true previewCancel=true sessionApply=true gainUnchanged=true sameWait=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -403,6 +431,7 @@ public partial class NextWorkbench
                 $"The native opening location did not replace the reading sample title: {_stageTitle.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             var lanternArt = await RequireW1BackdropAsync(first, 192);
+            TestW1SessionGameAudio(first);
             await TestW1TravelRecoveryAsync(first);
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);

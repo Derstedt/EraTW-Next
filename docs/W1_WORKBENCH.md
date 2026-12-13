@@ -128,6 +128,10 @@ actions for the person being inspected. Same-value, gate-denied and
 unevaluated entries stay distinct. Inspecting a row never executes it;
 **前往原生菜单** separately
 hands focus to the same original wait and clears the preview.
+The appearance drawer also offers **静音** as a preview of this run's game
+audio mixer. **取消** restores the prior mute state; **应用本次** retains it
+without changing author volume or saving an audio preference. It does not
+start, stop or advance the original game.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not

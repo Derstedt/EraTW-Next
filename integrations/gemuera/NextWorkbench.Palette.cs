@@ -84,6 +84,7 @@ public partial class NextWorkbench
                 _draftAccent = _appliedAccent;
                 _draftTypeface = _appliedTypeface;
                 _draftReducedMotion = _appliedReducedMotion;
+                BeginGameAudioPreview();
                 ResetAccentField();
                 _themeDrawer.Show();
                 Array.Clear(_pressedChoices);
@@ -123,6 +124,7 @@ public partial class NextWorkbench
             _inlineSpeakingPortrait?.SetReducedMotion(reduced);
         };
         row.AddChild(_motionToggle);
+        BuildGameAudioControl(row);
         BuildAccentEditor(editors);
         BuildReadingFontEditor(editors);
         BuildCompactPreview(body);
@@ -139,7 +141,7 @@ public partial class NextWorkbench
         actions.AddChild(_paletteApply);
         actions.AddChild(_paletteSave);
         actions.AddChild(cancel);
-        _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _accentInput, _accentReset,
+        _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _gameMute, _accentInput, _accentReset,
             _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
     }
 
@@ -193,6 +195,7 @@ public partial class NextWorkbench
     private void ClosePalette(bool apply)
     {
         if (!EditingPalette || (apply && !_accentValid)) return;
+        FinishGameAudioPreview(apply);
         if (apply && _previewPalette is { } palette)
         {
             _appliedPalette = palette;

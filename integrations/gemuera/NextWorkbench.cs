@@ -147,6 +147,7 @@ public partial class NextWorkbench : Control
 
     public override void _ExitTree()
     {
+        RestoreGameAudioOnExit();
         _reviewCancel?.Cancel();
         _control?.Dispose(); _control = null;
         _reader?.Dispose();

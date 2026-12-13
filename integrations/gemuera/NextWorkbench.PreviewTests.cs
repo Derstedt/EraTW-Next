@@ -267,6 +267,7 @@ public partial class NextWorkbench
         await TabTo("PalettePaper");
         await TabTo("PaletteNight");
         await TabTo("PaletteReduceMotion");
+        await TabTo("PaletteGameMute");
         await TabTo("PaletteAccentInput");
         await Keypress(Key.Numbersign, unicode: '#');
         AssertNative(edit.Text == "#" && save.Disabled && apply.Disabled,
@@ -280,6 +281,7 @@ public partial class NextWorkbench
         await TabTo("PalettePaper");
         await TabTo("PaletteNight");
         await TabTo("PaletteReduceMotion");
+        await TabTo("PaletteGameMute");
         await TabTo("PaletteAccentInput");
         await Keypress(Key.Escape);
         AssertNative(!EditingPalette && opener.HasFocus(), "Escape from the accent editor did not restore the opener.");
