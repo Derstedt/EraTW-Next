@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using EraTW.Next.GEmuera;
@@ -8,14 +9,19 @@ public partial class NextWorkbench
 {
     private Button? _otherNativeOptions, _openObservedNativeOptions;
     private PanelContainer _nativeOptionsCard = null!;
-    private Label _nativeOptionsList = null!;
+    private VBoxContainer _nativeOptionsList = null!;
+    private Label _nativeOptionDetail = null!, _nativeOptionMore = null!;
+    private readonly List<(RegionCandidate Choice, Button Row)> _nativeOptionRows = new();
     private (Guid Session, string Decision)? _nativeOptionsContext;
+    private RegionCandidate? _nativeOptionPreview;
 
     private void BuildOtherNativeOptions(NextPeoplePanel roster)
     {
         var section = new VBoxContainer();
         roster.AddChild(section);
         _nativeOptionsContext = null;
+        _nativeOptionPreview = null;
+        _nativeOptionRows.Clear();
         _otherNativeOptions = new Button
         {
             Name = "OtherNativeOptions", Text = "查看其他原生选项", ToggleMode = true,
@@ -27,24 +33,51 @@ public partial class NextWorkbench
             WorkbenchSurface.WorldBorder, 12));
         section.AddChild(_nativeOptionsCard);
         var contents = new VBoxContainer();
+        contents.AddThemeConstantOverride("separation", 8);
         _nativeOptionsCard.AddChild(contents);
-        _nativeOptionsList = new Label { Name = "OtherNativeOptionsList",
-            AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        WorkbenchSurface.Label(_nativeOptionsList, WorkbenchSurface.WorldInk, WorkbenchSurface.World);
+        _nativeOptionsList = new VBoxContainer { Name = "OtherNativeOptionsList" };
+        _nativeOptionsList.AddThemeConstantOverride("separation", 3);
         contents.AddChild(_nativeOptionsList);
+        _nativeOptionMore = OptionNote("其余选项请在原生菜单查看。");
+        _nativeOptionMore.Hide();
+        contents.AddChild(_nativeOptionMore);
+        _nativeOptionDetail = OptionNote("选择一项可查看原生状态，不会执行。");
+        _nativeOptionDetail.Name = "OtherNativeOptionDetail";
+        contents.AddChild(_nativeOptionDetail);
         _openObservedNativeOptions = new Button { Name = "OpenObservedNativeOptions",
             Text = "前往原生菜单", SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
             TooltipText = "只打开原生菜单，不提交任何选项。" };
         contents.AddChild(_openObservedNativeOptions);
-        _otherNativeOptions.Toggled += expanded => _nativeOptionsCard.Visible = expanded;
+        _otherNativeOptions.Toggled += expanded =>
+        {
+            _nativeOptionsCard.Visible = expanded;
+            if (expanded)
+                (_nativeOptionRows.FirstOrDefault(e => e.Choice == _nativeOptionPreview).Row ??
+                    _nativeOptionRows.FirstOrDefault().Row)?.GrabFocus();
+        };
         _openObservedNativeOptions.Pressed += () =>
         {
-            if (_worldPage == WorldPage.People && _nativeOptionsCard.IsVisibleInTree() &&
-                NextBridge.Latest is { Ended: false, RequestId: >= 0, DecisionId: { } decision } live &&
-                _shown?.RequestId == live.RequestId && _nativeOptionsContext == (live.SessionId, decision))
+            if (LiveNativeOptions() is not null)
                 OpenOriginalFromExploration();
         };
         PaintOtherNativeOptions();
+    }
+
+    private static Label OptionNote(string text)
+    {
+        var note = new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        WorkbenchSurface.Label(note, WorkbenchSurface.WorldInk, WorkbenchSurface.World);
+        return note;
+    }
+
+    private NativeFrame? LiveNativeOptions()
+    {
+        var live = NextBridge.Latest;
+        return _worldPage == WorldPage.People && !NativeSurfaceActive && !ReadingHistory && !EditingPalette &&
+            !_transitioning && !_closing && _nativeOptionsCard.IsVisibleInTree() &&
+            live is { Ended: false, RequestId: >= 0, DecisionId: { } decision, Region.Status: "observed" } &&
+            _shown?.SessionId == live.SessionId && _shown.RequestId == live.RequestId && _shown.Revision == live.Revision &&
+            _nativeOptionsContext == (live.SessionId, decision) ? live : null;
     }
 
     private void PaintOtherNativeOptions()
@@ -55,6 +88,57 @@ public partial class NextWorkbench
             WorkbenchSurface.WorldMuted, ChosenAccent ?? CurrentPalette.FrameAccent, WorkbenchSurface.WorldBorder);
         buttons.Apply(_otherNativeOptions!);
         buttons.Apply(_openObservedNativeOptions!);
+        foreach (var (choice, row) in _nativeOptionRows)
+            buttons.Apply(row, choice == _nativeOptionPreview);
+    }
+
+    private void RenderNativeOptionPreview()
+    {
+        foreach (var (choice, row) in _nativeOptionRows)
+            row.SetPressedNoSignal(choice == _nativeOptionPreview);
+        _nativeOptionDetail.Text = _nativeOptionPreview is { } preview
+            ? $"{preview.Label}\n{NativeOptionDetail(preview)}"
+            : "选择一项可查看原生状态，不会执行。";
+        PaintOtherNativeOptions();
+    }
+
+    private void RefreshNativeOptionRows(RegionCandidate[] observed)
+    {
+        if (_nativeOptionRows.Select(e => e.Choice).SequenceEqual(observed)) return;
+        var focused = _nativeOptionRows.FirstOrDefault(e => e.Row.HasFocus()).Choice;
+        foreach (var (_, old) in _nativeOptionRows)
+        {
+            _nativeOptionsList.RemoveChild(old);
+            old.QueueFree();
+        }
+        _nativeOptionRows.Clear();
+        if (_nativeOptionPreview is not null && !observed.Contains(_nativeOptionPreview))
+            _nativeOptionPreview = null;
+        foreach (var choice in observed)
+        {
+            string summary = $"{choice.Label}  ·  {NativeOptionStatus(choice)}";
+            var row = new Button
+            {
+                Name = $"OtherNativeOption_{_nativeOptionRows.Count}",
+                Text = summary, AccessibilityName = $"只读查看：{summary}",
+                TooltipText = "查看原生状态，不执行。", Alignment = HorizontalAlignment.Left,
+                ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                ToggleMode = true,
+            };
+            row.Pressed += () =>
+            {
+                // This preview has no path to native input. Check the latest
+                // frame anyway so a stale row cannot misdescribe the new wait.
+                if (LiveNativeOptions()?.Region?.Candidates.Contains(choice) == true)
+                    _nativeOptionPreview = choice;
+                RenderNativeOptionPreview();
+            };
+            _nativeOptionsList.AddChild(row);
+            _nativeOptionRows.Add((choice, row));
+        }
+        if (focused is not null && _nativeOptionsCard.IsVisibleInTree())
+            (_nativeOptionRows.FirstOrDefault(e => e.Choice == focused).Row ?? _otherNativeOptions)?.GrabFocus();
+        RenderNativeOptionPreview();
     }
 
     private void PresentOtherNativeOptions()
@@ -72,16 +156,22 @@ public partial class NextWorkbench
         var toggle = _otherNativeOptions!;
         if (_nativeOptionsContext != key || key is null)
         {
-            if (Exploring && (_openObservedNativeOptions!.HasFocus() || (key is null && toggle.HasFocus())))
+            var focused = GetViewport().GuiGetFocusOwner();
+            if (Exploring && ((focused is not null && _nativeOptionsCard.IsAncestorOf(focused)) ||
+                (key is null && toggle.HasFocus())))
                 _worldHeading.GrabFocus();
             toggle.SetPressedNoSignal(false);
             _nativeOptionsCard.Hide();
             _nativeOptionsContext = key;
+            if (_nativeOptionPreview is not null)
+            {
+                _nativeOptionPreview = null;
+                RenderNativeOptionPreview();
+            }
         }
         toggle.Visible = key is not null;
-        _nativeOptionsList.Text = key is null ? "" : string.Join("\n",
-            observed.Take(shownLimit).Select(c => $"{c.Label}  ·  {NativeOptionStatus(c)}")) +
-            (observed.Length > shownLimit ? "\n其余选项请在原生菜单查看。" : "");
+        _nativeOptionMore.Visible = observed.Length > shownLimit;
+        RefreshNativeOptionRows(observed.Take(shownLimit).ToArray());
     }
 
     private static string NativeOptionStatus(RegionCandidate choice) => !choice.Unambiguous ? "同值选项，请用原生菜单" :
@@ -90,5 +180,14 @@ public partial class NextWorkbench
             "gate-denied" => "原生门禁未通过",
             "advertised" => "已通过原生门禁",
             _ => "由原生确认"
+        };
+
+    private static string NativeOptionDetail(RegionCandidate choice) => !choice.Unambiguous
+        ? "多个原生选项使用同一输入值，请到原生菜单区分。"
+        : choice.Availability switch
+        {
+            "gate-denied" => "原生门禁未通过。查看不会重新执行门禁。",
+            "advertised" => "当前观察到原生门禁通过，是否执行及结果仍由原生决定。",
+            _ => "只观察到了原生选项。执行条件和结果尚未确认。"
         };
 }

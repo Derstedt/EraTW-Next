@@ -121,10 +121,11 @@ or the separately bound original portrait.
 Filled accent buttons commit original input only when available: departure,
 target selection and the currently supported interaction. Navigation, cancel
 and history remain subdued; disabled actions lose the fill. The collapsed
-**查看其他原生选项** list shows up to eight actual entries from the current
-native menu. Same-value, gate-denied and unevaluated entries stay distinct.
-The list and **前往原生菜单** never execute an option; the latter hands
-focus to the same original wait.
+**查看其他原生选项** panel shows up to eight actual entries from the current
+native menu. Focus a row and press Enter to inspect the full original label
+and its observed status. Same-value, gate-denied and unevaluated entries stay
+distinct. Inspecting a row never executes it; **前往原生菜单** separately
+hands focus to the same original wait and clears the preview.
 Open **历史** to see the original line if the menu cleared it. Each
 launch uses an isolated original fixture and bound profile. For private
 A, use the separately reviewed local game/profile; these commands do not

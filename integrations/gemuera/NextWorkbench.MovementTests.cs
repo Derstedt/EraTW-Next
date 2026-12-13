@@ -171,17 +171,39 @@ public partial class NextWorkbench
     private async Task TestW1OtherNativeOptionsAsync(NativeFrame frame, string? capture)
     {
         var toggle = W1Button("OtherNativeOptions");
-        var list = FindChild("OtherNativeOptionsList", true, false) as Label;
-        AssertNative(list is not null && !list.IsVisibleInTree(), "Other native options must start closed.");
+        var list = FindChild("OtherNativeOptionsList", true, false) as VBoxContainer;
+        AssertNative(list is not null && !list.IsVisibleInTree(), "Original actions need a closed, keyboard-browsable tray.");
         PressW1Button(toggle);
-        AssertNative(list!.IsVisibleInTree() &&
-            list.Text.Contains("Save  ·  由原生确认", StringComparison.Ordinal) &&
-            list.Text.Contains("Load  ·  由原生确认", StringComparison.Ordinal) &&
-            !list.Text.Contains("Talk", StringComparison.Ordinal) &&
+        var rows = list!.GetChildren().OfType<Button>().ToArray();
+        var save = rows.SingleOrDefault(row => row.Text.StartsWith("Save  ·  ", StringComparison.Ordinal));
+        var load = rows.SingleOrDefault(row => row.Text.StartsWith("Load  ·  ", StringComparison.Ordinal));
+        AssertNative(list.IsVisibleInTree() && save is not null && load is not null &&
+            !rows.Any(row => row.Text.StartsWith("Talk  ·  ", StringComparison.Ordinal)) &&
             NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
-            "Other native menu options must inherit the observed text without duplicating Talk or submitting input.");
-        var panel = (Control)FindChild("OtherNativeOptionsCard", true, false)!;
-        await CaptureW1SurfaceAsync(capture, "options", panel, _worldScroll);
+            "The action tray did not retain the exact observed options and same native wait.");
+        PressW1Button(save!);
+        var detail = FindChild("OtherNativeOptionDetail", true, false) as Label;
+        AssertNative(save!.ButtonPressed && !load!.ButtonPressed && detail is not null &&
+            detail.Text.Contains("Save", StringComparison.Ordinal) &&
+            detail.Text.Contains("尚未确认", StringComparison.Ordinal),
+            "Original Save preview did not show its actual unconfirmed state.");
+        PressW1Button(load!);
+        PresentOtherNativeOptions(); // Repaint the same real VM wait without submitting.
+        AssertNative(!save.ButtonPressed && load!.ButtonPressed && load.HasFocus() &&
+            detail!.Text.Contains("Load", StringComparison.Ordinal) &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Repainting the same wait lost focus or inspecting Load submitted native input.");
+        var originalSize = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(load!.HasFocus() && load.ButtonPressed && load.Size.X <= _worldShell.Size.X &&
+                NextBridge.Latest?.RequestId == frame.RequestId,
+                "Resizing the action tray lost selection, focus, or the native wait.");
+        }
+        GetWindow().Size = originalSize;
+        await CaptureW1SurfaceAsync(capture, "options", load!, _worldScroll);
         PressW1Button(W1Button("OpenObservedNativeOptions"));
         AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
             NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
@@ -192,7 +214,11 @@ public partial class NextWorkbench
             _confirmConversation.IsVisibleInTree() && !list.IsVisibleInTree() &&
             NextBridge.Latest?.RequestId == frame.RequestId,
             "Native options did not return to the same inspected person without an input.");
-        GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true sameWait=true focusReturned=true noCommit=true");
+        PressW1Button(toggle);
+        AssertNative(!list!.GetChildren().OfType<Button>().Any(r => r.ButtonPressed),
+            "An inspected action reappeared after handing control to the original menu.");
+        PressW1Button(toggle);
+        GD.Print("ERATW_W1_NATIVE_OPTIONS:PASS explicitLabels=true previewRows=true focusStable=true sameWait=true focusReturned=true noCommit=true");
     }
 
     private async Task TestW1AtlasFocusAsync(NativeFrame map, Control chart, Control current, Button exit)
