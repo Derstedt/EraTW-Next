@@ -74,8 +74,8 @@ jobs:
 
       - name: Exercise the W1 atlas confirmation and native encounter
         run: python tools/ci/world_movement.py .local/gemuera
-      - name: Verify raw history and optional live roles through a native WAIT
-        run: python tools/ci/world_movement.py .local/gemuera --kojo-history-preview --kojo-live-preview
+      - name: Verify observed backdrop, raw history and optional live roles on the original route
+        run: python tools/ci/world_movement.py .local/gemuera --kojo-history-preview --kojo-live-preview --observed-backdrops
       - name: Execute actual kojo dispatch, source spans and on-off rule parity
         run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/h07-original.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

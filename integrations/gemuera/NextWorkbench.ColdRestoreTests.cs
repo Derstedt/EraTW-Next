@@ -54,6 +54,7 @@ public partial class NextWorkbench
             AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
                 fresh.Region.Movement is null && fresh.Region.Action is null && _stageTitle.Text == "Lantern room",
                 "Second process did not open the original fresh-game menu.");
+            await RequireW1BackdropAsync(fresh, 192);
             PressW1Button(W1Button("WorldOpen"));
             PressW1Button(W1Button("WorldOriginal"));
             AssertNative(!NextBridge.Choose(oldDecision, "300"), "A previous process's decision could be submitted.");
@@ -61,13 +62,17 @@ public partial class NextWorkbench
             var restored = await WaitFor(f => f.SessionId == fresh.SessionId && f.RequestId >= 0 &&
                 f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
             await WaitForPresentationAsync(restored);
+            var restoredArt = await RequireW1BackdropAsync(restored, 256);
             AssertNative(restored.Region!.Movement is null && restored.Region.Action is null && _stageTitle.Text == "Riverside",
                 "Native load retained a previous action fact or scene title.");
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } atlas &&
                 atlas.GetChildren().OfType<Label>().Any(label => label.Text.Contains("Riverside", StringComparison.Ordinal)),
                 "The loaded location did not reach the existing explorer.");
+            RequireW1SharedBackdrop("AtlasSceneImage", restoredArt);
             PressW1Button(W1Button("WorldPeople"));
+            RequireW1SharedBackdrop("PeopleSceneImage", restoredArt);
+            if (W1ObservedBackdrop) GD.Print("ERATW_W1_BACKDROP_RESTORE:PASS newlyObserved=true");
             AssertNative(FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A cold load revived a previous process's conversation bookmark.");
             var target = restored.Region.People.Single(p => p.IsTarget);

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import struct
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,8 +53,38 @@ def history_fixture(script, live_wait=False):
     return source, {"Annotations": annotations}
 
 
-def verify_captures(directory, include_history, include_live):
+def original_backdrop_profile(root):
+    """Create neutral test swatches; no production or private game images."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    scenes = {}
+    for room, width, upper, lower in (
+        (53, 192, (34, 32, 47), (143, 101, 64)),
+        (22, 256, (37, 70, 87), (55, 101, 98)),
+    ):
+        height = width * 9 // 16
+        scanlines = bytearray()
+        for y in range(height):
+            color = bytes(a + (b - a) * y // (height - 1) for a, b in zip(upper, lower))
+            scanlines += b"\0" + color * width
+        filename = f"original-room-{room}.png"
+        (root / filename).write_bytes(b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
+        scenes[str(room)] = filename
+    watch = root / "original-watch.json"
+    watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "CFLAG", "Character": "master",
+                                  "Indices": [300]}]), encoding="utf-8")
+    backdrops = root / "original-backdrops.json"
+    backdrops.write_text(json.dumps({"observation": "w1_room", "scenes": scenes}), encoding="utf-8")
+    return watch, backdrops
+
+
+def verify_captures(directory, include_history, include_live, include_reading=False):
     scenes = ["atlas", "people"]
+    if include_reading:
+        scenes.append("reading")
     if include_history:
         scenes.append("history")
     if include_live:
@@ -72,7 +103,8 @@ def verify_captures(directory, include_history, include_live):
     print(f"ERATW_W1_CAPTURE_SET:PASS original=true graphical=true verified_sizes={len(expected)}")
 
 
-def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False):
+def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
+        observed_backdrops=False):
     project = project.resolve()
     if capture_dir is not None:
         if window:
@@ -118,6 +150,10 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             args.append("--next-h07-history-preview")
         if kojo_live_preview:
             args.append("--next-h07-live-preview")
+        if observed_backdrops:
+            watch, backdrops = original_backdrop_profile(root)
+            args.extend(["--next-w1-observed-backdrops", "--next-watch=" + str(watch),
+                         "--next-background-map=" + str(backdrops)])
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
@@ -136,6 +172,11 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             records = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
             if len(records) != 1 or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr or "ERATW_W1_RESTORE:FAIL" in completed.stderr:
                 raise RuntimeError("Did not obtain a real workbench state from " + flag)
+            if observed_backdrops:
+                scene = "ERATW_W1_BACKDROP_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
+                    else "ERATW_W1_BACKDROP:PASS"
+                if not any(line.startswith(scene + " ") for line in completed.stdout.splitlines()):
+                    raise RuntimeError("Missing native backdrop acceptance evidence from " + flag)
             return json.loads(records[0])
 
         saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
@@ -152,7 +193,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
         if {p.relative_to(game): hashlib.sha256(p.read_bytes()).digest() for p in game.rglob("save01.*")} != originals:
             raise RuntimeError("Native load changed the save files.")
         if capture_dir is not None:
-            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview)
+            verify_captures(capture_dir, kojo_history_preview, kojo_live_preview, observed_backdrops)
         print("ERATW_W1_COLD_RESTORE:PASS processes=2 newSession=true oldDecisionRefused=true sameObservation=true sameSaveBytes=true")
 
 
@@ -167,9 +208,12 @@ if __name__ == "__main__":
                         help="Use the annotated original fixture and enable its optional history preview.")
     parser.add_argument("--kojo-live-preview", action="store_true",
                         help="Also exercise the optional live reading preview at an original WAIT.")
+    parser.add_argument("--observed-backdrops", action="store_true",
+                        help="Use original backdrop samples keyed to native locations.")
     args = parser.parse_args()
     if args.kojo_live_preview and not args.kojo_history_preview:
         parser.error("--kojo-live-preview requires --kojo-history-preview")
     if args.window and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.window) is None:
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
-    run(args.project, args.window, args.kojo_history_preview, args.capture_dir, args.kojo_live_preview)
+    run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
+        args.kojo_live_preview, args.observed_backdrops)

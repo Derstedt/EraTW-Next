@@ -168,6 +168,14 @@ and does not claim physical GPU or hand-operated evidence. Only
 `ERATW_W1_CAPTURE_SET:PASS` confirms the full set. Without the history
 flag, it captures only map and people. **--window** remains manual and separate.
 
+Append `--observed-backdrops` to either window command to use two original
+test swatches, driven by the native fixture's observed player location.
+With `--capture-dir` this adds the arrived **reading** stage at both sizes.
+The runner checks that an encounter does not display the destination early,
+then matches one decoded texture across the arrived chart, reading and people
+views. The second process checks that the native save selects the right image
+again. These swatches are only for verification, not shipped game artwork.
+
 The headless W1 check also saves using the original fixture menu, closes
 the first Godot process, and opens a separate process against the same
 isolated game copy. After an original **Load**, it checks the map and

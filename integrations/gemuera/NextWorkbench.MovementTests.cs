@@ -55,6 +55,29 @@ public partial class NextWorkbench
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private static bool W1ObservedBackdrop => OS.GetCmdlineUserArgs().Contains("--next-w1-observed-backdrops");
+
+    private async Task<Texture2D?> RequireW1BackdropAsync(NativeFrame frame, int width)
+    {
+        if (!W1ObservedBackdrop) return null;
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (_localBackdrop.Texture?.GetWidth() != width && deadline.Elapsed.TotalSeconds < 3)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(_localBackdrop.Texture?.GetWidth() == width && !_fallbackBackdrop.Visible &&
+            _shown?.RequestId == frame.RequestId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            _shown.SessionId == frame.SessionId, "Actual W1 place did not load its original backdrop without consuming input.");
+        return _localBackdrop.Texture;
+    }
+
+    private void RequireW1SharedBackdrop(string node, Texture2D? expected)
+    {
+        if (!W1ObservedBackdrop) return;
+        var art = FindChild(node, true, false) as TextureRect;
+        AssertNative(expected is not null && art is not null &&
+            art.IsVisibleInTree() && ReferenceEquals(art.Texture, expected),
+            node + " did not keep the same observed texture object as reading.");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -80,6 +103,7 @@ public partial class NextWorkbench
             AssertNative(_stageTitle.Text == "Lantern room" && _stageTitle.IsVisibleInTree(),
                 $"The native opening location did not replace the reading sample title: {_stageTitle.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
+            var lanternArt = await RequireW1BackdropAsync(first, 192);
             await TestW1TravelRecoveryAsync(first);
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
@@ -114,6 +138,7 @@ public partial class NextWorkbench
             AssertNative(AccentContrast(_departureStatus.GetThemeColor("font_color"),
                 ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
                 "Departure hint inherits unreadable text on a dark surface.");
+            RequireW1SharedBackdrop("AtlasSceneImage", lanternArt);
             await CaptureW1SurfaceAsync(capture, "atlas", _depart);
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
@@ -130,12 +155,17 @@ public partial class NextWorkbench
             AssertNative(_stageTitle.Text == "Lantern room" &&
                 _stageEyebrow.Text.Contains("途中", StringComparison.Ordinal),
                 "The scene header showed the destination before native arrival.");
+            if (W1ObservedBackdrop)
+                AssertNative(ReferenceEquals(_localBackdrop.Texture, lanternArt),
+                    "A selected destination loaded while the original encounter still awaited input.");
             EmueraThread.instance.Input("1", true);
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
+            var riverArt = await RequireW1BackdropAsync(arrived, 256);
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
+            RequireW1SharedBackdrop("AtlasSceneImage", riverArt);
             PressW1Button(W1Button("WorldBack"));
             foreach (var size in new[] { new Vector2I(1280,720), new Vector2I(720,600) })
             {
@@ -147,8 +177,13 @@ public partial class NextWorkbench
                     NextBridge.Latest?.RequestId == arrived.RequestId,
                     $"Returning to reading lost the arrived location, stage, or native wait at {size}.");
             }
+            if (W1ObservedBackdrop)
+                await CaptureW1SurfaceAsync(capture, "reading", _sceneStage);
             PressW1Button(W1Button("WorldOpen"));
             PressW1Button(W1Button("WorldPeople"));
+            RequireW1SharedBackdrop("PeopleSceneImage", riverArt);
+            if (W1ObservedBackdrop)
+                GD.Print("ERATW_W1_BACKDROP:PASS actualArrival=true sameTexture=true noInput=true");
             PressW1Button(W1Button("WorldOriginal"));
             EmueraThread.instance.Input("500", true);
             var targetMenu = await WaitFor(f => f.FunctionName == "TARGET_CHANGE" && f.RequestId >= 0 &&
