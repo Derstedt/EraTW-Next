@@ -5,13 +5,17 @@ using System.Collections.Immutable;
 namespace EraTW.Next.GEmuera;
 
 // Private integration types, not issue #2's public wire schema.
-internal sealed record NativeChoice(string Label, string Value);
+internal sealed record NativeChoice(string Label, string Value)
+{
+    public NativeSource? Source { get; init; }
+}
 internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
     bool RequiresLegacy, string SourceFile, int SourceLine, string FunctionName,
     bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
 {
+    public NativeRegionFrame? Region { get; init; }
     public long ButtonGeneration { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }

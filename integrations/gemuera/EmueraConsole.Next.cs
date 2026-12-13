@@ -31,7 +31,12 @@ internal sealed partial class EmueraConsole
 
     private void NextRecordLine(ConsoleDisplayLine line)
     {
-        if (NextBridge.IsRecording) NextRecord("append", LineText(line));
+        if (NextBridge.IsRecording)
+        {
+            string text = LineText(line);
+            NextRecord("append", text);
+            NativeRegion.Printed(text);
+        }
     }
 
     private static string LineText(ConsoleDisplayLine line) =>
@@ -55,7 +60,7 @@ internal sealed partial class EmueraConsole
                     !button.IsButton || button.Generation != LastButtonGeneration) continue;
                 string value = button.IsInteger
                     ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
-                choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value));
+                choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value) { Source = button.NextOrigin });
             }
         }
         var code = GlobalStatic.Process?.State?.CurrentLine;

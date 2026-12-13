@@ -2,9 +2,9 @@ name: Real gEmuera integration
 on:
   push:
     branches: [feat/foundation-integration, feat/T13-native-presentation]
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/fixtures/ai_native/**', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/fixtures/ai_native/**', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -69,3 +69,5 @@ jobs:
         run: python tools/ci/native_control.py .local/gemuera
       - name: Execute offline/default and AI decisions through real ERB settlement
         run: python tools/ci/hybrid_ai.py .local/gemuera
+      - name: Execute original region, interrupted travel, visible people and native settlement
+        run: python tools/ci/region_projection.py .local/gemuera
