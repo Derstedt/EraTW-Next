@@ -120,7 +120,13 @@ try {
     $exitCode = 2
 } finally {
     foreach ($name in $oldEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $oldEnvironment[$name], 'Process')
+        if ($null -eq $oldEnvironment[$name]) {
+            # Remove absent variables explicitly: PS string binding can turn
+            # null into an empty value, which .NET 9 preserves instead of deletes.
+            Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $oldEnvironment[$name], 'Process')
+        }
     }
 }
 exit $exitCode

@@ -129,10 +129,10 @@ def inventory(component: str, source: Path) -> tuple[dict, list[str]]:
                 raise ValueError("non-regular input file")
             if (any(s.casefold() in FORBIDDEN for s in path.suffixes) or name.casefold().startswith(".env")
                     or name.casefold() in {"session.json", "endpoint.json"}):
-                raise ValueError("private data, logs, archives or credentials in runtime inputs")
+                raise ValueError("private data, logs, archives or credentials in runtime inputs: " + component + "/" + rel)
             if (path.suffix.casefold() in {".erb", ".erh", ".csv"}
                     and not (component == "project" and rel.startswith("Next/fixture/"))):
-                raise ValueError("only the repository's original ERB fixture is accepted")
+                raise ValueError("only the repository's original ERB fixture is accepted: " + component + "/" + rel)
             files[rel] = {"bytes": info.st_size, "sha256": digest(path)}
     if not files:
         raise ValueError("empty runtime input")
