@@ -14,6 +14,7 @@ from .authoring import propose_literal
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
 from .context import Slot, canonical, parse_json
+from .execution import ExecutionSelection
 from .library import approve
 from .providers import Provider, ProviderConfig
 from .runtime import HybridRuntime, Policy
@@ -52,14 +53,15 @@ def serve(args) -> int:
                     result = {"status": "ready", "policy": asdict(policy), "ledger": asdict(runtime.ledger)}
                 else:
                     if (operation not in {"narrate", "decide", "bake"} or
-                            set(request) - {"operation", "manual", "retry", "memory"}):
+                            set(request) - {"operation", "manual", "retry", "memory", "execution"}):
                         raise ValueError("Unknown operation or field.")
                     result = runtime.step(
                         slot, namespace=profile.get("namespace", ""),
                         character_notes=profile.get("character_notes", ""),
                         memory=request.get("memory", ""), manual=request.get("manual", False),
                         retry=request.get("retry", False), action=operation == "decide",
-                        bake=operation == "bake")
+                        bake=operation == "bake", execution=(ExecutionSelection(**request["execution"])
+                            if "execution" in request else None))
                 print(canonical(result), flush=True)
             except (AuthoringError, ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
                 print(canonical({"status": "invalid_request", "error": getattr(exc, "code", type(exc).__name__),
