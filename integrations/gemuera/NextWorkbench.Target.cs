@@ -106,7 +106,7 @@ public partial class NextWorkbench
         if (TargetChoiceWasNotConsumed(shown, sent))
             return "原生未执行目标选择。请查看当前人物，需要时重新确认。";
         if (ConfirmedTargetFrom(shown, sent) is not { } confirmed) return null;
-        var name = confirmed.Name?.Trim();
+        var name = (_worldRoster?.ObservedDisplayName(confirmed.Id) ?? confirmed.Name)?.Trim();
         return name is { Length: > 0 and <= 64 } && !name.Any(char.IsControl)
             ? $"原生已确认交互目标：{name}。" : "原生已确认交互目标。";
     }

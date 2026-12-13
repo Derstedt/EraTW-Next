@@ -314,8 +314,57 @@ public partial class NextWorkbench
         return ready;
     }
 
+    private async Task TestW1VisibleNamesakesAsync(Guid session)
+    {
+        EmueraThread.instance.Input("608", true);
+        var shared = await WaitFor(f => f.SessionId == session && f.RequestId >= 0 &&
+            f.FunctionName == "MENU" && f.Region is { } region && region.People.Count(p => p.Name == "Gardener") == 2);
+        await WaitForPresentationAsync(shared);
+        PressW1Button(W1Button("WorldOpen"));
+        PressW1Button(W1Button("WorldPeople"));
+        var people = shared.Region!.People.Where(p => p.Name == "Gardener").ToArray();
+        var firstRow = _worldRoster!.Entry(people[0].Id);
+        var secondRow = _worldRoster.Entry(people[1].Id);
+        var savedSize = GetWindow().Size;
+        foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+        {
+            GetWindow().Size = size;
+            for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            AssertNative(GetWindow().Size == size && firstRow.IsVisibleInTree() && secondRow.IsVisibleInTree() &&
+                firstRow.AccessibilityName != secondRow.AccessibilityName &&
+                firstRow.AccessibilityName.Contains("同名", StringComparison.Ordinal) &&
+                secondRow.AccessibilityName.Contains("同名", StringComparison.Ordinal),
+                $"Different live roster identities had an indistinguishable namesake label at {size}.");
+            foreach (var (person, row) in new[] { (people[0], firstRow), (people[1], secondRow) })
+            {
+                PressW1Button(row);
+                AssertNative(row.HasFocus() && _worldRoster.InspectedId == person.Id &&
+                    _worldRoster.InspectedName.Contains("同名", StringComparison.Ordinal) &&
+                    row.AccessibilityName == "查看 " + _worldRoster.InspectedName &&
+                    NextBridge.Latest?.RequestId == shared.RequestId && NextBridge.Latest?.Receipt == shared.Receipt,
+                    "Inspecting a namesake crossed identity, lost focus, or consumed native input.");
+            }
+        }
+        GetWindow().Size = savedSize;
+
+        PressW1Button(W1Button("WorldOriginal"));
+        EmueraThread.instance.Input("609", true);
+        var separated = await WaitFor(f => f.SessionId == session && f.RequestId > shared.RequestId &&
+            f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == people[0].Id && p.Name == "Visitor") == true);
+        await WaitForPresentationAsync(separated);
+        PressW1Button(W1Button("InlineNativeToggle"));
+        AssertNative(_worldPage == WorldPage.People && _worldRoster.Entry(people[0].Id) == firstRow &&
+            _worldRoster.Entry(people[1].Id) == secondRow && firstRow.AccessibilityName == "查看 Visitor" &&
+            secondRow.AccessibilityName == "查看 Gardener",
+            "Old same-name labels survived the authoritative visible-name refresh.");
+        PressW1Button(W1Button("WorldBack"));
+        PressW1Button(W1Button("WorldBack"));
+        GD.Print("ERATW_W1_NAMESAKES:PASS actualObserved=true twoSizes=true separateIdentity=true noConsumedInput=true clearOnRename=true");
+    }
+
     private async Task TestW1TravelRecoveryAsync(NativeFrame first)
     {
+        await TestW1VisibleNamesakesAsync(first.SessionId);
         // An ambiguous entry is exercised in the original menu, not guessed
         // by the modern atlas. The switch and return never submit a choice.
         PressW1Button(W1Button("WorldOpen"));

@@ -18,6 +18,7 @@ public partial class NextPeoplePanel : VBoxContainer
     private static readonly Color Mist = new("#b4c6c0"), Copper = new("#e4b982"), Line = new("#3c5659");
     private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
     private Dictionary<string, SeenPerson> _visible = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _namesakes = new(StringComparer.Ordinal);
     private Guid _session;
     private WorkbenchSurface.ButtonSkin _rows = null!;
     private string? _paintedSelection;
@@ -173,6 +174,17 @@ public partial class NextPeoplePanel : VBoxContainer
             .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
             .Select(group => group.Single()).ToArray();
         _visible = ordered.ToDictionary(person => person.Id, StringComparer.Ordinal);
+        _namesakes.Clear();
+        // A badge only distinguishes entries in the currently observed
+        // roster. Keep its assignment independent of visible row order,
+        // but never expose or replace the producer's opaque actor identity.
+        foreach (var group in ordered.GroupBy(person => person.Name.Trim(), StringComparer.Ordinal))
+        {
+            if (group.Count() < 2) continue;
+            int number = 0;
+            foreach (var person in group.OrderBy(person => person.Id, StringComparer.Ordinal))
+                _namesakes.Add(person.Id, ++number);
+        }
         _nativeTarget = nativeTarget;
         if (InspectedId is not null && !_visible.ContainsKey(InspectedId)) InspectedId = null;
         foreach (var id in _buttons.Keys.Where(id => !_visible.ContainsKey(id)).ToArray())
@@ -209,6 +221,12 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
+    private string NamesakePrefix(SeenPerson person) => _namesakes.TryGetValue(person.Id, out int number)
+        ? "同名" + number.ToString(CultureInfo.InvariantCulture) + " · " : "";
+
+    internal string? ObservedDisplayName(string id) => _visible.TryGetValue(id, out var person)
+        ? NamesakePrefix(person) + person.Name : null;
+
     private void UpdateRowIdentity(SeenPerson person, Button row)
     {
         bool viewed = person.Id == InspectedId;
@@ -216,9 +234,10 @@ public partial class NextPeoplePanel : VBoxContainer
         string name = person.Role is { Length: > 0 } role ? $"{person.Name}  ·  {role}" : person.Name;
         // Keep both meanings readable even when the original name is long.
         // The control is still a single read-only inspection button.
-        var label = (target ? "互动目标 · " : "") + (viewed ? "查看中 · " : "") + name;
+        var prefix = NamesakePrefix(person);
+        var label = prefix + (target ? "互动目标 · " : "") + (viewed ? "查看中 · " : "") + name;
         if (row.Text != label) row.Text = label;
-        row.AccessibilityName = "查看 " + name;
+        row.AccessibilityName = "查看 " + prefix + name;
         row.AccessibilityDescription = target ? (viewed ? "互动目标、查看中" : "互动目标")
             : viewed ? "查看中" : "";
     }
@@ -231,7 +250,8 @@ public partial class NextPeoplePanel : VBoxContainer
         var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
         if (originalPortrait) _context.Text += " · 原创立绘样例";
-        _name.Text = inspected?.Name ?? (_visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物");
+        _name.Text = inspected is not null ? NamesakePrefix(inspected) + inspected.Name :
+            _visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物";
         _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
         var relationships = inspected?.Relationships;
         _relationships.Visible = relationships is not null;
@@ -239,7 +259,7 @@ public partial class NextPeoplePanel : VBoxContainer
         _relationshipValues.Text = relationships is null ? "" :
             $"好感：{Display(relationships.Affection)}  ·  信任：{Display(relationships.Trust)}";
         _target.Text = target is null ? "当前互动目标：未确认" :
-            $"当前互动目标：{target.Name}{(target.Role is null ? "" : $"（{target.Role}）")}";
+            $"当前互动目标：{NamesakePrefix(target)}{target.Name}{(target.Role is null ? "" : $"（{target.Role}）")}";
         if (_paintedSelection != InspectedId)
         {
             foreach (var entry in _buttons.Where(entry => entry.Key == InspectedId || entry.Key == _paintedSelection))

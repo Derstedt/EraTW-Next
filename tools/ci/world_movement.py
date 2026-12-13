@@ -186,6 +186,14 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
             shutil.copyfile(source, game / ("CSV" if source.suffix.lower() == ".csv" else "ERB") / source.name)
         main = game / "ERB/MAIN.ERB"
         script = main.read_bytes()
+        # Original namesake case changes the visible author label, never
+        # the underlying native actor ID or the current target.
+        time_case = b"    CASE 604"
+        if script.count(time_case) != 1:
+            raise RuntimeError("Review the original namesake fixture.")
+        script = script.replace(time_case,
+            b"    CASE 608\n        CALLNAME:0 = Gardener\n"
+            b"    CASE 609\n        CALLNAME:0 = Visitor\n" + time_case, 1)
         # Variant of our original fixture, so selecting the gardener requires
         # a real target change, rather than re-selecting the initial target.
         old = b"TARGET = 1"
