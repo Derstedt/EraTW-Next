@@ -76,6 +76,13 @@ original menu; **开始旅程** enters the first observed area in the same VM.
 Explore is unavailable at this pre-initialization title; no save slots or
 startup decisions are invented by the client.
 
+If the window rejects an invalid game directory, **选择游戏目录…** lets an
+unscoped launch retry with a trusted directory (containing ERB and CSV, DAT
+or resources). It never starts the bundled example as a substitute. A
+launch with extra options such as a watch profile or local control must be
+restarted with matching configuration instead. Headless invalid starts
+still return an error, not a waiting recovery window.
+
 Use **查看附近** to magnify the observed cells around the current place.
 When screen-space markers overlap, they become non-interactive dots and
 all original exits stay in the list. A larger or zoomed view can restore

@@ -48,13 +48,19 @@ public partial class NextWorkbench : Control
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
-        var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root="));
-        _gameRoot = Path.GetFullPath(rootArg is null
-            ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..]);
-        if (!FirstWindow.ConfigureLegacyRunnerSession(_gameRoot, "snake", out string error))
+        var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
+        string requested = rootArg is null
+            ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..];
+        if (!TryConfigureGameDirectory(requested, out string reason))
         {
-            GD.PushError(error); GetTree().Quit(2); return;
+            ShowStartupRecovery(reason);
+            return;
         }
+        StartWorkbench(rootArg is not null);
+    }
+
+    private void StartWorkbench(bool explicitGameRoot)
+    {
         var watchArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-watch="));
         if (watchArg is not null)
         {
@@ -95,7 +101,7 @@ public partial class NextWorkbench : Control
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
             ?[backgroundArg.Length..]);
         BuildWorldNavigation(_hostArea,
-            _test || (rootArg is null && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
+            _test || (!explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
         // Keep the same parent and same subtree for the lifespan of the VM.
         // Later sibling order also makes the native overlay receive the hit.
         _hostArea.AddChild(_native);

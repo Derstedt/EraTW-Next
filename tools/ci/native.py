@@ -159,6 +159,35 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     return smoke
 
 
+def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> None:
+    """Rejected startup is inert; only unscoped launches can reselect a game."""
+    with tempfile.TemporaryDirectory(prefix="eratw-startup-") as name:
+        root = Path(name)
+        invalid = root / "not-a-game"
+        invalid.mkdir()
+        reviewed_fixture = root / "original-fixture"
+        shutil.copytree(fixture, reviewed_fixture)
+        entry = [executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
+                 "--", "--game-root=" + str(invalid)]
+        def run_args(*options):
+            return subprocess.run([*entry, *options], cwd=project, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=30)
+        normal = run_args()
+        if normal.returncode != 2 or "invalid_era_game_directory" not in normal.stderr:
+            raise RuntimeError("Bare headless startup no longer returns the expected failure.")
+        probe = "--next-startup-recovery-test=" + str(reviewed_fixture)
+        recovery = run_args(probe)
+        if recovery.returncode or "ERATW_STARTUP_RECOVERY:PASS invalidStillBlocked=true originalStarted=true" not in recovery.stdout:
+            raise RuntimeError("The Godot directory-selection recovery did not reach the original VM.\n" +
+                               recovery.stdout[-5000:] + recovery.stderr[-5000:])
+        endpoint = root / "must-not-open.json"
+        scoped = run_args(probe, "--next-control=" + str(endpoint))
+        if scoped.returncode != 2 or endpoint.exists() or "ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true" not in scoped.stdout:
+            raise RuntimeError("A scoped failed launch was allowed to carry configuration to another game.\n" +
+                               scoped.stdout[-5000:] + scoped.stderr[-5000:])
+        print("ERATW_STARTUP:PASS headlessFailure=true reselectOriginal=true scopedBlocked=true")
+
+
 def run(project: Path) -> None:
     executable = os.environ['GODOT_BIN']
     project = project.resolve()
@@ -170,6 +199,7 @@ def run(project: Path) -> None:
         baseline = Path(temporary) / 'baseline'
         edited = Path(temporary) / 'edited'
         fixture = project / 'Next/fixture'
+        exercise_startup_recovery(executable, project, fixture)
         shutil.copytree(fixture, baseline)
         shutil.copytree(fixture, edited)
         appearance = Path(temporary) / 'preferences' / 'appearance.json'

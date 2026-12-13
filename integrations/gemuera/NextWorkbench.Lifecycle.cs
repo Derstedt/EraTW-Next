@@ -44,7 +44,9 @@ public partial class NextWorkbench
 
     public override void _Notification(int what)
     {
-        if (what == NotificationWMCloseRequest) _ = CloseAsync(0);
+        if (what != NotificationWMCloseRequest) return;
+        if (_startupRecovery is not null) GetTree().Quit(2);
+        else _ = CloseAsync(0);
     }
 
     private async Task CloseAsync(int code)
