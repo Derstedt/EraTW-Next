@@ -127,7 +127,13 @@ def inventory(component: str, source: Path) -> tuple[dict, list[str]]:
                 continue
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("non-regular input file")
-            if (any(s.casefold() in FORBIDDEN for s in path.suffixes) or name.casefold().startswith(".env")
+            # The fixed build's Sqlite namespace is not a database extension.
+            # Only this exact runtime assembly is exempt; .sqlite backups and
+            # similarly named files elsewhere remain forbidden and all bytes
+            # still require the caller's digest-bound local-use review.
+            forbidden = FORBIDDEN - {".sqlite"} if (
+                component == "project" and rel == f"{BUILD}/Microsoft.Data.Sqlite.dll") else FORBIDDEN
+            if (any(s.casefold() in forbidden for s in path.suffixes) or name.casefold().startswith(".env")
                     or name.casefold() in {"session.json", "endpoint.json"}):
                 raise ValueError("private data, logs, archives or credentials in runtime inputs: " + component + "/" + rel)
             if (path.suffix.casefold() in {".erb", ".erh", ".csv"}

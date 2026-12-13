@@ -350,8 +350,27 @@ exit $code
         self.assertFalse((self.target / "project/example.csproj").exists())
         self.assertFalse((self.target / "godot/GodotSharp/Tools").exists())
 
+    def test_sqlite_runtime_assembly_is_not_a_private_database(self):
+        # Regression from the real fixed-upstream Windows build: Sqlite is a
+        # .NET namespace token here, not the extension of a database or backup.
+        assembly = f"{s.BUILD}/Microsoft.Data.Sqlite.dll"
+        data = b"Original managed-file stand-in, never executed."
+        self.put("project", assembly, data)
+        deps_path = self.sources["project"] / s.BUILD / (s.ASSEMBLY + ".deps.json")
+        deps = s.read_json(deps_path)
+        deps["targets"][deps["runtimeTarget"]["name"]]["Sqlite/8.0.0"] = {
+            "runtime": {"lib/net8.0/Microsoft.Data.Sqlite.dll": {}}}
+        deps_path.write_bytes(s.encoded(deps))
+        self.approve()
+        self.assert_code(self.run_stage(apply=True), 0)
+        self.assertEqual(data, (self.target / "project" / assembly).read_bytes())
+        (self.sources["project"] / assembly).unlink()
+        self.assert_code(self.run_stage(target=self.home / "missing-loader"), 2, "missing-dependency")
+
     def test_private_material_in_runtime_selection_is_rejected(self):
-        for name in ["test.sav", "test.sav.backup", ".env", "endpoint.json", "private.7Z", "ERB/PRIVATE.ERB"]:
+        for name in ["test.sav", "test.sav.backup", ".env", "endpoint.json", "private.7Z", "ERB/PRIVATE.ERB",
+                     "private.sqlite", "private.sqlite.backup", "Microsoft.Data.Sqlite.dll",
+                     f"{s.BUILD}/private.sqlite.dll", f"{s.BUILD}/Microsoft.Data.Sqlite.dll.sav"]:
             with self.subTest(name=name):
                 path = self.put("project", name, b"original forbidden-file test bytes")
                 try:
