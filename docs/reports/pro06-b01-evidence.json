@@ -1,0 +1,113 @@
+{
+  "document_kind": "pro06-b01-evidence-snapshot-not-a-lock-or-public-schema",
+  "observed_date": "2026-12-13",
+  "recorded_utc": "2026-12-13T13:05:41.723297+00:00",
+  "repository": "https://github.com/Derstedt/EraTW-Next",
+  "documentation_base": "f377029cd6e030c7bdc7c7cf8d8dec8b1215a489",
+  "plan_reference": "2fd7c48224f350a7aefc2094c008f9fcacfb73e3",
+  "engineering_reference": "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6",
+  "branch": "docs/pro06-b01-evidence",
+  "scope_comment": "https://github.com/Derstedt/EraTW-Next/issues/1#issuecomment-7672666570",
+  "upstream": {
+    "repository": "https://gitgud.io/akadiya/eratw-sub-modding",
+    "branches_observed": {
+      "main": "a2e4e2ef49c130b57939faa1ad88d2ad37a0e1a9",
+      "modification_developing": "6046ceee7a4a4e25beae5c2e227c143076d3aec2"
+    },
+    "parent_chain_base_to_fix": [
+      "a2e4e2ef49c130b57939faa1ad88d2ad37a0e1a9",
+      "a502f578e86469c7f62514c9f95fc453194320c2",
+      "c5e1703b4ffb6a1240e706cdf06698c90f90234c",
+      "e375282bea01f58b81a0af874c215b5f02a3b428",
+      "28424ef01e59c932249e3ba1439777d099b0e38c",
+      "8bbcb31d79a628940486d256430c7ab1b4f39882",
+      "7f7d27fa4a5c548d3bebf87ef7801db715aa3f20",
+      "d1805de951f02e62c5ae51115078f4350d3a5ee1",
+      "8bfeb0f1bc7206fae20e6aa1278c49cefe32bb95",
+      "6046ceee7a4a4e25beae5c2e227c143076d3aec2"
+    ],
+    "parent_edge_method": "public fixed child commit pages; local upstream git not run",
+    "parent_edge_source_pattern": "https://gitgud.io/akadiya/eratw-sub-modding/-/commit/{child_sha}",
+    "parent_edges": 9
+  },
+  "target_B": {
+    "identity": "unknown",
+    "freeze": "blocked",
+    "native_evidence": "not-run"
+  },
+  "hotfixes": [
+    {
+      "name": "AFTERTRA",
+      "path": "ERB/イベント関連/AFTERTRA.ERB",
+      "fixed_commit": "6046ceee7a4a4e25beae5c2e227c143076d3aec2",
+      "hunk": "@@ -261,7 +261,7 @@",
+      "introduced_after_base": "c5e1703b4ffb6a1240e706cdf06698c90f90234c",
+      "fixed_status": "included-static",
+      "parent_status": "requires-fix-if-selected",
+      "base_status": "unknown",
+      "actual_B_status": "unknown",
+      "raw_sha256": null
+    },
+    {
+      "name": "COM402",
+      "path": "ERB/コマンド関連/COMF/日常系/COMF402 就寝.ERB",
+      "fixed_commit": "6046ceee7a4a4e25beae5c2e227c143076d3aec2",
+      "hunk": "@@ -14,7 +14,7 @@",
+      "introduced_after_base": "d1805de951f02e62c5ae51115078f4350d3a5ee1",
+      "fixed_status": "included-static",
+      "parent_status": "requires-fix-if-selected",
+      "base_status": "unknown",
+      "actual_B_status": "unknown",
+      "raw_sha256": null
+    }
+  ],
+  "source_access": {
+    "commit_pages": "readable via branch/parent links",
+    "raw_blob_bytes": "not acquired; blob previews show Loading",
+    "unknown_hashes": "null means unknown; never hash HTML as source bytes"
+  },
+  "probe_checks": {
+    "environment": {
+      "os": "Linux",
+      "python": "3.13.5",
+      "git": "2.47.3"
+    },
+    "command": "python -I -S -B pro06_selfcheck.py pro06_probe.py",
+    "exit_code": 0,
+    "case_count": 11,
+    "expected_actual_codes": [
+      0,
+      0,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "original_only": true,
+    "game_compatibility_claim": false,
+    "probe_sha256": "74da55db82dfeafe36c3e2779c55e5641e09cfb11c0fe6dcdeb964c415b42df8",
+    "selfcheck_sha256": "7cfb661f0d90b66173b6e4f3709e2a357c62613b5d8227cdebfe7cbf4ea2cbc1"
+  },
+  "not_run": [
+    "real upstream Git ancestry/raw blobs",
+    "Windows local PowerShell",
+    "Godot/gEmuera build",
+    "real AFTERTRA",
+    "real COM402",
+    "baseline freeze"
+  ],
+  "repository_checks": "actual full-tree CI evidence is recorded in the PR, not inherited from a parent",
+  "write_set": [
+    "docs/reports/PRO06_B01.md",
+    "docs/reports/PRO06_B01_RECHECK.md",
+    "docs/reports/pro06-b01-evidence.json"
+  ],
+  "no_game_patch": true,
+  "no_private_assets": true,
+  "independent_human_review": "pending"
+}
