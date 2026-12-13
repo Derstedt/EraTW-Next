@@ -1,0 +1,9 @@
+{
+  "format": "eratw-next-authoring-draft",
+  "author": "07-B06 original neutral review fixture",
+  "license": "NOASSERTION",
+  "baseline": "review-only-A",
+  "files": {
+    "ERB/review-note.erb": "911331156bbbccdce936e6faad8f03c83be379435395bec8741792c4c96c3a30"
+  }
+}
