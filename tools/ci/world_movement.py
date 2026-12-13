@@ -180,6 +180,28 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
                 b'        IF RESULT == 999 && FLAG:88 == 1\n'
                 b'            TIME += 1\n            FLAG:88 = 2\n        ENDIF\n'
                 b'    ELSE\n        TINPUT 80, 999, 0, ""\n    ENDIF', 1)
+            # Original read-only stall sample. No prices, inventory or buy
+            # rules: the only native outcomes are inspecting and leaving.
+            script = script.replace(b"        FLAG:88 = 0\n", b"        FLAG:88 = 0\n"
+                b"    CASE 606\n        CALL SHOW_SHOP\n", 1)
+            script += """
+@SHOW_SHOP
+DO
+    CLEARLINE LINECOUNT
+    PRINTL 原创摊位 · 河灯陈列
+    SIF FLAG:87
+        PRINTL 河灯隔着纸罩透出暖光。
+    PRINTBUTTON "查看陈列", 706
+    PRINTBUTTON "离开摊位", 0
+    PRINTL
+    INPUT
+    SIF RESULT == 0
+        RETURN
+    SIF RESULT == 706
+        FLAG:87 = 1
+LOOP 1
+RETURN
+""".encode("utf-8")
         if author_title:
             marker = b"@SYSTEM_TITLE\nADDCHARA 0"
             normalized = script.replace(b"\r\n", b"\n")

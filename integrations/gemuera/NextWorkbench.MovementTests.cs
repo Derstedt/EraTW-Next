@@ -587,6 +587,7 @@ public partial class NextWorkbench
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             var lanternArt = await RequireW1BackdropAsync(first, 192);
             TestW1SessionGameAudio(first);
+            if (W1DenseAtlas) await TestW1AuthoredShopSceneAsync(first.SessionId);
             await TestW1TravelRecoveryAsync(first);
             if (W1DenseAtlas)
             {

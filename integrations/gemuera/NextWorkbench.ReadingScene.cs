@@ -22,6 +22,7 @@ public partial class NextWorkbench
     private Button _liveRoleToggle = null!;
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
+    private Label _authoredShopNote = null!;
     private VBoxContainer _diagnostics = null!;
     private HBoxContainer _sceneToolbar = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
@@ -239,6 +240,15 @@ public partial class NextWorkbench
         };
         heading.AddChild(_liveRoleToggle);
         column.AddChild(heading);
+        _authoredShopNote = new Label
+        {
+            Name = "AuthoredShopNote", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "浏览原生说明；选项和结果由原生处理。"
+        };
+        _authoredShopNote.AddThemeFontSizeOverride("font_size", 15);
+        _railAccentLabels.Add(_authoredShopNote);
+        column.AddChild(_authoredShopNote);
         column.AddChild(new HSeparator());
         _transcript = new RichTextLabel
         {
@@ -337,17 +347,27 @@ public partial class NextWorkbench
         _liveRoleToggle.SetPressedNoSignal(available && _showLiveRoles);
     }
 
+    // Only the author's own named function and its observed choices.
+    // Console engine state does not identify the built-in shop lifecycle.
+    private static bool IsAuthoredShopWait(NativeFrame? frame) =>
+        frame is { Ended: false, RequestId: >= 0, FunctionName: "SHOW_SHOP" } &&
+        frame.Choices.Any(choice => choice.Source?.Function == "SHOW_SHOP" &&
+            !string.IsNullOrWhiteSpace(choice.Label));
+
     private void PresentReadingPlace(NativeFrame? frame)
     {
         // The current observation is independent of the selected route and
         // transport receipts. Neither can name the scene before native arrival.
         bool opening = IsNativeOpening(frame);
+        bool authoredShop = IsAuthoredShopWait(frame);
+        _authoredShopNote.Visible = authoredShop;
         var region = !opening && frame is { Ended: false, Region.Status: "observed" } ? frame.Region : null;
         string? actual = region?.Current?.Name?.Trim();
         bool named = !string.IsNullOrEmpty(actual) && !actual.Any(char.IsControl);
-        string title = opening ? "游戏开场" : named ? actual! : ReadingStageLabel;
-        string context = opening ? "由原生选项开始" : region?.Movement?.Progress == "in-progress"
-            ? "途中 · 尚未确认到达" : named ? "当前位置" : ReadingStageContext;
+        string title = opening ? "游戏开场" : named ? actual! : authoredShop ? "店铺" : ReadingStageLabel;
+        string context = opening ? "由原生选项开始" : authoredShop ? "原生商店" :
+            region?.Movement?.Progress == "in-progress" ? "途中 · 尚未确认到达" :
+            named ? "当前位置" : ReadingStageContext;
         if (_stageTitle.Text == title && _stageEyebrow.Text == context) return;
         _stageTitle.Text = title;
         _stageTitle.AccessibilityName = named || context != ReadingStageContext ? context + " · " + title : title;
