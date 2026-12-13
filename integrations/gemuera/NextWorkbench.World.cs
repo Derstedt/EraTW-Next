@@ -27,7 +27,10 @@ public partial class NextWorkbench
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;
-    private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
+    private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!, _worldOriginalMenu = null!;
+    private PanelContainer _worldFallback = null!;
+    private Button _worldFallbackNative = null!;
+    private Label _worldFallbackTitle = null!, _worldFallbackDetail = null!;
     private Label _worldStatus = null!, _worldHeading = null!;
     private ScrollContainer _worldScroll = null!;
     private NextRegionMap? _worldAtlas;
@@ -65,7 +68,7 @@ public partial class NextWorkbench
             FocusMode = FocusModeEnum.All };
         _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
         tabs.AddChild(_worldHeading);
-        var originalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
+        var originalMenu = _worldOriginalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
         originalMenu.Pressed += OpenOriginalFromExploration;
         tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -75,7 +78,53 @@ public partial class NextWorkbench
         _worldScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true };
         content.AddChild(_worldScroll);
+        BuildWorldFallback(content);
         ApplyWorldChrome();
+    }
+
+    private void BuildWorldFallback(VBoxContainer content)
+    {
+        _worldFallback = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _worldFallback.AddThemeStyleboxOverride("panel", NextRegionMap.Surface(WorkbenchSurface.World,
+            WorkbenchSurface.WorldBorder, 20));
+        content.AddChild(_worldFallback);
+        var body = new VBoxContainer();
+        body.AddThemeConstantOverride("separation", 10);
+        _worldFallback.AddChild(body);
+        _worldFallbackTitle = new Label { Name = "WorldFallbackTitle", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _worldFallbackTitle.AddThemeFontSizeOverride("font_size", 22);
+        body.AddChild(_worldFallbackTitle);
+        _worldFallbackDetail = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        body.AddChild(_worldFallbackDetail);
+        _worldFallbackNative = new Button { Name = "WorldFallbackNative", Text = "打开原生菜单",
+            SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
+            TooltipText = "仅切换界面，不发送游戏选择。" };
+        _worldFallbackNative.Pressed += () =>
+        {
+            if (_worldFallback.IsVisibleInTree() && _shown is { } current &&
+                NextBridge.Latest is { } live && live.SessionId == current.SessionId &&
+                live.RequestId == current.RequestId && live.Revision == current.Revision)
+                OpenOriginalFromExploration();
+        };
+        body.AddChild(_worldFallbackNative);
+    }
+
+    private void RefreshWorldFallback()
+    {
+        bool missing = !_originalWorld && Exploring && !NativeSurfaceActive &&
+            _shown is { Ended: false, RequestId: >= 0 } shown &&
+            shown.Region is not { Status: "observed", Current: not null };
+        if (!missing && _worldFallbackNative.HasFocus() && Exploring && !NativeSurfaceActive)
+            _worldHeading.GrabFocus();
+        _worldFallback.Visible = missing;
+        _worldScroll.Visible = !missing;
+        _worldStatus.Visible = !missing;
+        _worldOriginalMenu.Visible = !missing;
+        if (!missing) return;
+        bool people = _worldPage == WorldPage.People;
+        _worldFallbackTitle.Text = people ? "尚未取得人物资料" : "尚未取得地图和出口资料";
+        _worldFallbackDetail.Text = people ? "这不代表这里没有人。你仍可在原生菜单继续。"
+            : "这不代表此地没有出口。你仍可在原生菜单继续。";
     }
 
     private void PrepareOriginalWorld(Guid session)
@@ -218,11 +267,13 @@ public partial class NextWorkbench
         UpdateTargetAction();
         Array.Clear(_pressedChoices);
         ApplyNativeSurface();
+        RefreshWorldFallback();
         RenderChoices();
         RenderInput();
         if (!focus) return;
         if (page == WorldPage.Reading) _worldOpen.GrabFocus();
         else if (previous == WorldPage.People && page == WorldPage.Atlas) _worldPeople.GrabFocus();
+        else if (_worldFallback.IsVisibleInTree()) _worldFallbackNative.GrabFocus();
         else _worldHeading.GrabFocus();
     }
 }

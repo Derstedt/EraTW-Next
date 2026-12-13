@@ -7,6 +7,61 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestW1WorldFallbackAsync()
+    {
+        try
+        {
+            var start = await WaitFor(f => f.RequestId >= 0 && f.FunctionName is "SYSTEM_TITLE" or "MENU");
+            if (start.FunctionName == "SYSTEM_TITLE")
+                EmueraThread.instance.Input("710", true); // Explicit original author-title choice.
+            var original = await WaitFor(f => f.SessionId == start.SessionId && f.RequestId >= 0 && f.FunctionName == "MENU");
+            await WaitForPresentationAsync(original);
+            AssertNative(original.Region is not { Status: "observed" }, "Fallback verification accidentally loaded H04.");
+            foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+            {
+                GetWindow().Size = size;
+                for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                PressW1Button(W1Button("WorldOpen"));
+                var hint = FindChild("WorldFallbackTitle", true, false) as Label;
+                var native = W1Button("WorldFallbackNative");
+                AssertNative(hint is not null && hint.IsVisibleInTree() &&
+                    hint.Text.Contains("地图和出口", StringComparison.Ordinal) &&
+                    GetViewportRect().Grow(1).Encloses(native.GetGlobalRect()) && _worldAtlas is null,
+                    "A real game without map projection did not offer an honest fallback.");
+                PressW1Button(native);
+                AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
+                    NextBridge.Latest?.RequestId == original.RequestId && NextBridge.Latest?.Receipt == original.Receipt,
+                    "Opening native fallback consumed an original choice.");
+                PressW1Button(W1Button("InlineNativeToggle"));
+                PressW1Button(W1Button("WorldPeople"));
+                AssertNative(hint!.Text.Contains("人物", StringComparison.Ordinal) && native.IsVisibleInTree() &&
+                    _worldRoster is null && NextBridge.Latest?.SessionId == original.SessionId,
+                    "Missing projection was misrepresented as a real empty roster.");
+                PressW1Button(native);
+                AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
+                    NextBridge.Latest?.RequestId == original.RequestId && NextBridge.Latest?.Receipt == original.Receipt,
+                    "People fallback did not preserve its native wait.");
+                PressW1Button(W1Button("InlineNativeToggle"));
+                PressW1Button(W1Button("WorldBack"));
+                PressW1Button(W1Button("WorldBack"));
+            }
+            PressW1Button(W1Button("InlineNativeToggle"));
+            EmueraThread.instance.Input("602", true);
+            var after = await WaitFor(f => f.SessionId == original.SessionId && f.FunctionName == "MENU" &&
+                f.RequestId != original.RequestId && f.Lines.Any(line => line.Contains("H04_STATE:1:", StringComparison.Ordinal)));
+            await WaitForPresentationAsync(after);
+            AssertNative(after.Region is not { Status: "observed" } && after.Receipt is { Value: "602", Outcome: "handled" },
+                "The projection-free game could not continue using a real native option.");
+            GD.Print("ERATW_W1_WORLD_FALLBACK:PASS noSamples=true nativeMenu=true sameWait=true nativeOption=true twoSizes=true");
+            await CloseAsync(0);
+        }
+        catch (Exception error)
+        {
+            GD.PushError("ERATW_W1_WORLD_FALLBACK:FAIL " + error);
+            await CloseAsync(1);
+        }
+    }
+
     private async Task TestW1AuthoredShopSceneAsync(Guid session, string? capture)
     {
         EmueraThread.instance.Input("606", true); // The original authored demonstration, not a product shortcut.

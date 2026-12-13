@@ -330,6 +330,16 @@ ADDCHARA 0"""
                     raise RuntimeError("Missing original portrait acceptance evidence from " + flag)
             return json.loads(records[0])
 
+        if dense_atlas and capture_dir is None:
+            fallback_args = [arg for arg in args if not arg.startswith("--next-region=")]
+            fallback = subprocess.run([*fallback_args, "--next-window-size=720x600", "--next-w1-world-fallback-test"],
+                                      cwd=project, env=run_env, capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=40)
+            print(fallback.stdout)
+            print(fallback.stderr)
+            fallback.check_returncode()
+            if "ERATW_W1_WORLD_FALLBACK:PASS " not in fallback.stdout:
+                raise RuntimeError("Missing the real projection-free original fallback.")
         saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
         save_files = sorted(game.rglob("save01.*"))
         if not save_files or not any(p.stat().st_size for p in save_files):

@@ -95,6 +95,7 @@ public partial class NextWorkbench
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
+        RefreshWorldFallback();
         _worldStatus.Text = ConfirmedTargetNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();

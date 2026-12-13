@@ -146,6 +146,7 @@ public partial class NextWorkbench : Control
         ApplyRequestedWindowSize();
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
+        else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();
         else if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-w1-reload-test=")) is { } reloadArg)
             _ = TestColdRestoreWorkbenchAsync(reloadArg["--next-w1-reload-test=".Length..]);

@@ -53,6 +53,9 @@ public partial class NextWorkbench
         }
         WorkbenchSurface.Label(_worldHeading, accent, surface);
         WorkbenchSurface.Label(_worldStatus, WorkbenchSurface.WorldMuted, surface);
+        WorkbenchSurface.Label(_worldFallbackTitle, accent, surface);
+        WorkbenchSurface.Label(_worldFallbackDetail, WorkbenchSurface.WorldMuted, surface);
+        buttons.Apply(_worldFallbackNative);
         WorkbenchSurface.Label(_departureStatus, WorkbenchSurface.WorldInk, surface);
         _worldAtlas?.SetAccent(ChosenAccent);
         _worldRoster?.SetAccent(ChosenAccent);
