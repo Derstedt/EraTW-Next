@@ -18,6 +18,7 @@ public partial class NextWorkbench
     private VBoxContainer _readingColumn = null!;
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private VBoxContainer _diagnostics = null!;
+    private HBoxContainer _sceneToolbar = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
     private HBoxContainer _pager = null!;
     private Button _previousChoices = null!, _nextChoices = null!;
@@ -59,7 +60,7 @@ public partial class NextWorkbench
         layout.AddThemeConstantOverride("separation", 0);
         _toolbarShell = new PanelContainer { Theme = _readingTheme };
         layout.AddChild(_toolbarShell);
-        var toolbar = new HBoxContainer();
+        var toolbar = _sceneToolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 10);
         _toolbarShell.AddChild(toolbar);
         // Reuse the previous leading wordmark slot: a second fixed-width

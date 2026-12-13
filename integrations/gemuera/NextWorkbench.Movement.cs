@@ -17,7 +17,7 @@ public partial class NextWorkbench
 
     private void BuildMovementControls(VBoxContainer host)
     {
-        var bar = new HBoxContainer();
+        var bar = _explorationActions = new HBoxContainer();
         _departureStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = false };
         bar.AddChild(_departureStatus);
@@ -122,6 +122,7 @@ public partial class NextWorkbench
             _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.Atlas };
             WorldPages.AddChild(_worldAtlas);
+            _worldAtlas.SetAccent(ChosenAccent);
             _worldAtlas.Build(view);
             _worldAtlas.CandidateSelected += SelectObservedExit;
             _lastObservedMap = view;
@@ -133,6 +134,7 @@ public partial class NextWorkbench
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.People };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
+            _worldRoster.SetAccent(ChosenAccent);
             _worldRoster.InspectionChanged += UpdateTargetAction;
         }
         _worldRoster.Present(frame.SessionId, observed.People.Select(p =>

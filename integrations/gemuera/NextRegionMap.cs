@@ -18,6 +18,22 @@ public partial class NextRegionMap : VBoxContainer
     private static readonly Color Paper = new("#f1e5ca"), Mist = new("#abbfbc"), Copper = new("#e6b87c");
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
     private Vector2? _origin;
+    private Color _focusTint = WorkbenchSurface.WorldAccent;
+
+    internal void SetAccent(Color? custom)
+    {
+        var next = custom ?? Copper;
+        if (_focusTint == next) return;
+        _focusTint = next;
+        if (_chartInk is null) return;
+        foreach (var button in _markers.Values) PaintMapStates(button);
+        foreach (var button in _candidateRows.Values) PaintMapStates(button);
+        UpdateSelectionStyles();
+    }
+
+    private void PaintMapStates(Button button) =>
+        new WorkbenchSurface.ButtonSkin(Ink, Paper, Mist, _focusTint, Grid, 9, 9).Apply(button);
+
     private bool _nativeGeometry;
     private readonly Dictionary<MapPlace, Button> _markers = new();
     private readonly Dictionary<string, Button> _candidateRows = new(StringComparer.Ordinal);
@@ -146,12 +162,7 @@ public partial class NextRegionMap : VBoxContainer
     {
         var button = new Button { Name = name, Text = label, AccessibilityName = $"{exit.Name}，{Title(exit.Access)}",
             Alignment = HorizontalAlignment.Left };
-        button.AddThemeColorOverride("font_color", Paper);
-        button.AddThemeColorOverride("font_hover_color", Paper);
-        button.AddThemeColorOverride("font_focus_color", Paper);
-        button.AddThemeStyleboxOverride("hover", Surface(Grid, Mist, 9));
-        button.AddThemeStyleboxOverride("pressed", Surface(Grid, Copper, 9));
-        button.AddThemeStyleboxOverride("focus", Surface(new Color(0, 0, 0, 0), Copper, 9));
+        PaintMapStates(button);
         button.AddThemeStyleboxOverride("normal", Surface(Ink, Tone(exit.Access), 9));
         return button;
     }

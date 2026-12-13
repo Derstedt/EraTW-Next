@@ -24,6 +24,10 @@ public partial class NextWorkbench
         {
             var first = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 && f.RequestId >= 0);
             await WaitForPresentationAsync(first);
+            AssertNative(GetWindow().Size == new Vector2I(720, 600) &&
+                GetViewportRect().Size == new Vector2(720, 600),
+                $"Native launch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
+            GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
@@ -39,6 +43,9 @@ public partial class NextWorkbench
             PressW1Button(W1Button($"List_native_{exit.ChoiceIndex}"));
             AssertNative(NextBridge.Latest?.Region?.Current?.Room == 53 && NextBridge.Latest?.Receipt == map.Receipt,
                 "Inspecting the exit consumed input.");
+            AssertNative(AccentContrast(_departureStatus.GetThemeColor("font_color"),
+                ((StyleBoxFlat)_worldShell.GetThemeStylebox("panel")).BgColor) >= 4.5,
+                "Departure hint inherits unreadable text on a dark surface.");
             PressW1Button(W1Button("CancelWorldExit"));
             AssertNative(!W1Button("ConfirmWorldExit").IsVisibleInTree() &&
                 NextBridge.Latest?.Region?.Current?.Room == 53, "Cancel advanced or retained a submit action.");
@@ -65,7 +72,14 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(targetMenu);
             PressW1Button(W1Button("InlineNativeToggle"));
             var gardener = targetMenu.Region!.People.Single(p => p.Index == 1 && p.Name == "Gardener");
-            PressW1Button(_worldRoster!.Entry(gardener.Id));
+            var gardenerButton = _worldRoster!.Entry(gardener.Id);
+            AssertNative(AccentContrast(gardenerButton.GetThemeColor("font_color"),
+                ((StyleBoxFlat)gardenerButton.GetThemeStylebox("normal")).BgColor) >= 4.5,
+                "Person row inherits unreadable text on a dark surface.");
+            PressW1Button(gardenerButton);
+            var otherButton = _worldRoster.Entry(targetMenu.Region.People.First(p => p.Id != gardener.Id).Id);
+            CheckWorkbenchSurfaceStates(otherButton, gardenerButton,
+                (Button)_sceneToolbar.FindChild("WorldOpen", true, false)!);
             AssertNative(_worldRoster.InspectedName == "Gardener" && !gardener.IsTarget &&
                 NextBridge.Latest?.RequestId == targetMenu.RequestId, "Viewing a real projected actor advanced the VM.");
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
@@ -104,7 +118,7 @@ public partial class NextWorkbench
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
                 "Native interaction did not return through the existing atlas.");
-            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true");
+            GD.Print("ERATW_W1_MOVEMENT:PASS observed=true explicit=true sameVM=true noPreviewInput=true encounter=true staleRefused=true cancel=true ambiguousFallback=true observedTarget=true observedConversation=true nativeTalk=true recentHistory=true surfaceContrast=true requestedWindow=true");
             await SaveW1WorldAsync(talked);
             await CloseAsync(0);
         }

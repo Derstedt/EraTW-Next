@@ -40,10 +40,11 @@ def run(project, window=None):
         if window:
             # Manual window run uses the same isolated, hashed original data.
             # Keep the temp root alive until Godot exits; don't run self-input.
-            subprocess.run(args, cwd=project, check=True)
+            subprocess.run([*args, "--next-window-size=" + window], cwd=project, check=True)
             return
         def phase(flag, marker):
-            completed = subprocess.run([*args, flag], cwd=project, capture_output=True,
+            size = "1280x720" if flag.startswith("--next-w1-reload-test=") else "720x600"
+            completed = subprocess.run([*args, "--next-window-size=" + size, flag], cwd=project, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
             print(completed.stderr)

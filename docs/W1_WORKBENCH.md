@@ -115,3 +115,10 @@ the unfiltered native text in order, not an inferred speaker or separate
 script. The historic page may include neighboring menu output; long
 interactions still use the normal next-page control. The shortcut does not
 replay anything and disappears after changing session or loading.
+
+The window command hands its size to the workbench as well as to Godot.
+The workbench applies it once after the native host initializes; users
+can still resize the window normally. On Windows, check the resulting
+root viewport and the original screenshot size, not just the command.
+On both sizes check Paper/Night/custom accent, especially person rows and
+the departure hint before confirming.

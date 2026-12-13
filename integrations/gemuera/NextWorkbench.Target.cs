@@ -45,6 +45,11 @@ public partial class NextWorkbench
         _confirmTarget.AccessibilityDescription = _shownTargetIntent is null ? "" :
             $"将 {_worldRoster?.InspectedName} 设为交互目标，不执行互动命令。";
         UpdateConversationAction();
+        if (_worldPage == WorldPage.People && _worldRoster?.InspectedId is not null)
+        {
+            _departureStatus.Text = $"正在查看：{_worldRoster.InspectedName} · {_worldRoster.TargetText}";
+            _departureStatus.Visible = true;
+        }
     }
 
     private void ConfirmWorldTarget()

@@ -222,7 +222,7 @@ public partial class NextWorkbench
         _previewHeading.AddThemeColorOverride("font_color", RailAccent(p));
         _previewChoiceTile.AddThemeStyleboxOverride("panel", Surface(p.Button, 10, 5));
         ReflowAppearancePreview();
-        _worldOpen.AddThemeColorOverride("font_color", ChromeAccent(p));
+        ApplyWorkbenchChrome(p);
         foreach (var label in _frameTextLabels) label.AddThemeColorOverride("font_color", p.FrameText);
         foreach (var label in _railAccentLabels) label.AddThemeColorOverride("font_color", RailAccent(p));
         RefreshPaletteStatus();

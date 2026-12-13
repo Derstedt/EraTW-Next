@@ -131,6 +131,7 @@ public partial class NextWorkbench : Control
         }
         _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
         _viewport.AddChild(_nativeMain);
+        ApplyRequestedWindowSize();
         _elapsed.Start();
         if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();

@@ -47,6 +47,10 @@ public partial class NextWorkbench
             var fresh = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 &&
                 f.RequestId >= 0);
             await WaitForPresentationAsync(fresh);
+            AssertNative(GetWindow().Size == new Vector2I(1280, 720) &&
+                GetViewportRect().Size == new Vector2(1280, 720),
+                $"Native relaunch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
+            GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
                 fresh.Region.Movement is null && fresh.Region.Action is null,
                 "Second process did not open the original fresh-game menu.");

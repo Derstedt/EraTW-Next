@@ -13,17 +13,8 @@ public partial class NextWorkbench
     private Button _paletteApply = null!, _paletteSave = null!, _accentReset = null!;
     private Color? ChosenAccent => EditingPalette ? _draftAccent : _appliedAccent;
 
-    private static double AccentLuminance(Color color)
-    {
-        static double Channel(double v) => v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
-        return .2126 * Channel(color.R) + .7152 * Channel(color.G) + .0722 * Channel(color.B);
-    }
-
-    private static double AccentContrast(Color a, Color b)
-    {
-        double x = AccentLuminance(a), y = AccentLuminance(b);
-        return (Math.Max(x, y) + .05) / (Math.Min(x, y) + .05);
-    }
+    private static double AccentContrast(Color a, Color b) =>
+        EraTW.Next.GEmuera.WorkbenchSurface.Contrast(a, b);
 
     private static double RailAccentContrast(Color custom, ReadingPalette p) =>
         Math.Min(AccentContrast(custom, p.Rail), AccentContrast(custom, p.Button));

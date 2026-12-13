@@ -16,7 +16,15 @@ public partial class NextPeoplePanel : VBoxContainer
     private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
     private Dictionary<string, SeenPerson> _visible = new(StringComparer.Ordinal);
     private Guid _session;
-    private StyleBoxFlat _rowNormal = null!, _rowSelected = null!, _rowFocus = null!;
+    private WorkbenchSurface.ButtonSkin _rows = null!;
+    private string? _paintedSelection;
+
+    internal void SetAccent(Color? custom)
+    {
+        _rows = new(Night, Paper, Mist, custom ?? Copper, Line, 9, 6);
+        foreach (var entry in _buttons) _rows.Apply(entry.Value, entry.Key == InspectedId);
+        _paintedSelection = InspectedId;
+    }
     private string? _nativeTarget;
     private string? _originalPortraitId;
     private TextureRect _art = null!;
@@ -37,9 +45,7 @@ public partial class NextPeoplePanel : VBoxContainer
 
     internal void Build()
     {
-        _rowNormal = Surface(Night, Line);
-        _rowSelected = Surface(Night, Copper);
-        _rowFocus = Surface(new Color(0,0,0,0), Copper);
+        SetAccent(null);
         AddThemeConstantOverride("separation", 14);
         var stamp = LabelFor("闻雨渡   /   人物手记", 15, Copper);
         AddChild(stamp);
@@ -156,7 +162,7 @@ public partial class NextPeoplePanel : VBoxContainer
                 string id = person.Id;
                 row = new Button { Alignment = HorizontalAlignment.Left,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-                row.AddThemeStyleboxOverride("focus", _rowFocus);
+                _rows.Apply(row, id == InspectedId);
                 row.Pressed += () =>
                 {
                     if (!_buttons.TryGetValue(id, out var active) || active != row) return;
@@ -186,11 +192,11 @@ public partial class NextPeoplePanel : VBoxContainer
         _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
         _target.Text = target is null ? "当前互动目标：未确认" :
             $"当前互动目标：{target.Name}{(target.Role is null ? "" : $"（{target.Role}）")}";
-        foreach (var entry in _buttons)
+        if (_paintedSelection != InspectedId)
         {
-            var appearance = entry.Key == InspectedId ? _rowSelected : _rowNormal;
-            if (entry.Value.GetThemeStylebox("normal") != appearance)
-                entry.Value.AddThemeStyleboxOverride("normal", appearance);
+            foreach (var entry in _buttons.Where(entry => entry.Key == InspectedId || entry.Key == _paintedSelection))
+                _rows.Apply(entry.Value, entry.Key == InspectedId);
+            _paintedSelection = InspectedId;
         }
     }
 

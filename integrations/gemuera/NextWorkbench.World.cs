@@ -10,6 +10,7 @@ public partial class NextWorkbench
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision);
     private ExplorationReturn? _explorationReturn;
     private bool Exploring => _worldPage != WorldPage.Reading;
+    private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;
     private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
     private Label _worldStatus = null!, _worldHeading = null!;
@@ -31,12 +32,12 @@ public partial class NextWorkbench
         _worldShell = new PanelContainer { Name = "WorldWorkspace", Theme = _readingTheme, Visible = false };
         _worldShell.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _worldShell.AddThemeStyleboxOverride("panel",
-            NextRegionMap.Surface(new Color("#111f23"), new Color("#293a3d"), 16));
+            NextRegionMap.Surface(WorkbenchSurface.World, WorkbenchSurface.WorldBorder, 16));
         host.AddChild(_worldShell);
         var content = new VBoxContainer();
         content.AddThemeConstantOverride("separation", 10);
         _worldShell.AddChild(content);
-        var tabs = new HBoxContainer();
+        var tabs = _explorationTabs = new HBoxContainer();
         tabs.AddThemeConstantOverride("separation", 10);
         content.AddChild(tabs);
         _worldBack = new Button { Name = "WorldBack", Text = "返回阅读" };
@@ -59,6 +60,7 @@ public partial class NextWorkbench
         _worldScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true };
         content.AddChild(_worldScroll);
+        ApplyWorldChrome();
     }
 
     private void PrepareOriginalWorld(Guid session)
@@ -74,6 +76,7 @@ public partial class NextWorkbench
             SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
         // Separate scroll child slots as ScrollContainer manages one content child.
         WorldPages.AddChild(_worldAtlas);
+        _worldAtlas.SetAccent(ChosenAccent);
         _worldAtlas.Build(new("青雾河谷", "闻雨渡", "暮前 · 16:20", "同场：两人",
         [
             new(new MapPlace("river", 7), "望潮桥", new(.59f, .37f), ExitAccess.Available, "原创示例，当前只查看。", "river_7"),
@@ -87,6 +90,7 @@ public partial class NextWorkbench
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
+            _worldRoster.SetAccent(ChosenAccent);
             _worldRoster.BindOriginalPortrait("keeper");
         }
         _worldRoster.Present(session, OriginalPeople, null);
