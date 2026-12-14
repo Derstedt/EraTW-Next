@@ -53,10 +53,11 @@ PUBLIC_WORDS = frozenset((
 class EvidenceError(Exception):
     """A safe diagnostic; never embed a file path or input in the message."""
 
-    def __init__(self, path: str, reason: str, expected: Any, actual: Any = MISSING):
+    def __init__(self, path: str, reason: str, expected: Any, actual: Any = MISSING, *, stage: str | None = None):
         super().__init__(reason)
         self.path, self.reason = path, reason
         self.expected, self.actual = expected, actual
+        self.stage = stage
 
 
 def safe(value: Any) -> Any:
@@ -394,6 +395,37 @@ W2_STAGES = (
     "branch-b-gift-before-settlement", "branch-b-gift-settled", "branch-b-sleep-confirm",
     "branch-b-morning-before-settlement", "branch-b-morning-settled",
 )
+# The reviewed original driver's submissions, keyed by observed semantic wait.
+# Negative trials occur BEFORE the next submission from these current waits;
+# neither their position in an array nor their label alone proves rejection.
+W2_SUBMISSIONS = dict((
+    ("new-title", "710"), ("new-day", "500"), ("choose-first-menu", "1"),
+    ("choose-first", "300"), ("talk-before-settlement", ""), ("talk-settled", "610"),
+    ("purchase-confirm", "1"), ("purchase-before-settlement", ""),
+    ("purchase-settled", "610"), ("refusal-confirm", "1"),
+    ("insufficient-funds-refusal", ""), ("refusal-returned", "600"),
+    ("native-save-slots", "1"), ("saved-yesterday", "611"),
+    ("branch-a-gift-before-settlement", ""), ("branch-a-gift-settled", "402"),
+    ("branch-a-sleep-confirm", "1"), ("branch-a-morning-before-settlement", ""),
+    ("cold-title", "711"), ("native-load-slots", "1"), ("restored-yesterday", "500"),
+    ("choose-second-menu", "2"), ("choose-second", "611"),
+    ("branch-b-gift-before-settlement", ""), ("branch-b-gift-settled", "402"),
+    ("branch-b-sleep-confirm", "1"), ("branch-b-morning-before-settlement", ""),
+))
+W2_REJECTIONS = {
+    "purchase-settled": ("purchase-confirm", "1"),
+    "restored-yesterday": ("branch-a-morning-settled", "402"),
+}
+
+
+def w2_choice_source(source: Any, function: str) -> bool:
+    # public_frame preserves relative original paths (or strips to basename).
+    # This checks the scoped original attribution, not authenticity of a trace.
+    return (isinstance(source, dict) and source.get("Function") == function and
+            source.get("File", "").replace("\\", "/").upper() in ("MAIN.ERB", "ERB/MAIN.ERB") and
+            type(source.get("Line")) is int and source["Line"] > 0)
+
+
 W2_UNITS = dict(day="day-index", time="minute-of-day", master="character-index",
     target="character-index", area="area-index", room="room-index",
     balance="fixture-currency-unit", inventory="item-count", stock="item-count",
@@ -585,6 +617,7 @@ class W2Projection:
             raise EvidenceError("$.observations", "required-stage-coverage-missing", len(W2_STAGES), len(observations))
         previous = None
         bound_frames = {}
+        stage_frames = {}
         for i, (row, stage) in enumerate(zip(observations, W2_STAGES)):
             p = f"$.observations[{i}]"
             row = members(row, "stage frame", p)
@@ -592,7 +625,7 @@ class W2Projection:
                 raise EvidenceError(p + ".stage", "semantic-stage-order-or-coverage", stage, row["stage"])
             frame = members(row["frame"], "SessionId RequestId Revision DecisionId InputType EngineState FunctionName Choices World Region", p + ".frame")
             session = nonempty(frame["SessionId"], p + ".frame.SessionId")
-            if i in (0, W2_STAGES.index("cold-title")):
+            if stage in ("new-title", "cold-title"):
                 if session in self.sessions:
                     raise EvidenceError(p, "cold-session-reused", "new independent process session")
                 self.sessions.append(session)
@@ -603,6 +636,7 @@ class W2Projection:
                 raise EvidenceError(p, "wait-order-invalid", "later semantic wait")
             previous = identity
             bound_frames[identity] = frame
+            stage_frames[stage] = frame
             number(frame["Revision"], p + ".frame.Revision")
             nonempty(frame["DecisionId"], p + ".frame.DecisionId")
             wait = {k: nonempty(frame[k], p + ".frame." + k) for k in ("InputType", "EngineState")}
@@ -622,6 +656,18 @@ class W2Projection:
                               "Line": number(source["Line"], q + ".Source.Line"),
                               "Function": text(source["Function"], q + ".Source.Function")}
                 choices.append({"Value": text(choice["Value"], q + ".Value"), "Source": source})
+            if stage in ("purchase-confirm", "refusal-confirm"):
+                if (wait["InputType"] != "IntValue" or wait["FunctionName"] != "SHOW_SHOP" or
+                    any(sum(c["Value"] == v and w2_choice_source(c["Source"], "SHOW_SHOP")
+                            for c in choices) != 1 for v in ("1", "0"))):
+                    raise EvidenceError(p + ".frame", "shop-confirmation-unverified",
+                                        "actual SHOW_SHOP input and source-bound buy/cancel choices")
+                if stage == "refusal-confirm" and frame["DecisionId"] == stage_frames["purchase-confirm"]["DecisionId"]:
+                    raise EvidenceError(p + ".frame.DecisionId", "purchase-decision-reused",
+                                        "independent second purchase decision")
+            if stage == "insufficient-funds-refusal" and (
+                    wait["InputType"] not in ("EnterKey", "AnyKey") or wait["FunctionName"] != "COM610"):
+                raise EvidenceError(p + ".frame", "refusal-wait-unverified", "actual COM610 refusal WAIT")
             if stage.endswith("-settled") or stage == "refusal-returned":
                 commands = {c["Value"] for c in choices if c["Source"] is not None and c["Source"]["Function"] == "SHOW_USERCOM"}
                 if wait["InputType"] != "IntValue" or not {"500", "300", "402", "600", "610", "611"} <= commands:
@@ -643,36 +689,7 @@ class W2Projection:
             self.frames.append({"stage": stage, "frame": {"Wait": wait, "World": world,
                 "Action": action, "Choices": choices, "RequestId": identity,
                 "MovementPresent": frame["Region"]["Movement"] is not None if stage == "restored-yesterday" else False}})
-        inputs = array(self.doc["inputs"], "$.inputs")
-        if len(inputs) != 29:
-            raise EvidenceError("$.inputs", "required-input-coverage-missing", 29, len(inputs))
-        previous = None
-        for i, item in enumerate(inputs):
-            p = f"$.inputs[{i}]"
-            item = members(item, "value queued", p)
-            value = text(item["value"], p + ".value")
-            queued = scalar(item["queued"], bool, p + ".queued")
-            if i in (8, 21):
-                if item.get("negative") != "old-native-identity":
-                    raise EvidenceError(p, "stale-input-evidence-missing", "explicit old-identity trial")
-                self.inputs.append({"value": value, "queued": queued, "negative": True, "RequestId": None})
-                continue
-            item = members(item, "SessionId RequestId", p)
-            identity = self.identity(item["SessionId"], item["RequestId"], p)
-            bound = bound_frames.get(identity)
-            if bound is None:
-                raise EvidenceError(p + ".RequestId", "submitted-wait-not-captured", "independently observed input wait")
-            if bound["InputType"] in ("EnterKey", "AnyKey"):
-                offered = value == ""
-            else:
-                offered = bound["InputType"] == "IntValue" and sum(c["Value"] == value for c in bound["Choices"]) == 1
-            if not offered:
-                raise EvidenceError(p + ".value", "input-choice-not-observed", "one original offered choice")
-            order = self.sessions.index(identity[0]), identity[1]
-            if previous is not None and order <= previous:
-                raise EvidenceError(p, "input-session-or-wait-order-invalid", "ordered distinct input waits")
-            previous = order
-            self.inputs.append({"value": value, "queued": queued, "negative": False, "RequestId": identity})
+        self._read_inputs(stage_frames, bound_frames)
         submitted = {item["RequestId"] for item in self.inputs if item["RequestId"] is not None}
         for i, row in enumerate(self.frames):
             action = row["frame"]["Action"]
@@ -709,6 +726,73 @@ class W2Projection:
                 item["RequestId"] = ranks[item["RequestId"]]
 
 
+    def _read_inputs(self, stages: dict, bound_frames: dict) -> None:
+        # Match the complete original route by the observed wait's identity.
+        # A queued flag is transport evidence only, never a settled outcome.
+        route = []
+        for stage in W2_STAGES:
+            if stage in W2_REJECTIONS:
+                old_stage, value = W2_REJECTIONS[stage]
+                route.append((stage, value, old_stage))
+            if stage in W2_SUBMISSIONS:
+                route.append((stage, W2_SUBMISSIONS[stage], None))
+        inputs = array(self.doc["inputs"], "$.inputs")
+        if len(inputs) != len(route):
+            raise EvidenceError("$.inputs", "required-input-coverage-missing", len(route), len(inputs))
+        for i, (item, (stage, expected_value, old_stage)) in enumerate(zip(inputs, route)):
+            p = f"$.inputs[{i}]"
+            try:
+                item = members(item, "value queued", p)
+                value = text(item["value"], p + ".value")
+                queued = scalar(item["queued"], bool, p + ".queued")
+                if value != expected_value:
+                    raise EvidenceError(p + ".value", "input-route-unverified", expected_value, value)
+                if old_stage is not None:
+                    if item.get("negative") != "old-native-identity":
+                        raise EvidenceError(p, "stale-input-evidence-missing", "explicit old-identity trial")
+                    if queued:
+                        raise EvidenceError(p + ".queued", "stale-input-was-accepted", False, queued)
+                    # The original producer omits negative identity fields. Do
+                    # not invent them. If supplied, both must bind the actual
+                    # stale wait, not the current wait or a different process.
+                    if "SessionId" in item or "RequestId" in item:
+                        members(item, "SessionId RequestId", p)
+                        old = stages[old_stage]
+                        if self.identity(item["SessionId"], item["RequestId"], p) != (old["SessionId"], old["RequestId"]):
+                            raise EvidenceError(p, "stale-trial-identity-mismatch", "the observed stale wait")
+                    self.inputs.append({"stage": stage, "value": value, "queued": False,
+                                        "negative": True, "RequestId": None})
+                    continue
+                if "negative" in item:
+                    raise EvidenceError(p, "submission-replaced-by-negative-trial", "actual current submission")
+                members(item, "SessionId RequestId", p)
+                identity = self.identity(item["SessionId"], item["RequestId"], p)
+                frame = stages[stage]
+                if identity != (frame["SessionId"], frame["RequestId"]) or identity not in bound_frames:
+                    raise EvidenceError(p, "submission-not-bound-to-semantic-wait", "current stage's captured wait")
+                if not queued:
+                    raise EvidenceError(p + ".queued", "submission-not-accepted", True, queued)
+                if frame["InputType"] in ("EnterKey", "AnyKey"):
+                    offered = value == ""
+                else:
+                    choices = [c for c in frame["Choices"] if c["Value"] == value]
+                    offered = frame["InputType"] == "IntValue" and len(choices) == 1
+                    if offered and stage not in ("native-save-slots", "native-load-slots"):
+                        function = ("SYSTEM_TITLE" if stage.endswith("-title") else
+                                    "TARGET_CHANGE" if stage.endswith("-menu") else
+                                    "SHOW_SHOP" if stage in ("purchase-confirm", "refusal-confirm") else
+                                    "COM402" if stage.endswith("-sleep-confirm") else "SHOW_USERCOM")
+                        if not w2_choice_source(choices[0]["Source"], function):
+                            raise EvidenceError(p, "submitted-choice-source-unverified", "original stage-bound choice source")
+                if not offered:
+                    raise EvidenceError(p + ".value", "input-choice-not-observed", "one original offered choice")
+                self.inputs.append({"stage": stage, "value": value, "queued": True,
+                                    "negative": False, "RequestId": identity})
+            except EvidenceError as error:
+                error.stage = stage
+                raise
+
+
 def w2_result(code: int, reason: str, path: str = "$", expected: Any = MISSING,
               actual: Any = MISSING, *, side: str | None = None) -> dict:
     out = result(code, reason, path, expected, actual, side=side)
@@ -723,12 +807,25 @@ def w2_result(code: int, reason: str, path: str = "$", expected: Any = MISSING,
 
 def compare_w2_documents(reference: Any, candidate: Any, trusted_reference_sha256: str | None,
                          trusted_candidate_sha256: str | None) -> dict:
-    projections = []
+    projections, errors = [], []
     for side, doc in (("reference", reference), ("candidate", candidate)):
         try:
             projections.append(W2Projection(doc, side))
         except EvidenceError as error:
-            return w2_result(2, error.reason, error.path, error.expected, error.actual, side=side)
+            failure = w2_result(2, error.reason, error.path, error.expected, error.actual, side=side)
+            if error.stage is not None:
+                failure["context"]["stage"] = error.stage
+            errors.append(failure)
+    if errors:
+        # A common violation is not evidence that one engine differs from the
+        # other. Report each invalid input separately; no pairwise comparison.
+        outcome = dict(errors[0])
+        outcome["first_difference"] = None
+        outcome["context"] = {**outcome["context"], "comparison_performed": False}
+        outcome["evidence_errors"] = [
+            {"input": e["context"]["input"], "stage": e["context"]["stage"],
+             "reason": e["reason"], **e["first_difference"]} for e in errors]
+        return outcome
     a, b = projections
     for key, left, right in (("sourceBaseline", a.base, b.base),
             ("comparison.kind", a.audit["kind"], b.audit["kind"]),

@@ -438,6 +438,88 @@ class W2CompareTests(unittest.TestCase):
             edit(candidate, path, "6" * (40 if path == "sourceBaseline" else 64))
             self.assertEqual(compare_documents(self.reference, candidate)["exit_code"], 2)
 
+    def test_each_record_semantics_precede_pairwise_comparison(self):
+        # Independent identities on both sides: do not let self-copy rejection
+        # mask a common-invalid-evidence defect. Select by stage/identity, not
+        # the historical ninth/twenty-second input positions.
+        def frame(doc, stage):
+            return next(row["frame"] for row in doc["observations"] if row["stage"] == stage)
+
+        def submission(doc, stage):
+            f = frame(doc, stage)
+            return next(item for item in doc["inputs"]
+                        if (item.get("SessionId"), item.get("RequestId")) == (f["SessionId"], f["RequestId"]))
+
+        def queued_old(doc, value):
+            next(item for item in doc["inputs"]
+                 if item.get("negative") == "old-native-identity" and item["value"] == value)["queued"] = True
+
+        def wrong_shop(doc):
+            f = frame(doc, "refusal-confirm")
+            f["FunctionName"] = "SHOW_USERCOM"
+            for c in f["Choices"]:
+                c["Source"]["Function"] = "SHOW_USERCOM"
+
+        def rebind(doc, stage, other):
+            item, f = submission(doc, stage), frame(doc, other)
+            item.update(SessionId=f["SessionId"], RequestId=f["RequestId"])
+
+        cases = (
+            ("old-purchase-accepted", lambda d: queued_old(d, "1"), "stale-input-was-accepted", "purchase-settled"),
+            ("old-process-accepted", lambda d: queued_old(d, "402"), "stale-input-was-accepted", "restored-yesterday"),
+            ("wrong-menu", wrong_shop, "shop-confirmation-unverified", "refusal-confirm"),
+            ("missing-source", lambda d: frame(d, "refusal-confirm")["Choices"][0].update(Source=None),
+             "shop-confirmation-unverified", "refusal-confirm"),
+            ("wrong-source", lambda d: frame(d, "refusal-confirm")["Choices"][0]["Source"].update(Function="SHOW_USERCOM"),
+             "shop-confirmation-unverified", "refusal-confirm"),
+            ("first-wait-submitted", lambda d: rebind(d, "refusal-confirm", "purchase-confirm"),
+             "submission-not-bound-to-semantic-wait", "refusal-confirm"),
+            ("first-decision-reused", lambda d: frame(d, "refusal-confirm").update(DecisionId=frame(d, "purchase-confirm")["DecisionId"]),
+             "purchase-decision-reused", "refusal-confirm"),
+            ("cross-process-submitted", lambda d: rebind(d, "restored-yesterday", "new-day"),
+             "submission-not-bound-to-semantic-wait", "restored-yesterday"),
+            ("submission-not-queued", lambda d: submission(d, "refusal-confirm").update(queued=False),
+             "submission-not-accepted", "refusal-confirm"),
+            ("submission-missing", lambda d: d["inputs"].remove(submission(d, "refusal-confirm")),
+             "required-input-coverage-missing", None),
+            ("old-28-frame-report", lambda d: d["observations"].remove(next(r for r in d["observations"] if r["stage"] == "refusal-confirm")),
+             "required-stage-coverage-missing", None),
+        )
+        with tempfile.TemporaryDirectory(prefix="h06 semantic 中文 ") as tmp:
+            ref, cand = Path(tmp) / "reference.json", Path(tmp) / "candidate.json"
+            for name, mutate, reason, stage in cases:
+                a, b = synthetic_w2("reference"), synthetic_w2("candidate")
+                for doc in (a, b):
+                    mutate(doc)
+                    reseal_w2(doc)  # Synthetic record binding only, NOT trusted native evidence.
+                with self.subTest(case=name):
+                    outcome = compare_documents(a, b)
+                    self.assertEqual(outcome["exit_code"], 2, outcome)
+                    self.assertEqual(outcome["reason"], reason)
+                    self.assertIsNone(outcome["first_difference"])
+                    self.assertFalse(outcome["context"]["comparison_performed"])
+                    self.assertEqual([(e["input"], e["reason"], e["stage"]) for e in outcome["evidence_errors"]],
+                                     [("reference", reason, stage), ("candidate", reason, stage)])
+                    for left, right, side in ((a, self.candidate, "reference"), (self.reference, b, "candidate")):
+                        single = compare_documents(left, right)
+                        self.assertEqual(single["exit_code"], 2)
+                        self.assertEqual([e["input"] for e in single["evidence_errors"]], [side])
+                    ref.write_text(json.dumps(a), encoding="utf-8")
+                    cand.write_text("ERATW_W2:PASS " + json.dumps(b), encoding="utf-8")
+                    before = ref.read_bytes(), cand.read_bytes()
+                    run = subprocess.run([sys.executable, str(SCRIPT), str(ref), str(cand)], capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                    self.assertEqual(json.loads(run.stdout), outcome)
+                    self.assertEqual(run.stderr, "")
+                    self.assertEqual(before, (ref.read_bytes(), cand.read_bytes()))
+            # Report both sides even if they violate different invariants.
+            a, b = synthetic_w2("reference"), synthetic_w2("candidate")
+            queued_old(a, "402"); wrong_shop(b)
+            reseal_w2(a); reseal_w2(b)
+            outcome = compare_documents(a, b)
+            self.assertEqual([e["reason"] for e in outcome["evidence_errors"]],
+                             ["stale-input-was-accepted", "shop-confirmation-unverified"])
+
     def test_runtime_requires_external_pin_and_valid_capture_binding(self):
         from tools.compat.w1_compare import document_digest
         for doc in (self.reference, self.candidate):
