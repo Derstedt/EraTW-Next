@@ -214,6 +214,10 @@ public partial class NextWorkbench
             _modern.IsVisibleInTree() && _native.IsVisibleInTree() && notice.IsVisibleInTree() &&
             Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
             "A native-only request did not open the embedded surface with a current ownership cue.");
+        AssertNative(_native.HasFocus() && !_native.InputSuspended && !_choiceScroll.IsVisibleInTree() &&
+            NextBridge.Latest is { } owned && owned.SessionId == blocked.SessionId &&
+            owned.RequestId == blocked.RequestId && owned.Receipt == blocked.Receipt,
+            "W1_AUTO_NATIVE_FOCUS: the active original pane did not receive keyboard focus at the same wait.");
         _historyWindow.Show();
         AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend the native input surface.");
         _historyWindow.Hide();
