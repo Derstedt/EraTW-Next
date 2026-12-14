@@ -11,6 +11,12 @@ from tkinter import filedialog, font, messagebox, ttk
 from .client import AuthorClient, PanelError, SourceView, WRITE_OPERATIONS
 
 
+# Keep the editor palette local; commit/recovery semantics are not part of the skin.
+_BG, _PANEL, _FIELD = "#14212a", "#1b2c35", "#101b22"
+_INK, _MUTED, _LINE = "#e7eff2", "#b2c5ce", "#39515c"
+_ACCENT, _SELECT = "#97dcce", "#2c5456"
+
+
 class Panel:
     def __init__(self, window: tk.Tk):
         self.window = window
@@ -34,6 +40,8 @@ class Panel:
         self.last_error: PanelError | None = None
         self._replies: queue.Queue = queue.Queue()
         self.workspace = tk.StringVar(value="尚未选择目录；不会自动打开游戏原件。")
+        self.mode = tk.StringVar(value="未打开工作区")
+        self.nav_summary = tk.StringVar(value="文件与函数")
         self.codec = tk.StringVar(value="自动（UTF/BOM）")
         self.active_codec = self.codec.get()
         self.query = tk.StringVar()
@@ -41,22 +49,22 @@ class Panel:
         self.status = tk.StringVar(value="先选择独立作者副本，或用 --make-sample 创建原创练习目录。")
         self.identity = tk.StringVar(value="未选择片段")
         self.line_label = tk.StringVar(value="在原文表中选择要改的一行；其余行、BOM 和换行保持原样。")
-        window.title("EraTW-Next · 03-K04 作者面板（实验性）")
+        window.title("EraTW-Next · 口上工作台")
         window.geometry("1320x860")
         window.minsize(980, 700)
-        style = ttk.Style(window)
-        style.theme_use("clam")
-        if "Noto Sans CJK SC" in font.families(window):
-            font.nametofont("TkDefaultFont").configure(family="Noto Sans CJK SC", size=10)
-        style.configure("TButton", padding=(8, 5))
-        frame = ttk.Frame(window, padding=12)
+        self._style(window)
+        frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="03-K04  /  找一段 → 改一句 → 差异 → 确认保存 → 恢复",
-                  font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="已有目录只读；仅本次新建原创练习副本可写。不是上游 IDE 插件或 VM 触发预览。").pack(anchor="w", pady=(3, 8))
-        top = ttk.Frame(frame)
+        header = ttk.Frame(frame)
+        header.pack(fill="x", pady=(0, 10))
+        ttk.Label(header, text="ERA TW / AUTHOR", style="Eyebrow.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text="口上工作台", style="Title.TLabel").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        header.columnconfigure(0, weight=1)
+        self.mode_badge = ttk.Label(header, textvariable=self.mode, style="Mode.TLabel", padding=(10, 5))
+        self.mode_badge.grid(row=0, column=1, rowspan=2, sticky="e")
+        top = ttk.Frame(frame, padding=(0, 4))
         top.pack(fill="x")
-        self.choose_button = ttk.Button(top, text="1  选择独立作者副本…", command=self.choose)
+        self.choose_button = ttk.Button(top, text="打开只读副本…", command=self.choose)
         self.choose_button.pack(side="left")
         self.practice_button = ttk.Button(top, text="新建可写练习副本…", command=self.choose_practice)
         self.practice_button.pack(side="left", padx=6)
@@ -68,24 +76,33 @@ class Panel:
                                              "utf-16-be", "cp932", "shift_jis", "gbk"])
         self.codec_box.pack(side="left")
         self.codec_box.bind("<<ComboboxSelected>>", self._codec_changed)
-        ttk.Label(frame, textvariable=self.workspace, wraplength=1240).pack(anchor="w", pady=(6, 8))
+        workspace_label = ttk.Label(frame, textvariable=self.workspace, style="Muted.TLabel")
+        workspace_label.pack(fill="x", pady=(4, 8))
+        workspace_label.bind("<Configure>", lambda event: workspace_label.configure(wraplength=max(1, event.width)))
+        ttk.Separator(frame).pack(fill="x", pady=(0, 10))
         footer = ttk.Frame(frame)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Separator(footer).pack(fill="x", pady=(0, 7))
         self.boundary_label = ttk.Label(
-            footer, text="已有目录保持只读；练习副本每次写入需确认；撤销缓冲不等于恢复磁盘。")
+            footer, text="现有副本始终只读 · 练习写入须确认 · 撤销缓冲不改磁盘", style="Muted.TLabel")
         self.boundary_label.pack(anchor="w")
-        self.status_label = ttk.Label(footer, textvariable=self.status, wraplength=930)
-        self.status_label.pack(anchor="w", pady=(4, 0))
+        self.status_label = ttk.Label(footer, textvariable=self.status)
+        self.status_label.pack(fill="x", pady=(4, 0))
+        self.status_label.bind("<Configure>",
+                               lambda event: self.status_label.configure(wraplength=max(1, event.width)))
         panes = ttk.Panedwindow(frame, orient="horizontal")
         self.panes = panes
         panes.pack(fill="both", expand=True)
-        left, right = ttk.Frame(panes), ttk.Frame(panes)
+        left, right = ttk.Frame(panes, padding=(0, 2, 10, 2)), ttk.Frame(panes, padding=(10, 2, 0, 2))
         panes.add(left, weight=1)
         panes.add(right, weight=4)
-        ttk.Label(left, text="2  按文件 / 函数名筛选（词法导航）").pack(anchor="w")
+        ttk.Label(left, text="文件与函数", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(left, text="筛选文件名或函数名  ·  Ctrl+F", style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
         self.search = ttk.Entry(left, textvariable=self.query)
         self.search.pack(fill="x", pady=5)
         self.query.trace_add("write", lambda *_: self._filter())
+        window.bind("<Control-f>", self._focus_search, add="+")
+        ttk.Label(left, textvariable=self.nav_summary, style="Muted.TLabel").pack(anchor="w", pady=(0, 5))
         nav_frame = ttk.Frame(left)
         nav_frame.pack(fill="both", expand=True)
         self.nav = ttk.Treeview(nav_frame, show="tree", selectmode="browse", height=15)
@@ -97,21 +114,20 @@ class Panel:
         self.nav.bind("<<TreeviewSelect>>", self._navigate)
         self.nav.bind("<Button-1>", lambda _e: "break" if self.busy else None)
         self.nav.bind("<KeyPress>", lambda _e: "break" if self.busy else None)
-        ttk.Label(left, text="索引诊断（不把无法读取的文件当成成功）").pack(anchor="w", pady=(8, 2))
-        self.errors = self._text(left, height=5)
-        self.errors.configure(width=30)
-        ttk.Label(right, textvariable=self.identity, wraplength=900).pack(anchor="w", pady=(0, 5))
+        identity = ttk.Label(right, textvariable=self.identity, style="Section.TLabel")
+        identity.pack(fill="x", pady=(0, 6))
+        identity.bind("<Configure>", lambda event: identity.configure(wraplength=max(1, event.width)))
         self.tabs = ttk.Notebook(right)
         self.tabs.pack(fill="both", expand=True)
         source_tab, after_tab, diff_tab, handoff_tab = [ttk.Frame(self.tabs) for _ in range(4)]
         for tab, title in zip((source_tab, after_tab, diff_tab, handoff_tab),
-                              ("原文片段（读取快照）", "提议完整片段", "完整差异", "04 交接（未导出）")):
+                              ("原文", "编辑预览", "差异", "交接信息")):
             self.tabs.add(tab, text=title)
         self.source_tab, self.diff_tab = source_tab, diff_tab
         self.source = ttk.Treeview(source_tab, show="headings", selectmode="browse",
                                    columns=("line", "ending", "text"))
         for name, title, width in (("line", "行", 48), ("ending", "原换行", 64),
-                                   ("text", "完整原文（点击一行编辑；可横向滚动）", 600)):
+                                   ("text", "完整原文 · 选中一行编辑", 600)):
             self.source.heading(name, text=title)
             self.source.column(name, width=width, minwidth=width, stretch=False)
         self.source.grid(row=0, column=0, sticky="nsew")
@@ -129,26 +145,37 @@ class Panel:
         self.after_text = self._text(after_tab)
         ttk.Label(diff_tab, text="原服务返回的全部 diff；不裁剪。CR 显示为 ␍，不是新增字符。").pack(anchor="w")
         self.diff_text = self._text(diff_tab)
+        self.diff_text.tag_configure("added", foreground="#9ee7b9", background="#203e33")
+        self.diff_text.tag_configure("removed", foreground="#ffb3aa", background="#492e32")
+        self.diff_text.tag_configure("hunk", foreground=_ACCENT)
         self.handoff_text = self._text(handoff_tab)
         self.receipt_tab = ttk.Frame(self.tabs)
         self.tabs.add(self.receipt_tab, text="写回收据")
         self.receipt_text = self._text(self.receipt_tab)
-        edit_frame = ttk.Frame(right)
+        self.diagnostics_tab = ttk.Frame(self.tabs)
+        self.tabs.add(self.diagnostics_tab, text="索引诊断")
+        ttk.Label(self.diagnostics_tab, text="文件索引只用于定位；读取失败不会被算作成功。",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 5))
+        self.errors = self._text(self.diagnostics_tab, height=5)
+        self.tabs.enable_traversal()
+        edit_frame = ttk.Frame(right, padding=(0, 3))
         edit_frame.pack(side="bottom", before=self.tabs, fill="x", pady=8)
-        ttk.Label(edit_frame, textvariable=self.line_label, wraplength=900).pack(anchor="w")
+        line_label = ttk.Label(edit_frame, textvariable=self.line_label, style="Muted.TLabel")
+        line_label.pack(fill="x")
+        line_label.bind("<Configure>", lambda event: line_label.configure(wraplength=max(1, event.width)))
         self.editor = ttk.Entry(edit_frame, textvariable=self.replacement)
         self.editor.pack(fill="x", pady=5)
         actions = ttk.Frame(edit_frame)
         actions.pack(fill="x")
-        self.propose_button = ttk.Button(actions, text="3  生成完整差异", command=self.propose)
+        self.propose_button = ttk.Button(actions, text="生成差异", command=self.propose)
         self.propose_button.pack(side="left")
-        self.reset_button = ttk.Button(actions, text="撤销未保存改动", command=self.reset_buffer)
+        self.reset_button = ttk.Button(actions, text="撤销缓冲", command=self.reset_buffer)
         self.reset_button.pack(side="left", padx=6)
         unavailable = ttk.Frame(edit_frame)
         unavailable.pack(fill="x", pady=(5, 0))
-        self.save_button = ttk.Button(unavailable, text="4  确认保存练习稿", command=self.save, state="disabled")
+        self.save_button = ttk.Button(unavailable, text="确认保存练习稿", command=self.save, state="disabled")
         self.save_button.pack(side="left")
-        self.restore_button = ttk.Button(unavailable, text="5  恢复上次保存前", command=self.restore, state="disabled")
+        self.restore_button = ttk.Button(unavailable, text="恢复上次保存前", command=self.restore, state="disabled")
         self.restore_button.pack(side="left", padx=6)
         self.recovery_button = ttk.Button(unavailable, text="查看恢复记录", command=self.inspect_recovery)
         self.recovery_button.pack(side="left")
@@ -158,6 +185,52 @@ class Panel:
         window.bind("<Destroy>", self._destroyed, add="+")
         self._layout_after = window.after_idle(self._layout)
         self._poll_after = window.after(25, self._poll)
+
+    @staticmethod
+    def _style(window):
+        window.configure(background=_BG)
+        style = ttk.Style(window)
+        style.theme_use("clam")
+        if "Noto Sans CJK SC" in font.families(window):
+            font.nametofont("TkDefaultFont").configure(family="Noto Sans CJK SC", size=10)
+        style.configure(".", background=_BG, foreground=_INK, bordercolor=_LINE,
+                        lightcolor=_LINE, darkcolor=_LINE, focuscolor=_ACCENT)
+        style.configure("Title.TLabel", font=("TkDefaultFont", 20, "bold"))
+        style.configure("Eyebrow.TLabel", foreground=_ACCENT)
+        style.configure("Section.TLabel", font=("TkDefaultFont", 11, "bold"))
+        style.configure("Muted.TLabel", foreground=_MUTED)
+        style.configure("Mode.TLabel", background=_PANEL, foreground=_MUTED)
+        style.configure("Practice.Mode.TLabel", background=_SELECT, foreground=_INK)
+        style.configure("TButton", padding=(10, 6), background=_PANEL)
+        style.map("TButton", background=[("disabled", _BG), ("pressed", _SELECT), ("active", "#29404b")],
+                  foreground=[("disabled", "#8299a4")])
+        style.configure("Primary.TButton", background="#1b685f", foreground="#f2fcfa")
+        style.map("Primary.TButton", background=[("pressed", "#226a62"), ("active", "#247e73")])
+        style.configure("TEntry", fieldbackground=_FIELD, insertcolor=_INK, padding=(6, 5))
+        style.map("TEntry", fieldbackground=[("disabled", _PANEL)])
+        style.configure("TCombobox", fieldbackground=_FIELD, arrowcolor=_INK)
+        style.map("TCombobox", fieldbackground=[("readonly", _FIELD)], selectbackground=[("readonly", _FIELD)],
+                  selectforeground=[("readonly", _INK)])
+        style.configure("Treeview", background=_FIELD, fieldbackground=_FIELD, rowheight=26)
+        style.configure("Treeview.Heading", background=_PANEL, padding=5)
+        style.map("Treeview", background=[("selected", _SELECT)], foreground=[("selected", _INK)])
+        style.configure("TNotebook", borderwidth=0, tabmargins=0)
+        style.configure("TNotebook.Tab", background=_PANEL, foreground=_MUTED, padding=(10, 6),
+                        bordercolor=_LINE, lightcolor=_LINE, darkcolor=_LINE)
+        style.map("TNotebook.Tab", background=[("selected", _SELECT), ("active", "#29404b")],
+                  foreground=[("selected", _INK)])
+        for direction in ("Vertical", "Horizontal"):
+            scrollbar = direction + ".TScrollbar"
+            style.configure(scrollbar, background="#476571", troughcolor=_FIELD, arrowcolor=_MUTED,
+                            bordercolor=_LINE, lightcolor=_LINE, darkcolor=_LINE, arrowsize=12)
+            style.map(scrollbar, background=[("active", "#60838e")])
+
+    def _focus_search(self, _event=None):
+        if self.closed or self.busy:
+            return
+        self.search.focus_set()
+        self.search.selection_range(0, "end")
+        return "break"
 
     def _layout(self):
         self._layout_after = None
@@ -184,7 +257,10 @@ class Panel:
     def _text(parent, height=12):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        text = tk.Text(frame, height=height, wrap="none", state="disabled")
+        text = tk.Text(frame, height=height, wrap="none", state="disabled",
+                       background=_FIELD, foreground=_INK, selectbackground=_SELECT,
+                       selectforeground=_INK, relief="flat", borderwidth=0, highlightthickness=0,
+                       padx=10, pady=8, font="TkFixedFont")
         y = ttk.Scrollbar(frame, command=text.yview)
         x = ttk.Scrollbar(frame, orient="horizontal", command=text.xview)
         text.grid(row=0, column=0, sticky="nsew")
@@ -227,7 +303,14 @@ class Panel:
         self.propose_button.configure(state="normal" if editable else "disabled")
         self.reset_button.configure(state="normal" if active and self.line is not None else "disabled")
         writable = active and self.client is not None and self.client.writable and not self.write_blocked
-        self.save_button.configure(state="normal" if writable and self.last_proposal else "disabled")
+        can_save = bool(writable and self.last_proposal)
+        self.mode.set("未打开工作区" if self.client is None else
+                      "只读 · 仅预览" if not self.client.writable else
+                      "练习副本 · 写入已暂停" if self.write_blocked else "原创练习副本 · 写入须确认")
+        self.mode_badge.configure(style="Practice.Mode.TLabel" if writable else "Mode.TLabel")
+        self.propose_button.configure(style="Primary.TButton" if editable and not can_save else "TButton")
+        self.save_button.configure(state="normal" if can_save else "disabled",
+                                   style="Primary.TButton" if can_save else "TButton")
         self.restore_button.configure(state="normal" if writable and self.restore_fields else "disabled")
         self.recovery_button.configure(state="normal" if active and self.client and (
             self.path or self.restore_fields or self.last_receipt) else "disabled")
@@ -404,6 +487,10 @@ class Panel:
                                 text=f'@{f["name"]} · #{f["occurrence"] + 1} · L{f["line"]}')
                 self.nav_items[child] = (item, i)
 
+        visible_files = len(self.nav.get_children())
+        self.nav_summary.set(f"{visible_files} 个文件" if visible_files else
+                             "没有匹配结果" if query else "暂无索引条目")
+
     def _navigate(self, _event=None):
         if self.closed:
             return
@@ -468,7 +555,7 @@ class Panel:
         self.replacement.set(self.view.lines[line].content)
         self.loading = False
         selected_line = self.view.lines[line]
-        self.line_label.set(f"3  修改第 {selected_line.number} 行；原换行 {selected_line.ending_name} 不参与替换。")
+        self.line_label.set(f"正在编辑第 {selected_line.number} 行 · 保留 {selected_line.ending_name} 换行")
         self._edited()
         self._sync()
 
@@ -503,7 +590,13 @@ class Panel:
                 return
             self.last_proposal = result
             self.proposal_fields = fields
-            self._put(self.diff_text, result["diff"].replace("\r", "␍") or "无改动；revision 不变。")
+            diff = result["diff"].replace("\r", "␍")
+            self._put(self.diff_text, diff or "无改动；revision 不变。")
+            for row, line in enumerate(diff.split("\n"), 1):
+                tag = ("hunk" if line.startswith(("@@", "--- ", "+++ ")) else
+                       "added" if line.startswith("+") else "removed" if line.startswith("-") else None)
+                if tag:
+                    self.diff_text.tag_add(tag, f"{row}.0", f"{row}.end")
             self.tabs.select(self.diff_tab)
             self._handoff()
             self.status.set("提议已由原服务校验；原件未写入，语法 / VM 未验证。" if result["changed"]

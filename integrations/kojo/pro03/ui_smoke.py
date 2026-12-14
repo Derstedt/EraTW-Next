@@ -203,6 +203,15 @@ def exercise(capture=None) -> dict:
             assert panel.last_error is None, str(panel.last_error)
             assert window.winfo_viewable() == 1
             assert len(panel.files) == 1
+            assert getattr(panel, "mode", None) is not None and panel.mode.get() == "只读 · 仅预览", (
+                "EDITOR_MODE_HIDDEN: current state is not a distinct workbench badge")
+            panel.nav.focus_force()
+            panel.nav.event_generate("<Control-KeyPress-f>")
+            window.update()
+            assert window.focus_get() == panel.search, "Ctrl+F did not focus the file/function filter."
+            assert panel.tabs.select() == str(panel.source_tab)
+            assert str(panel.diagnostics_tab) in panel.tabs.tabs() and not panel.errors.winfo_viewable(), (
+                "The author diagnostics must be a secondary tab, not a persistent navigation panel.")
             record["steps"].append({"action": "explicit workspace -> real index",
                                     "files": len(panel.files), "service_exit": panel.client.last_returncode})
 
@@ -241,6 +250,8 @@ def exercise(capture=None) -> dict:
             panel.tabs.select(1)
             snapshot("after")
             panel.tabs.select(panel.diff_tab)
+            assert panel.diff_text.tag_ranges("added") and panel.diff_text.tag_ranges("removed"), (
+                "The real full diff has no separate visual insertion/deletion marks.")
             snapshot("diff")
             record["steps"].append({"action": "real Entry Unicode edit -> invoke propose -> full diff",
                                     "service_exit": panel.client.last_returncode,
@@ -301,7 +312,7 @@ def exercise(capture=None) -> dict:
             window.update()
             controls = (panel.propose_button, panel.reset_button, panel.save_button,
                         panel.restore_button, panel.editor, panel.tabs,
-                        panel.boundary_label, panel.status_label)
+                        panel.boundary_label, panel.status_label, panel.mode_badge)
             bounds = []
             for control in controls:
                 x = control.winfo_rootx() - window.winfo_rootx()
@@ -388,6 +399,7 @@ def exercise_practice(capture=None, *, manual_confirmations=False) -> dict:
             panel.open_practice(root)
             wait()
             assert panel.client and panel.client.writable
+            assert panel.mode.get() == "原创练习副本 · 写入须确认"
             source = root / "ERB/LANTERN.ERB"
             original = source.read_bytes()
             original_sha = hashlib.sha256(original).hexdigest()
@@ -472,7 +484,7 @@ def exercise_practice(capture=None, *, manual_confirmations=False) -> dict:
             assert len(records["records"]) == 2 and not records["errors"]
             panel.open_workspace(root)
             wait()
-            assert not panel.client.writable
+            assert not panel.client.writable and panel.mode.get() == "只读 · 仅预览"
             assert panel.save_button.instate(["disabled"])
             assert panel.restore_button.instate(["disabled"])
             assert source.read_bytes() == original
