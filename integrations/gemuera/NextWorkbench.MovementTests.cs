@@ -1151,6 +1151,33 @@ public partial class NextWorkbench
                     "Toggling role presentation changed the raw record or consumed input.");
                 GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedOrdered=true partialPlain=true rawRestored=true sameWait=true");
             }
+            long destination = _historyOffset;
+            int backCount = 0;
+            while (!_historyPrevious.Disabled && backCount < 24)
+            {
+                PressW1Button(_historyPrevious);
+                deadline.Restart();
+                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                backCount++;
+            }
+            AssertNative(destination > 0 && destination % HistoryPageSize != 0 && backCount > 0 &&
+                _historyOffset == 0 && _historyPrevious.Disabled, $"History bookmark fixture not useful: destination={destination}, current={_historyOffset}, back={backCount}.");
+            string firstHistoryRange = _historyLocation.Text;
+            for (int forward = 0; forward < backCount && !_historyNext.Disabled; forward++)
+            {
+                PressW1Button(_historyNext);
+                deadline.Restart();
+                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            AssertNative(_historyOffset == destination &&
+                _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                $"W1_BOOKMARK_ROUNDTRIP: forward did not return to saved dialogue page {destination}, landed on {_historyOffset}.");
+            AssertNative(firstHistoryRange.StartsWith($"记录 1–{destination % HistoryPageSize} /", StringComparison.Ordinal),
+                $"The first bookmark page overlapped its successor: {firstHistoryRange}.");
+            GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS firstPagePartition=true exactPage=true sameVM=true");
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
