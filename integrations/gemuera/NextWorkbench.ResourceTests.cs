@@ -56,7 +56,41 @@ public partial class NextWorkbench
             nativeLoadClearedPrediction = true, naturalErb = true, predictionDidNotAdvance = true, hotReturn = true,
             metrics = _backdropWorkingSet.Stats, physicalGpuVerified = false
         }));
-        return frame;
+        return await TestNativeBackdropAliasAsync(frame);
+    }
+
+    private async Task<NativeFrame> TestNativeBackdropAliasAsync(NativeFrame frame)
+    {
+        var scenes = _backdropProfile!.Scenes;
+        string originalB = scenes["10"];
+        scenes["10"] = scenes["0"];
+        var texture = _localBackdrop.Texture;
+        long uploads = _backdropWorkingSet.Uploads, hotHits = _backdropWorkingSet.HotHits;
+        try
+        {
+            var there = await Act(frame, "88", "NEXT_RESOURCE_B");
+            await WaitForPresentationAsync(there);
+            var timer = Stopwatch.StartNew();
+            do
+            {
+                AssertNative(ReferenceEquals(_localBackdrop.Texture, texture) && !_fallbackBackdrop.Visible &&
+                    liveSameWait(there), "W1_SHARED_BACKDROP: a different scene key flashed fallback for the same PNG.");
+                if (_backdropWorkingSet.HotHits > hotHits) break;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            } while (timer.Elapsed.TotalSeconds < 4);
+            AssertNative(_backdropWorkingSet.HotHits > hotHits && _backdropWorkingSet.Uploads == uploads,
+                "Same backdrop was not revalidated or uploaded unnecessarily.");
+            frame = await Act(there, "", "NEXT_RESOURCE_A");
+            frame = await Act(frame, "", "NEXT_RESOURCE_B_AGAIN");
+            frame = await Act(frame, "", "NEXT_RESOURCE_LOOP_DONE");
+            await AssertBackdropAsync(frame, new Color("#c0382c"));
+            GD.Print("ERATW_SHARED_BACKDROP:PASS sameFile=true noFallback=true sourceRechecked=true sameWait=true");
+            return frame;
+        }
+        finally { scenes["10"] = originalB; }
+
+        bool liveSameWait(NativeFrame f) => NextBridge.Latest is { } live && live.SessionId == f.SessionId &&
+            live.RequestId == f.RequestId && live.Receipt == f.Receipt;
     }
 
     private async Task TestResourceWorkingSetAsync(NativeFrame frame)
