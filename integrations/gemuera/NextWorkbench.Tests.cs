@@ -351,14 +351,21 @@ public partial class NextWorkbench
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_modern.IsVisibleInTree(),
             "Map did not replace reading inside the workbench.");
         var detail = Page("WorldAtlas").FindChild("ExitDetail", true, false) as Label;
+        var overview = Named("AtlasOverviewToggle");
+        AssertNative(!overview.ButtonPressed && !Named("List_river_7").IsVisibleInTree(),
+            "The developer atlas should also begin in the folded view.");
+        Activate(overview);
         Activate(Named("List_river_7"));
         AssertNative(detail?.Text.Contains("当前只查看", StringComparison.Ordinal) == true,
             "First candidate lost its detail.");
         Activate(Named("List_river_bank"));
         AssertNative(detail?.Text.Contains("岸边小路通行未确认", StringComparison.Ordinal) == true,
             "Same destination collapsed two different exit candidates.");
+        Activate(overview);
+        AssertNative(!Named("List_river_7").IsVisibleInTree() && overview.HasFocus(),
+            "Folding the sample atlas did not hide the routes and keep focus.");
         Activate(Named("Map_river_7"));
-        AssertNative(Named("List_river_7").HasFocus() &&
+        AssertNative(overview.ButtonPressed && Named("List_river_7").HasFocus() &&
             detail?.Text.Contains("岸边小路通行未确认", StringComparison.Ordinal) == true,
             "A multi-route map marker selected a route instead of exposing the list.");
         var fallback = Page("WorldAtlas").FindChild("UnresolvedExit_3", true, false) as Label;
