@@ -19,6 +19,7 @@
 | 实现或复核世界、时间、输入和存档 | [运行架构](RUNTIME.md)、[14 组玩法](GAMEPLAY.md) | H、Q |
 | 地图、人物、阅读、立绘、声音与可访问性 | [界面与演出](CLIENT.md)、[玩家旅程](GAMEPLAY.md) | U、S |
 | 角色作者、译者、模组和编辑器 | [工作台与包](CREATION.md)、[编辑器探针](../reports/T03_KOJO_PROBE.md) | K、O |
+| 从一句口上到跨日事件、旧 ERB 编译边界 | [叙事接入提案与借伞验收](NARRATIVE.md) | H、K、U、S、A；沿用现有卡 |
 | 创作 AI、低成本即时演出、NPC 行动与记忆 | [双层 AI](AI.md)、[Web 任务 #42](https://github.com/Derstedt/EraTW-Next/issues/42) | A，和 H/K/UI 约边界 |
 | 平台、实机、分发和社区维护 | [验证 V0–V9](VERIFY.md)、[发行与运营](RELEASE.md) | Q、D、O |
 
