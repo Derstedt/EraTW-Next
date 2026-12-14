@@ -399,6 +399,8 @@ public partial class NextWorkbench : Control
         return text.Append(entry.Text, start, entry.Text.Length - start).ToString();
     }
 
+    private (Guid Session, long ContentEpoch, long FirstLine)? _renderedPassageScope;
+
     private void RenderScreen()
     {
         // Bound visible layout work, not source/history retention.
@@ -410,10 +412,33 @@ public partial class NextWorkbench : Control
             node is not null && lines.Count < 200; node = node.Previous)
             lines.Add((showRoles ? node.Value.RolePreview : null) ?? node.Value.MenuPreview ?? node.Value.Raw);
         lines.Reverse();
-        _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
+        var text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);
+        (Guid Session, long ContentEpoch, long FirstLine)? scope =
+            _shown is { } shown && _screen.First is { } first
+                ? (shown.SessionId, shown.ContentEpoch, first.Value.Sequence) : null;
+        var previous = _transcript.Text;
+        if (text != previous || scope != _renderedPassageScope)
+        {
+            var bar = _transcript.GetVScrollBar();
+            // Godot reinstates following on replacement. Preserve earlier
+            // prose on appends and on redraws of the trailing native line
+            // (for example, its countdown), but not across replaced prose.
+            bool keepPosition = scope is not null && scope == _renderedPassageScope &&
+                bar.IsVisibleInTree() && bar.Value < bar.MaxValue - bar.Page - 1 &&
+                (StablePassagePrefix(previous, text, previous.Length) ||
+                    StablePassagePrefix(previous, text, previous.LastIndexOf('\n')));
+            if (keepPosition) _transcript.ScrollFollowing = false;
+            _transcript.Text = text;
+            if (keepPosition) _transcript.ScrollFollowing = true;
+            _renderedPassageScope = scope;
+        }
         SyncInlinePlaceStrip();
     }
+
+    private static bool StablePassagePrefix(string previous, string next, int length) =>
+        length > 0 && next.Length >= length && (next.Length == length || next[length] == '\n') &&
+        previous.AsSpan(0, length).SequenceEqual(next.AsSpan(0, length));
 
     private void RenderInput()
     {

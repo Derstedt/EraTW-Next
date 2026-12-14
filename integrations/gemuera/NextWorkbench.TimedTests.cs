@@ -42,8 +42,51 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(result);
         AssertNative(result.SessionId == frame.SessionId && result.TimeoutMs <= 0 && !cue.IsVisibleInTree(),
             "Cue leaked past the timer or the native choice did not finish.");
+        result = await TestNativeTimedPassageScrollAsync(result);
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
         GD.Print("ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true nativeFallback=true");
         return result;
+    }
+
+    private async Task<NativeFrame> TestNativeTimedPassageScrollAsync(NativeFrame menu)
+    {
+        var original = await Act(menu, "86", "NEXT_CUE_VISIBLE");
+        await WaitForPresentationAsync(original);
+        var bar = _transcript.GetVScrollBar();
+        async Task SettlePassage()
+        {
+            for (int i = 0; i < 8; i++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        await SettlePassage();
+        bar.Value = bar.MaxValue;
+        _transcript.GrabFocus();
+        using var upPress = new InputEventKey { Keycode = Key.Pageup, Pressed = true };
+        using var upRelease = new InputEventKey { Keycode = Key.Pageup, Pressed = false };
+        GetWindow().PushInput(upPress, true);
+        GetWindow().PushInput(upRelease, true);
+        double before = bar.Value;
+        AssertNative(before > 1 && before < bar.MaxValue - bar.Page - 1 &&
+            NextBridge.Latest?.RequestId == original.RequestId,
+            "The original passage did not start with a keyboard position above the latest text.");
+
+        // The VM publishes more prose strictly from the author's own timer.
+        var renewed = await WaitFor(f => f.SessionId == original.SessionId && f.RequestId != original.RequestId &&
+            f.TimeoutMs == 4000 && Transcript(f).Contains("NEXT_CUE_VISIBLE_RESULT:193", StringComparison.Ordinal));
+        await WaitForPresentationAsync(renewed);
+        await SettlePassage();
+        AssertNative(_transcript.Text.Contains("NEXT_CUE_VISIBLE_RESULT:193", StringComparison.Ordinal) &&
+            Math.Abs(bar.Value - before) < 2,
+            $"TIMED_READING_SCROLL_LOST: original append moved Page Up from {before:0} to {bar.Value:0}.");
+        bar.Value = bar.MaxValue;
+        var done = await Act(renewed, "182", "NEXT_CUE_HIDDEN_RESULT:182");
+        await WaitForPresentationAsync(done);
+        await SettlePassage();
+        AssertNative(bar.Value >= bar.MaxValue - bar.Page - 1 &&
+            done.Receipt?.RequestId == renewed.RequestId,
+            "Reading at the bottom no longer follows new original prose.");
+        GD.Print("ERATW_NATIVE_TIMED_PASSAGE:PASS earlierHeld=true latestFollows=true sameVM=true");
+        return done;
     }
 }
