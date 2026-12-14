@@ -146,5 +146,48 @@ class BudgetQueryTests(unittest.TestCase):
             self.budget.reserve(task="narration", scope=SCOPE, input_bytes=1, output_tokens=1)
 
 
+    def test_contended_reserve_must_be_followed_by_real_quota_denial(self):
+        from tools.ci import measure_budget as measure
+        from tools.ai import budget as module
+
+        def reserve():
+            return self.budget.reserve(task="narration", scope=SCOPE, input_bytes=3000, output_tokens=64)
+
+        for sql, expected in (("BEGIN IMMEDIATE", "begin"), ("BEGIN EXCLUSIVE", "synchronous")):
+            with self.subTest(sql=sql), closing(sqlite3.connect(self.budget.path, isolation_level=None)) as holder:
+                holder.execute(sql)
+                try:
+                    with self.assertRaises(ProviderFailure) as failure:
+                        reserve()
+                    evidence = measure._mixed_failure(failure.exception, module, "reserve")
+                    self.assertEqual(evidence["prewrite_busy"], expected)
+                finally:
+                    holder.rollback()
+        sent = reserve()
+        self.budget.dispatch(sent["id"])
+        baseline = measure._mixed_ledger(self.budget, history=0)
+        probes = []
+        def check_denial(worker):
+            probes.append(worker)
+            with self.assertRaisesRegex(ProviderFailure, "^shared_budget$") as failure:
+                reserve()
+            return measure._mixed_failure(failure.exception, module, "reserve")
+
+        raw = [evidence, {"status": "sent"}]
+        followup = measure._mixed_decision(raw, lambda: measure._mixed_ledger(self.budget, history=0), check_denial)
+        self.assertEqual(followup, {"worker": "before", "status": "shared_budget"})
+        self.assertEqual(probes, ["before"])
+        self.assertEqual(measure._mixed_ledger(self.budget, history=0), baseline)
+        self.assertEqual(raw[0]["status"], "shared_budget_unavailable")
+
+        for unproven in ({"status": "shared_budget_unavailable"},
+                         {**evidence, "phase": "dispatch"}, {"status": "sent"}):
+            with self.subTest(unproven=unproven), self.assertRaises(AssertionError):
+                measure._mixed_decision([unproven, {"status": "sent"}], lambda: baseline, check_denial)
+        with self.assertRaises(AssertionError):
+            measure._mixed_decision(raw, lambda: baseline, lambda _: {"status": "shared_budget_unavailable"})
+        self.assertEqual(probes, ["before"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ from contextlib import closing
 import hashlib
 import importlib.util
 import json
+import linecache
 import math
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.ai import budget as current
+from tools.ai.providers import ProviderFailure
 
 BASELINE = "8bef013457048cc4d0d201f0dab5c7c686ba1d36"
 BASELINE_HASH = "df2dc00b6e3b9fe2d4e66e970528034645b80202614c9ef60b31ecee5d936a16"
@@ -129,6 +131,74 @@ def compatibility(folder, old):
 
 
 
+def _mixed_failure(error, module, phase):
+    cause = error.__cause__
+    evidence = {"status": str(error), "phase": phase, "prewrite_busy": None}
+    if not isinstance(cause, sqlite3.Error):
+        return evidence
+    evidence.update(sqlite_code=cause.sqlite_errorcode, sqlite_name=cause.sqlite_errorname)
+    frame = cause.__traceback__
+    if frame is None:
+        return evidence
+    while frame.tb_next:
+        frame = frame.tb_next
+    if (evidence["status"] == "shared_budget_unavailable" and phase == "reserve"
+            and cause.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            and frame.tb_frame.f_code is module.SharedBudget._transaction.__wrapped__.__code__):
+        # These exact statements precede account access and all row writes.
+        line = linecache.getline(frame.tb_frame.f_code.co_filename, frame.tb_lineno).strip()
+        evidence["prewrite_busy"] = {'con.execute("PRAGMA synchronous=FULL")': "synchronous",
+                                     'con.execute("BEGIN IMMEDIATE")': "begin"}.get(line)
+    return evidence
+
+
+def _mixed_worker(module, path, *, reserve_only=False):
+    budget = module.SharedBudget(path, "mixed-processes", clock=lambda: 200)
+    print("ready", flush=True)
+    if sys.stdin.readline().strip() != "go":
+        raise RuntimeError("missing start signal")
+    phase = "reserve"
+    try:
+        receipt = budget.reserve(task="narration", scope=SCOPE, input_bytes=3000, output_tokens=64)
+        if reserve_only:
+            return {"status": "unexpected-reserved"}
+        phase = "dispatch"
+        budget.dispatch(receipt["id"])
+        return {"status": "sent"}
+    except ProviderFailure as error:
+        return _mixed_failure(error, module, phase)
+
+
+def _mixed_ledger(budget, *, history=10000):
+    with closing(sqlite3.connect(budget.path.as_uri() + "?mode=ro", uri=True)) as con:
+        rows = con.execute("SELECT * FROM reservations ORDER BY id").fetchall()
+    active = [row for row in rows if row[4] == 200]
+    assert len(rows) == history + 1 and len(active) == 1, "mixed ledger row count"
+    assert active[0][1:] == (budget.account, "narration", SCOPE, 200, 200, "sent",
+                             3000, 64, 64, None), "mixed ledger sent receipt"
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def _mixed_decision(raw, ledger, check_denial):
+    outcomes = [entry["status"] for entry in raw]
+    if sorted(outcomes) == ["sent", "shared_budget"]:
+        ledger()
+        return None
+    assert sorted(outcomes) == ["sent", "shared_budget_unavailable"], raw
+    loser = outcomes.index("shared_budget_unavailable")
+    failed = raw[loser]
+    assert failed.get("phase") == "reserve" and failed.get("prewrite_busy") in ("begin", "synchronous"), raw
+    # A prewrite BUSY is not a quota denial. Only after both original children
+    # exit, prove the immutable worker really denies the same attempted reserve.
+    # No dispatch, failed commit, ambiguous error or HTTP request is retried.
+    before = ledger()
+    worker = ("before", "after")[loser]
+    result = check_denial(worker)
+    assert result["status"] == "shared_budget", (raw, result)
+    assert ledger() == before, "explicit quota refusal changed the mixed ledger"
+    return {"worker": worker, "status": result["status"]}
+
+
 def mixed_processes(folder, baseline_path):
     """Actual old/new budget workers, not an HTTP or native-game simulation."""
     path = folder/"mixed-processes.sqlite"
@@ -138,45 +208,44 @@ def mixed_processes(folder, baseline_path):
     code = """import json,sys
 from pathlib import Path
 from tools.ai import budget as current
-from tools.ai.providers import ProviderFailure
-from tools.ci.measure_budget import load_baseline
+from tools.ci.measure_budget import load_baseline, _mixed_worker
 module=load_baseline(Path(sys.argv[1])) if sys.argv[3]=='before' else current
-b=module.SharedBudget(Path(sys.argv[2]),'mixed-processes',clock=lambda:200)
-print('ready',flush=True)
-if sys.stdin.readline().strip()!='go': raise RuntimeError('missing start signal')
-try:
- r=b.reserve(task='narration',scope='0'*64,input_bytes=3000,output_tokens=64)
- b.dispatch(r['id'])
- print(json.dumps({'status':'sent'}),flush=True)
-except ProviderFailure as e:
- print(json.dumps({'status':str(e)}),flush=True)
+print(json.dumps(_mixed_worker(module, Path(sys.argv[2]), reserve_only=sys.argv[4]=="reserve-only")),flush=True)
 """
-    children = [subprocess.Popen([sys.executable, "-c", code, str(baseline_path), str(path), version],
-                    cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for version in ("before", "after")]
-    try:
-        # Signal both workers before awaiting either result.
-        for child in children:
-            child.stdin.write("go\n")
-            child.stdin.close()
-            child.stdin = None
-        outcomes = []
-        for child in children:
-            stdout, stderr = child.communicate(timeout=15)
-            assert child.returncode == 0 and not stderr.strip(), stderr
-            ready, result = stdout.splitlines()
-            assert ready == "ready"
-            outcomes.append(json.loads(result)["status"])
-        assert sorted(outcomes) == ["sent", "shared_budget"], outcomes
-        state = budget.status()["charged_or_reserved"]
-        assert state["calls"] == state["unresolved"] == 1
-        return {"exact_old_new_processes": 2, "outcomes": outcomes,
-                "retained_allowance": state, "http_or_cloud_requests": 0}
-    finally:
-        for child in children:
-            if child.poll() is None:
-                child.kill()
-            child.communicate()
+    def race(*versions, reserve_only=False):
+        children = []
+        try:
+            for version in versions:
+                children.append(subprocess.Popen(
+                    [sys.executable, "-c", code, str(baseline_path), str(path), version,
+                     "reserve-only" if reserve_only else "reserve-and-dispatch"],
+                    cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            # Release all contenders before awaiting any result.
+            for child in children:
+                child.stdin.write("go\n")
+                child.stdin.close()
+                child.stdin = None
+            results = []
+            for child in children:
+                stdout, stderr = child.communicate(timeout=15)
+                assert child.returncode == 0 and not stderr.strip(), stderr
+                ready, result = stdout.splitlines()
+                assert ready == "ready"
+                results.append(json.loads(result))
+            return results
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate()
+
+    raw = race("before", "after")
+    followup = _mixed_decision(raw, lambda: _mixed_ledger(budget), lambda version: race(version, reserve_only=True)[0])
+    state = budget.status()["charged_or_reserved"]
+    assert state["calls"] == state["unresolved"] == 1
+    return {"exact_old_new_processes": 2, "outcomes": [entry["status"] for entry in raw],
+            "worker_evidence": dict(zip(("before", "after"), raw)), "post_exit_refusal": followup,
+            "retained_allowance": state, "http_or_cloud_requests": 0}
 
 
 def run(baseline_path, samples):
