@@ -20,7 +20,7 @@ internal sealed partial class EmueraConsole
     // Hooks capture values only. Journal append cannot call Godot or wait for a
     // consumer, including when deleteLine is nested under addDisplayLine's lock.
     private void NextRecord(string kind, string text = "", int count = 0, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
     {
         if (!NextBridge.IsRecording) return;
         // Boot-time clear happens before Process.State exists. Preserve that
@@ -29,7 +29,7 @@ internal sealed partial class EmueraConsole
         var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.CurrentLine : null;
         NextBridge.Record(kind, text, count, new NativeSource(
             code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
-            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line);
+            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line, menuBreaks: menuBreaks);
     }
 
     private void NextRecordLine(ConsoleDisplayLine line)
@@ -39,13 +39,36 @@ internal sealed partial class EmueraConsole
             string text = LineText(line);
             var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
             NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
-                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null);
+                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null,
+                menuBreaks: NextMenuBreaks(line));
             NativeRegion.Printed(text);
         }
     }
 
     private static string LineText(ConsoleDisplayLine line) =>
         string.Concat(line.Buttons.SelectMany(b => b.StrArray).Select(p => p.Str ?? ""));
+
+    private static ImmutableArray<int>? NextMenuBreaks(ConsoleDisplayLine line)
+    {
+        if (line.Buttons.Length < 2) return null;
+        ImmutableArray<int>.Builder? breaks = null;
+        int offset = 0;
+        foreach (var button in line.Buttons)
+        {
+            int length = 0;
+            foreach (var part in button.StrArray)
+            {
+                if (part is not ConsoleStyledString) return null;
+                length += part.Str?.Length ?? 0;
+            }
+            if (length == 0) continue;
+            // A mixed line or a wrapped button is authored layout, not a menu row we may split.
+            if (!button.IsButton || button.NextFragmentGroup is not null) return null;
+            if (offset > 0) (breaks ??= ImmutableArray.CreateBuilder<int>()).Add(offset);
+            offset += length;
+        }
+        return breaks?.ToImmutable();
+    }
 
     internal NativeFrame NextCapture(Guid session, long revision)
     {

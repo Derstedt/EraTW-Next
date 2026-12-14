@@ -40,6 +40,9 @@ internal sealed record NativeEvent(
     public ImmutableArray<KojoSpan>? KojoSpans { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeLineShape? Line { get; init; }
+    // Optional UTF-16 offsets in Text; only the current modern reading surface uses them.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<int>? MenuBreaks { get; init; }
 }
 
 internal sealed record NativeInputReceipt(Guid SessionId, long RequestId, long Revision,

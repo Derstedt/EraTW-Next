@@ -69,14 +69,15 @@ internal sealed class PresentationJournal : IDisposable
 
     public NativeEvent Append(string kind, string text = "", int count = 0,
         NativeSource? source = null, NativeFrame? state = null, KojoTrace? kojo = null,
-        System.Collections.Immutable.ImmutableArray<KojoSpan>? spans = null, NativeLineShape? line = null)
+        System.Collections.Immutable.ImmutableArray<KojoSpan>? spans = null, NativeLineShape? line = null,
+        System.Collections.Immutable.ImmutableArray<int>? menuBreaks = null)
     {
         lock (_gate)
         {
             if (_fault is not null) throw new IOException("Journal previously failed.", _fault);
             var writer = _writer ?? throw new InvalidOperationException("Journal is closed for writing.");
             var entry = new NativeEvent(SessionId, checked(_count + 1), kind, text, count, source, state)
-                { Kojo = kojo, KojoSpans = spans, Line = line };
+                { Kojo = kojo, KojoSpans = spans, Line = line, MenuBreaks = menuBreaks };
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(entry);
             long offset = writer.Position;
             try

@@ -342,7 +342,8 @@ ADDCHARA 0"""
             size = "1280x720" if flag.startswith("--next-w1-reload-test=") else "720x600"
             captures = ["--next-w1-capture-dir=" + str(capture_dir)] if (
                 capture_dir is not None and flag == "--next-w1-movement-test") else []
-            completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures],
+            control = ["--next-control=" + str(root / "control.json")] if flag == "--next-w1-movement-test" else []
+            completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures, *control],
                                        cwd=project, env=run_env, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
@@ -355,6 +356,9 @@ ADDCHARA 0"""
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
+            if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
+                                   for line in completed.stdout.splitlines()):
+                raise RuntimeError("Missing private journal/local history boundary evidence.")
             if flag == "--next-w1-movement-test" and not any(
                 line.startswith("ERATW_W1_WARM_RESTORE:PASS ") for line in completed.stdout.splitlines()
             ):

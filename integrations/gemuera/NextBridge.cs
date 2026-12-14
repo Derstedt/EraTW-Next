@@ -55,10 +55,10 @@ internal static class NextBridge
 
     public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
         NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
     {
         if (IsRecording)
-            Journal!.Append(kind, text, count, source, state, kojo, spans, line);
+            Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
