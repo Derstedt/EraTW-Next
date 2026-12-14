@@ -49,6 +49,30 @@ class ImageAuditTests(unittest.TestCase):
         self.assertEqual(2, result["rectangle_checks"]["in-bounds"])
         self.assertEqual(1, result["rectangle_checks"]["outside-image-runtime-clipping-unverified"])
 
+    def test_reports_membership_drift_without_losing_other_images(self):
+        source = self.game / "resources" / "still.png"
+        (source.parent / "added.png").write_bytes(source.read_bytes())
+        source.unlink()
+        # Re-open exactly as the CLI does: the live bundle sees the new set,
+        # but the immutable SQLite catalog still describes the old one.
+        refreshed = Catalog(self.database)
+        try:
+            result, details = audit(refreshed, decode_images=True)
+            images = details["images"]
+            self.assertEqual("failed", images["resources/added.png"]["stage"])
+            self.assertEqual("failed", images["resources/still.png"]["stage"])
+            self.assertIn("not in the catalog", images["resources/added.png"]["message"])
+            self.assertIn("missing from the bundle", images["resources/still.png"]["message"])
+            self.assertEqual("decoded", images["resources/animated.gif"]["stage"])
+            self.assertEqual({"decoded": 1, "failed": 3}, result["raster_decoding"])
+            self.assertEqual(2, result["decoded_frames"])
+            self.assertEqual(4, result["raster_files"])
+            # No decode request remains an inventory of currently present files.
+            inventory, _ = audit(refreshed)
+            self.assertEqual({"not-run": 3}, inventory["raster_decoding"])
+        finally:
+            refreshed.close()
+
     def test_modified_image_fails_revision_validation(self):
         (self.game / "resources/still.png").write_bytes(b"changed")
         result, details = audit(self.c, decode_images=True)
