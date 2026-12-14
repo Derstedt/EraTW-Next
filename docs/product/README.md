@@ -2,7 +2,7 @@
 
 > [找任务与认领](WORK.md) · [GitHub 实时看板](https://github.com/Derstedt/EraTW-Next/issues) · [继承既有移植](BASELINE.md) · [验证手册](VERIFY.md) · [正式放行单](RELEASE.md)
 
-**提案 · 2026-12-13 · [#43](https://github.com/Derstedt/EraTW-Next/issues/43)**。这里写目标、责任和完成条件，不是当前版本的功能广告。状态只回填 Issue／PR。本案细化[项目章程](../PROJECT_CHARTER.md)、[原实施计划](../IMPLEMENTATION_PLAN.md)与[内容迁移案](https://github.com/Derstedt/EraTW-Next/blob/2d2c5a6417a52478994c4bc7f17a776ca72b85e4/docs/CONTENT_MIGRATION_PLAN.md)，不替代 [#1 基准与热修](https://github.com/Derstedt/EraTW-Next/issues/1)、[#2 三份契约](https://github.com/Derstedt/EraTW-Next/issues/2) 或维护者批准的决策。
+**提案 · 2026-12-13 · [#43](https://github.com/Derstedt/EraTW-Next/issues/43)**。这里写目标、责任和完成条件，不是当前版本的功能广告。状态只回填 Issue／PR。本案细化[项目章程](../PROJECT_CHARTER.md)、[拆分与接续方法](../IMPLEMENTATION_PLAN.md)与[内容迁移案](https://github.com/Derstedt/EraTW-Next/blob/2d2c5a6417a52478994c4bc7f17a776ca72b85e4/docs/CONTENT_MIGRATION_PLAN.md)，不替代 [#1 基准与热修](https://github.com/Derstedt/EraTW-Next/issues/1)、[#2 三份契约](https://github.com/Derstedt/EraTW-Next/issues/2) 或维护者批准的决策。
 
 **目标**：玩家能在无网、无模型时玩完整的已声明目标版本；作者能用原生 ERB 持续创作、验证和维护；需要时增加表现、自由交流与受规则约束的主动行为。支持范围必须可测、可退、可由下一位维护者接手。
 
@@ -15,7 +15,7 @@
 | 要做的事 | 先读 | 找哪些卡 |
 | --- | --- | --- |
 | 第一次贡献、协调并行开发 | [新人入口](../ONBOARDING.md)、[协作 SOP](../COLLABORATION_SOP.md)、[任务表](WORK.md) | B、D、O；先确认已有负责人 |
-| 证明不丢现有进度、准备集成 | [继承清单](BASELINE.md)、[术语](CONTEXT.md) | B、Q |
+| 证明不丢现有进度、准备集成 | [继承清单](BASELINE.md)、[候选接续手册](CANDIDATES.md)、[术语](CONTEXT.md) | B、Q |
 | 实现或复核世界、时间、输入和存档 | [运行架构](RUNTIME.md)、[14 组玩法](GAMEPLAY.md) | H、Q |
 | 地图、人物、阅读、立绘、声音与可访问性 | [界面与演出](CLIENT.md)、[玩家旅程](GAMEPLAY.md) | U、S |
 | 角色作者、译者、模组和编辑器 | [工作台与包](CREATION.md)、[编辑器探针](../reports/T03_KOJO_PROBE.md) | K、O |
