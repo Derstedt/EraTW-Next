@@ -941,7 +941,22 @@ public partial class NextWorkbench
                 _worldRoster.TargetText.Contains("Gardener", StringComparison.Ordinal) &&
                 _worldStatus.Text == confirmedTarget + "：Gardener。",
                 "Target change was not an authoritative one-time native choice.");
-            AssertNative(gardenerButton.Text.StartsWith("互动目标 · 查看中 · Gardener", StringComparison.Ordinal) &&
+            var initialRosterSize = GetWindow().Size;
+            foreach (var viewport in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+            {
+                GetWindow().Size = viewport;
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                float labelWidth = gardenerButton.GetThemeFont("font").GetStringSize(gardenerButton.Text,
+                    HorizontalAlignment.Left, -1, gardenerButton.GetThemeFontSize("font_size")).X;
+                float contentWidth = gardenerButton.Size.X - gardenerButton.GetThemeStylebox("normal").GetMinimumSize().X;
+                AssertNative(labelWidth <= contentWidth &&
+                    gardenerButton.Text.StartsWith("目标/查看 · Gardener", StringComparison.Ordinal) &&
+                    gardenerButton.TooltipText == "Gardener · 互动目标、查看中",
+                    $"ROSTER_NAME_CLIPPED: the selected/target name is not readable at {viewport}: {labelWidth:0} > {contentWidth:0}.");
+            }
+            GetWindow().Size = initialRosterSize;
+            GD.Print("ERATW_W1_ROSTER_NAME:PASS twoSizes=true nameFits=true statesPreserved=true");
+            AssertNative(gardenerButton.Text.Contains("Gardener", StringComparison.Ordinal) &&
                 gardenerButton.AccessibilityDescription == "互动目标、查看中",
                 "The authoritative target and the inspection could not coexist on one visible row.");
             AssertNative(relation!.Text.Contains("信任：7", StringComparison.Ordinal),

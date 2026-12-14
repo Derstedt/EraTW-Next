@@ -251,14 +251,17 @@ public partial class NextPeoplePanel : VBoxContainer
         bool viewed = person.Id == InspectedId;
         bool target = person.Id == _nativeTarget;
         string name = person.Role is { Length: > 0 } role ? $"{person.Name}  ·  {role}" : person.Name;
-        // Keep both meanings readable even when the original name is long.
-        // The control is still a single read-only inspection button.
+        // Two full prefixes hid even an ordinary name in the wide roster.
+        // The short visible cue keeps the row a single read-only button;
+        // the complete name and both meanings remain available to assistive tech.
         var prefix = NamesakePrefix(person);
-        var label = prefix + (target ? "互动目标 · " : "") + (viewed ? "查看中 · " : "") + name;
+        var state = target && viewed ? "目标/查看 · " : target ? "互动目标 · " : viewed ? "查看中 · " : "";
+        var detail = target ? (viewed ? "互动目标、查看中" : "互动目标") : viewed ? "查看中" : "";
+        var label = prefix + state + name;
         if (row.Text != label) row.Text = label;
+        row.TooltipText = detail.Length == 0 ? prefix + name : $"{prefix}{name} · {detail}";
         row.AccessibilityName = "查看 " + prefix + name;
-        row.AccessibilityDescription = target ? (viewed ? "互动目标、查看中" : "互动目标")
-            : viewed ? "查看中" : "";
+        row.AccessibilityDescription = detail;
     }
 
     private void RefreshDetails()
