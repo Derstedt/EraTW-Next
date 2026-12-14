@@ -273,6 +273,7 @@ class Session:
                   "Expected one explicitly displayed native choice: " + value)
         reply = self.client.submit(frame, value)
         self.report["inputs"].append({"SessionId": frame["SessionId"], "RequestId": frame["RequestId"],
+                                     "Revision": frame["Revision"], "DecisionId": frame["DecisionId"],
                                      "value": value, "queued": reply.get("queued")})
         check(reply.get("queued") is True, "Input not queued; unknown delivery is never retried")
 
@@ -280,6 +281,8 @@ class Session:
         before = snapshot(current)
         reply = self.client.submit(old, value)
         self.report["inputs"].append({"negative": "old-native-identity", "value": value,
+                                     "SessionId": old["SessionId"], "RequestId": old["RequestId"],
+                                     "Revision": old["Revision"], "DecisionId": old["DecisionId"],
                                      "queued": reply.get("queued")})
         check(reply.get("queued") is False, "Old or duplicate input was accepted")
         reread = self.client.observe()["frame"]
@@ -469,6 +472,7 @@ def run(project: Path, report: dict) -> None:
 
             session.send(frame, "610")
             shop = session.wait(at("SHOW_SHOP"), frame)
+            note(report, "refusal-confirm", shop, settled)
             session.send(shop, "1")
             denied = session.wait(lambda f: f.get("FunctionName") == "COM610" and
                                   any("W2_BUY_DENIED" in line for line in f.get("Lines", [])), shop)
