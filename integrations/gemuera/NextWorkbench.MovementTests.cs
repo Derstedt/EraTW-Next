@@ -748,6 +748,42 @@ public partial class NextWorkbench
                 await TestW1WithdrawnAtlasFocusAsync(first.SessionId);
                 await TestW1ExpiredExitAsync(first.SessionId);
             }
+            var handoffSize = GetWindow().Size;
+            foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+            {
+                await ResizeReadingFixtureAsync(size);
+                EmueraThread.instance.Input("400", true);
+                var mixed = await WaitFor(f => f.SessionId == first.SessionId &&
+                    f.FunctionName == "COM400" && f.TimeoutMs > 0 &&
+                    f.Region?.Candidates.Count(c => c.Kind == "exit" && !c.Unambiguous) == 2);
+                await WaitForPresentationAsync(mixed);
+                PressW1Button(W1Button("WorldOpen"));
+                var handoff = FindChild("AtlasResolveOriginalMenu", true, false) as Button;
+                var safe = mixed.Region!.Candidates.Single(c => c.Value == "22");
+                AssertNative(handoff is { } && handoff.IsVisibleInTree() && !handoff.Disabled &&
+                    W1Button($"List_native_{safe.ChoiceIndex}").IsVisibleInTree() && !_depart.IsVisibleInTree(),
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: unresolved original routes have no nearby native menu while the safe route remains available.");
+                var before = NextBridge.Latest!;
+                PressW1Button(handoff!);
+                var after = NextBridge.Latest!;
+                AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
+                    _inlineToggle.Disabled && after.SessionId == before.SessionId &&
+                    after.DecisionId == before.DecisionId && after.Receipt == before.Receipt &&
+                    after.Region?.Current?.Room == before.Region?.Current?.Room,
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff consumed the timed route or bypassed native ownership.");
+                await WaitForFreshW1TimedMapAsync(mixed);
+                EmueraThread.instance.Input("100", true); // Explicit original Back, never auto-selected.
+                var back = await WaitFor(f => f.SessionId == mixed.SessionId && f.RequestId > mixed.RequestId &&
+                    f.FunctionName == "MENU" && f.Receipt is { Value: "100", Outcome: "handled" });
+                await WaitForPresentationAsync(back);
+                PressW1Button(_inlineToggle);
+                AssertNative(_worldPage == WorldPage.Atlas && _worldHeading.HasFocus() && !_depart.IsVisibleInTree() &&
+                    NextBridge.Latest?.Receipt == back.Receipt && back.Region?.Current?.Room == before.Region?.Current?.Room,
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: explicit native Back did not restore a safe atlas without selecting a route.");
+                PressW1Button(_worldBack);
+            }
+            await ResizeReadingFixtureAsync(handoffSize);
+            GD.Print("ERATW_W1_AMBIGUOUS_EXIT_HANDOFF:PASS nativeOwner=true noAutomaticInput=true explicitBack=true twoSizes=true");
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
