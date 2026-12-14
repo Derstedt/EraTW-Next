@@ -11,9 +11,11 @@ return 2. Synthetic audit context never claims native acceptance. Runtime
 records additionally require --reference-sha256 and --candidate-sha256, the
 canonical document_digest of each separately reviewed capture; computing hashes
 of unreviewed inputs is NOT trust. Only the reviewed original W2 mapping is supported; A/B stay blocked.
-The fixed producer's 28 observations omit the second SHOW_SHOP confirmation.
-A complete comparison needs that independently captured `refusal-confirm` frame;
-our 29-frame synthetic tests add it explicitly, never fill it into real reports.
+Older 28-observation reports omit the second SHOW_SHOP confirmation. Current
+reports must include that independently captured `refusal-confirm` frame and
+all four input identity fields, including rejected stale attempts. Missing older
+evidence returns 2; no fields are filled from waits or receipts. Identity values
+are bound within each recording, never compared directly between engines.
 """
 from __future__ import annotations
 
@@ -726,6 +728,20 @@ class W2Projection:
                 item["RequestId"] = ranks[item["RequestId"]]
 
 
+    def _bound_input(self, item: dict, frame: dict, path: str, reason: str) -> tuple[str, int]:
+        # Presence, type and equality are distinct checks: True/1.0 must not
+        # impersonate an integer revision. A valid digest does not prove binding.
+        members(item, "SessionId RequestId Revision DecisionId", path)
+        identity = self.identity(item["SessionId"], item["RequestId"], path)
+        if identity != (frame["SessionId"], frame["RequestId"]):
+            raise EvidenceError(path, reason, "the captured semantic wait")
+        revision = number(item["Revision"], path + ".Revision")
+        decision = nonempty(item["DecisionId"], path + ".DecisionId")
+        for key, actual in (("Revision", revision), ("DecisionId", decision)):
+            if actual != frame[key]:
+                raise EvidenceError(path + "." + key, reason, frame[key], actual)
+        return identity  # Only the existing session-local rank enters comparison.
+
     def _read_inputs(self, stages: dict, bound_frames: dict) -> None:
         # Match the complete original route by the observed wait's identity.
         # A queued flag is transport evidence only, never a settled outcome.
@@ -752,23 +768,17 @@ class W2Projection:
                         raise EvidenceError(p, "stale-input-evidence-missing", "explicit old-identity trial")
                     if queued:
                         raise EvidenceError(p + ".queued", "stale-input-was-accepted", False, queued)
-                    # The original producer omits negative identity fields. Do
-                    # not invent them. If supplied, both must bind the actual
-                    # stale wait, not the current wait or a different process.
-                    if "SessionId" in item or "RequestId" in item:
-                        members(item, "SessionId RequestId", p)
-                        old = stages[old_stage]
-                        if self.identity(item["SessionId"], item["RequestId"], p) != (old["SessionId"], old["RequestId"]):
-                            raise EvidenceError(p, "stale-trial-identity-mismatch", "the observed stale wait")
+                    # Current producer records the attempted old envelope, not
+                    # the current wait. Older omissions remain missing evidence.
+                    self._bound_input(item, stages[old_stage], p, "stale-trial-identity-mismatch")
                     self.inputs.append({"stage": stage, "value": value, "queued": False,
                                         "negative": True, "RequestId": None})
                     continue
                 if "negative" in item:
                     raise EvidenceError(p, "submission-replaced-by-negative-trial", "actual current submission")
-                members(item, "SessionId RequestId", p)
-                identity = self.identity(item["SessionId"], item["RequestId"], p)
                 frame = stages[stage]
-                if identity != (frame["SessionId"], frame["RequestId"]) or identity not in bound_frames:
+                identity = self._bound_input(item, frame, p, "submission-not-bound-to-semantic-wait")
+                if identity not in bound_frames:
                     raise EvidenceError(p, "submission-not-bound-to-semantic-wait", "current stage's captured wait")
                 if not queued:
                     raise EvidenceError(p + ".queued", "submission-not-accepted", True, queued)

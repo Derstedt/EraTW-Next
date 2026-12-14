@@ -244,8 +244,8 @@ def synthetic_w2(role):
     """Explicit original frame fixtures, NOT a recorder, ERB interpreter or VM run.
 
     Reuse the existing producer's watch dictionary and documented checkpoints.
-    Add the second SHOW_SHOP confirmation observation which its current report
-    omits. The comparator must not invent that wait in a real capture.
+    Include the current producer's second SHOW_SHOP confirmation and complete
+    input envelopes. These remain synthetic, never repairs to a real capture.
     """
     from tools.ci import w2_day as w2
     from tools.compat.w1_compare import W2_STAGES, W2_UNITS, w2_fixture_sources
@@ -317,15 +317,22 @@ def synthetic_w2(role):
                 {**watch, "Available": True, "Value": state[watch["Key"]], "Error": None} for watch in w2.WATCHES]},
             "Region": {"Status": "observed", "ProfileId": w2.PROFILE, "Current": position(state),
                        "Action": action, "Movement": None}}})
-    # Exact original input route. The two explicit old-identity negative trials
-    # have no SessionId/RequestId in the existing producer, and are not replayed.
+    # Exact original route. Current producer includes all four identity fields
+    # on both admitted inputs and rejected old attempts; negatives are not replayed.
     route = [(0,"710"),(1,"500"),(2,"1"),(3,"300"),(4,""),(5,"610"),(6,"1"),(7,""),
              (None,"1"),(8,"610"),(9,"1"),(10,""),(11,"600"),(12,"1"),(13,"611"),(14,""),
              (15,"402"),(16,"1"),(17,""),(19,"711"),(20,"1"),(None,"402"),(21,"500"),
              (22,"2"),(23,"611"),(24,""),(25,"402"),(26,"1"),(27,"")]
-    inputs = [{"negative": "old-native-identity", "value": value, "queued": False} if i is None else
-              {"SessionId": frames[i]["frame"]["SessionId"], "RequestId": request(i), "value": value, "queued": True}
-              for i, value in route]
+    inputs = []
+    for i, value in route:
+        # The two rejected attempts refer to the first shop and the pre-exit
+        # morning, not the second shop or the restored session respectively.
+        bound = (6 if value == "1" else 18) if i is None else i
+        item = {k: frames[bound]["frame"][k] for k in ("SessionId", "RequestId", "Revision", "DecisionId")}
+        item.update(value=value, queued=i is not None)
+        if i is None:
+            item["negative"] = "old-native-identity"
+        inputs.append(item)
     report = {"sourceBaseline": w2.BASE, "sourceHashes": w2_fixture_sources(), "actualVm": False,
               "status": "passed", "observations": frames, "inputs": inputs,
               "processes": [{"number": i, "pid": offset + i, "exitCode": 0, "forced": False,
@@ -519,6 +526,90 @@ class W2CompareTests(unittest.TestCase):
             outcome = compare_documents(a, b)
             self.assertEqual([e["reason"] for e in outcome["evidence_errors"]],
                              ["stale-input-was-accepted", "shop-confirmation-unverified"])
+
+    def test_full_input_identity_is_required_and_bound_within_each_record(self):
+        from tools.compat.w1_compare import W2Projection, W2_REJECTIONS
+
+        def attempt(doc, stage, negative):
+            frames = {row["stage"]: row["frame"] for row in doc["observations"]}
+            bound = frames[W2_REJECTIONS[stage][0] if negative else stage]
+            return next(item for item in doc["inputs"]
+                        if bool(item.get("negative")) == negative and
+                        (item["SessionId"], item["RequestId"]) ==
+                        (bound["SessionId"], bound["RequestId"]))
+
+        # Both existing original-synthetic audit contexts reach projection. The
+        # candidate has different local revisions/decisions, not shared tokens.
+        for side, doc in (("reference", self.reference), ("candidate", self.candidate)):
+            self.assertEqual(len(W2Projection(doc, side).inputs), len(doc["inputs"]))
+        self.assertEqual(compare_documents(self.reference, self.candidate)["exit_code"], 0)
+        cases = []
+        for stage, negative in (("refusal-confirm", False), ("restored-yesterday", False),
+                                ("purchase-settled", True), ("restored-yesterday", True)):
+            for key in ("Revision", "DecisionId"):
+                for mode in ("wrong", "missing"):
+                    cases.append((stage, negative, key, mode))
+        cases.extend((stage, True, "identity", "missing")
+                     for stage in ("purchase-settled", "restored-yesterday"))
+        cases += [("refusal-confirm", False, "Revision", "float"),
+                  ("restored-yesterday", True, "Revision", "bool")]
+
+        with tempfile.TemporaryDirectory(prefix="h06 envelope 中文 ") as tmp:
+            ref, cand = Path(tmp) / "reference.json", Path(tmp) / "candidate.json"
+            for stage, negative, key, mode in cases:
+                a, b = deepcopy(self.reference), deepcopy(self.candidate)
+                expected_reason = ("stale-trial-identity-mismatch" if negative else
+                                   "submission-not-bound-to-semantic-wait")
+                for doc in (a, b):
+                    item = attempt(doc, stage, negative)
+                    if mode == "missing":
+                        for field in (("SessionId", "RequestId", "Revision", "DecisionId")
+                                      if key == "identity" else (key,)):
+                            item.pop(field)
+                        expected_reason = "required-field-missing"
+                    elif mode == "float":
+                        item[key] = float(item[key])  # Equal numerically, wrong JSON type.
+                        expected_reason = "value-type-or-evidence-missing"
+                    elif mode == "bool":
+                        item[key] = True
+                        expected_reason = "value-type-or-evidence-missing"
+                    else:
+                        item[key] = item[key] + 100 if key == "Revision" else "wrong PRIVATE decision"
+                with self.subTest(stage=stage, negative=negative, key=key, mode=mode):
+                    # A stale digest is a different boundary. Rebind only the
+                    # explicit SYNTHETIC mutations to reach semantic validation;
+                    # this is not a native trust-signing or audit helper.
+                    digest_error = compare_documents(a, b)
+                    self.assertEqual(digest_error["exit_code"], 2)
+                    self.assertEqual(digest_error["reason"], "recording-binding-mismatch")
+                    reseal_w2(a); reseal_w2(b)
+                    for left, right, sides in ((a, b, ["reference", "candidate"]),
+                            (a, self.candidate, ["reference"]), (self.reference, b, ["candidate"])):
+                        outcome = compare_documents(left, right)
+                        self.assertEqual(outcome["exit_code"], 2, outcome)
+                        self.assertIsNone(outcome["first_difference"])
+                        self.assertFalse(outcome["context"]["comparison_performed"])
+                        self.assertEqual([(e["input"], e["stage"], e["reason"])
+                                          for e in outcome["evidence_errors"]],
+                                         [(side, stage, expected_reason) for side in sides])
+                        suffix = "SessionId" if key == "identity" else key
+                        self.assertTrue(all(e["path"].endswith("." + suffix)
+                                            for e in outcome["evidence_errors"]))
+                    # Four representative actual two-file invocations; the rest
+                    # share the parameterized API path, not a new test framework.
+                    if key == "Revision" and mode in ("wrong", "missing") and (
+                            (stage == "refusal-confirm" and not negative) or
+                            (stage == "restored-yesterday" and negative)):
+                        ref.write_text(json.dumps(a), encoding="utf-8")
+                        cand.write_text("ERATW_W2:PASS " + json.dumps(b), encoding="utf-8")
+                        before = ref.read_bytes(), cand.read_bytes()
+                        run = subprocess.run([sys.executable, str(SCRIPT), str(ref), str(cand)],
+                                             capture_output=True, text=True)
+                        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                        self.assertEqual(json.loads(run.stdout), compare_documents(a, b))
+                        self.assertEqual(run.stderr, "")
+                        self.assertNotIn("PRIVATE", run.stdout)
+                        self.assertEqual(before, (ref.read_bytes(), cand.read_bytes()))
 
     def test_runtime_requires_external_pin_and_valid_capture_binding(self):
         from tools.compat.w1_compare import document_digest
