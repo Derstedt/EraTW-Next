@@ -261,11 +261,12 @@ public partial class NextWorkbench
 
     private void PaintReadingRail()
     {
+        PaintDialoguePaper();
         bool narrow = _sceneLayout.Vertical;
         int side = narrow ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
             26 - WideRailInsetTrim(WideReadingTrim);
-        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600)
+        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600 && !ArtFirstReading)
         {
             var font = _transcript.GetThemeFont("normal_font");
             if (font is not null)
@@ -280,10 +281,25 @@ public partial class NextWorkbench
         }
 
         var color = CurrentPalette.Rail;
+        if (ArtFirstReading)
+        {
+            // A translucent jacket around the contrast-safe dialogue paper,
+            // not a second full-height pane competing with the landscape.
+            side = 22;
+            vertical = 14;
+            color.A = .96f;
+        }
         if (_readingRail.GetThemeStylebox("panel") is StyleBoxFlat current &&
             current.BgColor == color && current.ContentMarginLeft == side && current.ContentMarginTop == vertical)
             return;
-        _readingRail.AddThemeStyleboxOverride("panel", Surface(color, side, vertical));
+        var style = Surface(color, side, vertical);
+        if (ArtFirstReading)
+        {
+            style.SetCornerRadiusAll(12);
+            style.SetBorderWidthAll(1);
+            style.BorderColor = color.Lerp(ChosenAccent ?? CurrentPalette.FrameAccent, .32f);
+        }
+        _readingRail.AddThemeStyleboxOverride("panel", style);
     }
 
     private void PaintStageCaption()

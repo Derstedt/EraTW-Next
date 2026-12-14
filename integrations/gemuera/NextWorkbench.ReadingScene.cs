@@ -15,6 +15,8 @@ public partial class NextWorkbench
     private const int NormalType = 18;
     private const int LargeType = 23;
     private BoxContainer _sceneLayout = null!;
+    private Control _artFirstPlane = null!;
+    private bool ArtFirstReading => _fixedCanvasPreview && _surfaceMode == SurfaceMode.Reading;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
@@ -141,6 +143,9 @@ public partial class NextWorkbench
         _sceneLayout = new BoxContainer { Name = "ReadingLayout" };
         _sceneLayout.AddThemeConstantOverride("separation", 0);
         _modern.AddChild(_sceneLayout);
+        _artFirstPlane = new Control { Name = "ArtFirstReadingPlane",
+            Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _modern.AddChild(_artFirstPlane);
 
         _sceneStage = new PanelContainer
         {
@@ -257,7 +262,7 @@ public partial class NextWorkbench
             SelectionEnabled = true, SizeFlagsVertical = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
-        column.AddChild(_transcript);
+        BuildDialoguePaper(column);
         BuildOfflineReview(heading, column);
         _transcript.AccessibilityName = "叙事记录";
         _transcript.FocusEntered += UpdateStoryKeyCue;
@@ -404,8 +409,27 @@ public partial class NextWorkbench
         _stageCaption.ResetSize();
     }
 
+    private void PlaceReadingSurfaces()
+    {
+        if (ArtFirstReading == _artFirstPlane.Visible) return;
+        var target = ArtFirstReading ? _artFirstPlane : (Control)_sceneLayout;
+        _sceneStage.Reparent(target, keepGlobalTransform: false);
+        _readingRail.Reparent(target, keepGlobalTransform: false);
+        _artFirstPlane.Visible = ArtFirstReading;
+        _sceneLayout.Visible = !ArtFirstReading;
+        if (!ArtFirstReading) return; // The BoxContainer owns geometry in original/forced modes.
+
+        _sceneStage.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _readingRail.SetAnchorsAndOffsetsPreset(LayoutPreset.CenterBottom);
+        _readingRail.OffsetLeft = -600;
+        _readingRail.OffsetRight = 600;
+        _readingRail.OffsetTop = -400;
+        _readingRail.OffsetBottom = -32;
+    }
+
     private void ReflowReadingScene()
     {
+        PlaceReadingSurfaces();
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         SyncInlinePlaceStrip();
@@ -414,11 +438,11 @@ public partial class NextWorkbench
         _sceneStage.CustomMinimumSize = narrow
             ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
                 ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : storyPriority ? 44 : shortReading ? 62 : 118)
-            : new Vector2(310, 0);
+            : ArtFirstReading ? Vector2.Zero : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
-        _readingRail.CustomMinimumSize = narrow ? Vector2.Zero : new Vector2(475, 0);
+        _readingRail.CustomMinimumSize = narrow || ArtFirstReading ? Vector2.Zero : new Vector2(475, 0);
         PaintReadingRail();
         _stageEyebrow.Visible = !shortReading;
         _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
@@ -461,7 +485,8 @@ public partial class NextWorkbench
         if (_transcript is null) return;
         bool oldPriority = StoryPriorityLayout;
         _readingType = size;
-        _transcript.AddThemeFontSizeOverride("normal_font_size", size);
+        int passageType = _fixedCanvasPreview ? Mathf.RoundToInt(size * 1.5f) : size;
+        _transcript.AddThemeFontSizeOverride("normal_font_size", passageType);
         _fontSample.AddThemeFontSizeOverride("font_size", size);
         _previewChoice.AddThemeFontSizeOverride("font_size", size);
         _input.AddThemeFontSizeOverride("font_size", size);

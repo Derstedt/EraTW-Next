@@ -14,6 +14,12 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             SetSurfaceMode(SurfaceMode.Reading);
             AssertNative(!NativeSurfaceActive, "Fixed canvas fixture needs a regular native wait.");
+            // Original ERB's transient branch ends at an ordinary untimed WAIT.
+            // Use it rather than photographing the test launch's action menu.
+            frame = await Act(frame, "60", "NEXT_TRANSIENT_DONE");
+            await WaitForPresentationAsync(frame);
+            AssertNative(frame.InputType == "EnterKey" && !NativeSurfaceActive && _send.Visible,
+                "Art-first fixture did not reach an ordinary readable wait.");
             var window = GetWindow();
             Vector2I canvas = new(1920, 1080);
             Rect2 stablePassage = default;
@@ -24,8 +30,16 @@ public partial class NextWorkbench
                 for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 AssertNative(window.Size == size && GetViewportRect().Size == (Vector2)canvas,
                     $"Fixed canvas lost: actual={window.Size} logical={GetViewportRect().Size}");
+                var stage = _sceneStage.GetGlobalRect();
+                var rail = _readingRail.GetGlobalRect();
+                AssertNative(stage.Size.X >= 1900 && stage.Size.Y >= 960 &&
+                    rail.Size.Y <= stage.Size.Y * .4f && rail.Position.Y >= stage.Position.Y + stage.Size.Y * .6f &&
+                    stage.Grow(1).Encloses(rail), $"Regular reading not artwork-first: art={stage} paper={rail}");
                 var passage = _transcript.GetGlobalRect();
                 var font = _transcript.GetThemeFontSize("normal_font_size");
+                AssertNative(passage.Size.Y >= 160 && _send.GetGlobalRect().Size.Y > 0 &&
+                    stage.Grow(1).Encloses(_send.GetGlobalRect()),
+                    $"Ordinary wait lost its reading room or continue control: {passage}.");
                 if (stableFont == 0) { stablePassage = passage; stableFont = font; }
                 AssertNative(stablePassage == passage && font == stableFont,
                     "Resize changed the logical type or passage measure.");
