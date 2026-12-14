@@ -28,6 +28,15 @@ public partial class NextWorkbench
         _input.Text = "灯下等候";
         _input.GrabFocus();
         AssertNative(label!.Visible, "Input instructions disappeared when the field contained text.");
+        _historyOpen.GrabFocus();
+        PushEnter();
+        AssertNative(ReadingHistory && !_input.Editable, "The history overlay did not suspend the draft field.");
+        CloseHistory();
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        AssertNative(_input.Editable && _input.Text == "灯下等候" &&
+            NextBridge.Latest?.RequestId == text.RequestId && NextBridge.Latest?.Receipt == text.Receipt,
+            "Reading history or resizing discarded the same-wait draft or consumed native input.");
+        _input.GrabFocus();
         PushEnter();
         var ended = await WaitFor(f => f.SessionId == text.SessionId && f.RequestId != text.RequestId &&
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_CONTEXT_RECEIVED:灯下等候", StringComparison.Ordinal));
@@ -35,8 +44,10 @@ public partial class NextWorkbench
         AssertNative(label.Text == "编号" && _input.AccessibilityName == "输入编号" &&
             ended.Receipt is { Outcome: "handled" } && ended.Receipt.RequestId == text.RequestId,
             "Text submission changed behavior or failed to restore the number context.");
-        _input.Text = "";
+        AssertNative(_input.Text.Length == 0,
+            "MODERN_STALE_INPUT_DRAFT: the next native number prompt still contains the text from the previous prompt.");
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        GD.Print("ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true");
         GD.Print("ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true");
         return ended;
     }
