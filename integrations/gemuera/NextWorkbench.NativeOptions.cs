@@ -55,13 +55,31 @@ public partial class NextWorkbench
             Text = "前往原生菜单", SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
             TooltipText = "只打开原生菜单，不提交任何选项。" };
         contents.AddChild(_openObservedNativeOptions);
+        // In a stacked layout the action handoff belongs beside its disclosure.
+        // Move existing controls rather than recreating rows or changing their authority.
+        var actionCard = _nativeOptionsCard;
+        var openAction = _openObservedNativeOptions;
+        void ReflowActionCard()
+        {
+            bool compact = roster.IsStacked;
+            int cardIndex = compact ? section.GetIndex() + 1 : roster.GetChildCount() - 1;
+            if (actionCard.GetIndex() != cardIndex) roster.MoveChild(actionCard, cardIndex);
+            int openIndex = compact ? 1 : contents.GetChildCount() - 1;
+            if (openAction.GetIndex() != openIndex) contents.MoveChild(openAction, openIndex);
+            roster.SetNativeActionsForeground(compact && actionCard.Visible);
+        }
+        roster.Resized += ReflowActionCard;
+        actionCard.VisibilityChanged += ReflowActionCard;
+        ReflowActionCard();
         _otherNativeOptions.Toggled += expanded =>
         {
             _nativeOptionsCard.Visible = expanded;
-            if (expanded)
+            // The disclosure remains focused on compact open; Tab enters the
+            // card in its new order without a focus-driven scroll jump.
+            if (expanded && !roster.IsStacked)
                 (_nativeOptionRows.FirstOrDefault(e => e.Choice == _nativeOptionPreview).Row ??
                     _nativeOptionRows.FirstOrDefault().Row)?.GrabFocus();
-            else
+            else if (!expanded)
             {
                 _nativeOptionPreview = null;
                 RenderNativeOptionPreview();

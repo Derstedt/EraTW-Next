@@ -205,6 +205,30 @@ public partial class NextWorkbench
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(_worldScroll.GetGlobalRect().Grow(1).Encloses(toggle.GetGlobalRect()),
             "The original menu preview entry was below the visible narrow people view.");
+        PressW1Button(toggle);
+        for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var firstOption = list!.GetChildren().OfType<Button>().First();
+        var visible = _worldScroll.GetGlobalRect().Grow(1);
+        var art = (Control)_worldRoster!.FindChild("PeopleSceneImage", true, false)!;
+        var open = W1Button("OpenObservedNativeOptions");
+        float firstY = firstOption.GetGlobalRect().Position.Y, firstBottom = firstOption.GetGlobalRect().End.Y;
+        AssertNative(_worldScroll.ScrollVertical == 0 && visible.Encloses(firstOption.GetGlobalRect()) &&
+            visible.Encloses(open.GetGlobalRect()) && toggle.HasFocus() && !art.IsVisibleInTree() &&
+            _departureStatus.IsVisibleInTree() && GetViewportRect().Encloses(_departureStatus.GetGlobalRect()) &&
+            _departureStatus.Text.Contains("正在查看：", StringComparison.Ordinal) &&
+            _departureStatus.Text.Contains("当前互动目标：", StringComparison.Ordinal) &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.DecisionId == frame.DecisionId && NextBridge.Latest?.Receipt == frame.Receipt,
+            $"W1_COMPACT_ACTION_FIRST_VIEW: first option {firstOption.GetGlobalRect()}, viewport {visible}, scroll {_worldScroll.ScrollVertical}.");
+        foreach (var down in new[] { true, false })
+            GetWindow().PushInput(new InputEventKey { Keycode = Key.Tab, Pressed = down }, true);
+        AssertNative(open.HasFocus(), "Tab from the compact disclosure must reach the original-menu action.");
+        foreach (var down in new[] { true, false })
+            GetWindow().PushInput(new InputEventKey { Keycode = Key.Escape, Pressed = down }, true);
+        AssertNative(toggle.HasFocus() && art.IsVisibleInTree() && !list.IsVisibleInTree() &&
+            NextBridge.Latest?.DecisionId == frame.DecisionId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Closing the compact actions must restore the art and focus without input.");
+        GD.Print($"ERATW_W1_COMPACT_ACTION_FIRST_VIEW:PASS unscrolled=true firstAction=true identity=true focus=true artRestored=true sameWait=true firstTop={firstY} firstBottom={firstBottom}");
         GetWindow().Size = entrySize;
         var inspected = _worldRoster?.InspectedId;
         PressW1Button(toggle);
