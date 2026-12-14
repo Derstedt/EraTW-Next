@@ -19,6 +19,7 @@ public partial class NextWorkbench
     private Control? _inlinePlaceStrip;
     private TextureRect _inlinePlaceArtwork = null!;
     private Label _inlinePlaceTitle = null!;
+    private readonly NextPortraitStage.OriginalAssets _originalPortraitAssets = new();
     private NextPortraitStage? _inlineSpeakingPortrait;
     private (System.Guid Session, long Request, long Line)? _speakingWait;
     private long _speakingThrough;
@@ -43,7 +44,8 @@ public partial class NextWorkbench
         {
             _inlineSpeakingPortrait = new NextPortraitStage
             {
-                Name = "InlineSpeakingPortrait", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+                Name = "InlineSpeakingPortrait", Assets = _originalPortraitAssets,
+                Visible = false, MouseFilter = MouseFilterEnum.Ignore,
             };
             _inlinePlaceStrip.AddChild(_inlineSpeakingPortrait);
             _inlineSpeakingPortrait.SetAnchorsAndOffsetsPreset(LayoutPreset.RightWide);

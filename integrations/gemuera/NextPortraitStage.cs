@@ -15,13 +15,37 @@ public partial class NextPortraitStage : Control
 {
     private const string Folder = "res://Next/w1-original-portrait/";
     private static readonly string[] LayerOrder = ["coat", "head", "scarf"];
-    private sealed record SpriteFrame(Texture2D Texture, Rect2 Bounds, int DurationMs);
+    internal sealed record SpriteFrame(Texture2D Texture, Rect2 Bounds, int DurationMs);
+    internal sealed record VerifiedPortrait(Rect2 Bounds, SpriteFrame[][] Layers, int[][] Durations);
+
+    // One lazy package per workbench. Views share verified, read-only frame
+    // data and textures, never their playback or visibility state.
+    internal sealed class OriginalAssets
+    {
+        private bool _attempted;
+        private VerifiedPortrait? _portrait;
+
+        internal VerifiedPortrait? LoadOnce()
+        {
+            if (_attempted) return _portrait;
+            _attempted = true;
+            try { _portrait = LoadPackage(); }
+            catch (Exception error) when (error is InvalidDataException or JsonException or IOException or
+                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+            {
+                // Missing or corrupt exported layers restore the landscape.
+            }
+            return _portrait;
+        }
+    }
+
+    internal OriginalAssets Assets { get; init; } = new();
     private SpriteFrame[][]? _layers;
     private Rect2 _bounds;
     private int[] _shown = [];
     private int[][] _durations = [];
     private ulong _started;
-    private bool _loadAttempted, _reducedMotion;
+    private bool _reducedMotion;
 
     public override void _Ready()
     {
@@ -46,16 +70,12 @@ public partial class NextPortraitStage : Control
 
     internal bool ShowOriginal(bool bound)
     {
-        if (bound && !_loadAttempted)
+        if (bound && _layers is null && Assets.LoadOnce() is { } portrait)
         {
-            _loadAttempted = true;
-            try { LoadPackage(); }
-            catch (Exception error) when (error is InvalidDataException or JsonException or IOException or
-                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
-            {
-                // Missing or corrupt exported layers restore the landscape, never a stale person.
-                _layers = null;
-            }
+            _layers = portrait.Layers;
+            _bounds = portrait.Bounds;
+            _durations = portrait.Durations;
+            _shown = new int[_layers.Length];
         }
 
         bool playing = bound && _layers is not null;
@@ -86,7 +106,7 @@ public partial class NextPortraitStage : Control
         return new(x, y);
     }
 
-    private void LoadPackage()
+    private static VerifiedPortrait LoadPackage()
     {
         using var manifest = JsonDocument.Parse(ReadAsset("sprites.json", 256 * 1024));
         var root = manifest.RootElement;
@@ -130,13 +150,15 @@ public partial class NextPortraitStage : Control
             }
             result.Add(track.ToArray());
         }
-        _bounds = bounds ?? throw new InvalidDataException("Empty portrait composition.");
-        _shown = new int[result.Count];
-        _layers = result.ToArray();
-        _durations = _layers.Select(track => track.Select(frame => frame.DurationMs).ToArray()).ToArray();
+        var layers = result.ToArray();
+        return new(bounds ?? throw new InvalidDataException("Empty portrait composition."), layers,
+            layers.Select(track => track.Select(frame => frame.DurationMs).ToArray()).ToArray());
     }
 
     internal Rect2 CompositionBounds => _bounds;
+
+    internal bool SharesLoadedOriginalWith(NextPortraitStage other) =>
+        _layers is not null && ReferenceEquals(_layers, other._layers);
 
     internal int FrameAt(int layer, ulong milliseconds)
     {

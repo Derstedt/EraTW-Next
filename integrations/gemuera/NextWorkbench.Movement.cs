@@ -299,7 +299,8 @@ public partial class NextWorkbench
         _lastObservedMap = view;
         if (_worldRoster is null)
         {
-            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", PortraitAssets = _originalPortraitAssets,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.People };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();
