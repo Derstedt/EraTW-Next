@@ -84,6 +84,63 @@ class NarrativeTests(unittest.TestCase):
         self.write('duplicate.erb', '@NEXT\nWAIT')
         self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
 
+    def test_structured_round_trip(self):
+        raw = ('@entry\nLOCAL = 1 + 2 * 3 ; note\nSIF LOCAL\nPRINTFORMW  %CALLNAME:TARGET%;{LOCAL}\n'
+               'IF LOCAL || RESULT && ARG\nCALL echo, LOCAL\nELSEIF LOCAL == 2\nRETURN\nENDIF\n'
+               '@echo(ARG)\nSELECTCASE ARG\nCASE 1, 2\nRETURN ARG\nCASEELSE\nRETURN 0\nENDSELECT').encode()
+        self.write('flow.erb', raw)
+        build = self.session.build(self.root)
+        entry, echo = build.files['flow.erb']
+        self.assertEqual(entry.state, State.GENERATED)
+        self.assertEqual([op.kind for op in entry.ops], [
+            'store', 'if', 'format', 'newline', 'wait', 'end', 'if', 'call', 'elseif', 'return', 'end'])
+        self.assertEqual(entry.ops[0].value.value.args[1].op, '*')
+        # Emuera logical operators have equal priority, unlike Python or C.
+        guard = entry.ops[6].value
+        self.assertEqual((guard.op, guard.args[0].op), ('&&', '||'))
+        self.assertEqual(entry.ops[5].at.line, 3)
+        self.assertEqual(entry.ops[4].at.line, 4)
+        self.assertEqual(echo.ops[1].value, (1, 2))
+        draft = build.draft('flow.erb')
+        self.assertIn('插值说  %CALLNAME:TARGET%;{LOCAL:0}', draft)
+        self.assertIn('调用 echo(LOCAL:0)', draft)
+        self.write('copy/flow.story', draft)
+        rebound = self.session.build(self.root / 'copy', drafts=True)
+        self.assertEqual(rebound.draft('flow.story'), draft)
+
+    def test_refuse_incomplete_semantics(self):
+        self.write('callee.erb', '@echo, ARG\nRETURN ARG')
+        for n, body in enumerate(('CALL echo()', 'SIF LOCAL\nIF 1\nENDIF', 'SIF 1',
+                                  'LOCAL = 2 +', 'PRINTFORML %NAME:TARGET', 'IF 1\nELSE\nELSEIF 1\nENDIF',
+                                  'SELECTCASE 1\nCASE 2\nENDIF', '[SKIPSTART]\nWAIT',
+                                  'IF 1\nLOCAL = MISSING\nENDIF', 'WAIT\n;!; UNKNOWN')):
+            self.write(f'{n}.erb', f'@probe{n}\n{body}')
+        self.write('skip.erb', '@skip\n[SKIPSTART]\nUNKNOWN\n[SKIPEND]\nRETURN 1')
+        self.write('legacy.erb', '@dynamic\nCALLFORM %name%')
+        build = self.session.build(self.root)
+        inventory = build.summary()['inventory']
+        self.assertEqual(inventory['files'], {'GENERATED': 2, 'LEGACY': 1, 'BLOCKED': 10})
+        self.assertEqual(inventory['sole_blocker']['arity'], 1)
+        self.assertEqual(build.files['skip.erb'][0].ops[0].at.line, 5)
+        self.assertFalse(build.files['8.erb'][0].ops)
+
+    def test_only_unique_static_bindings(self):
+        self.write('shared.erh', '#DEFINE LIMIT_VALUE 4')
+        self.write('CSV/Talent.csv', '; example\n7,细心')
+        self.write('main.erb', '@entry\nLOCAL = TALENT:TARGET:细心 + LIMIT_VALUE\n'
+                   'SELECTCASE LOCAL\nCASE 1 TO 4\nRETURN LOCAL\nENDSELECT')
+        result = self.session.build(self.root)
+        self.assertEqual(result.symbols.names['TALENT', '细心'].line, 2)
+        self.assertIn('赋值 LOCAL:0 = (TALENT:TARGET:7 + 4)', result.draft('main.erb'))
+        self.assertIn('取值 1 TO 4', result.draft('main.erb'))
+        self.write('CSV/Talent.csv', '7,细心\n8,细心')
+        ambiguous = self.session.build(self.root)
+        self.assertEqual(ambiguous.reused, 0)
+        self.assertEqual(ambiguous.files['main.erb'][0].state, State.BLOCKED)
+        self.write('CSV/Talent.csv', '7,细心')
+        self.write('shared.erh', '#DEFINE LIMIT_VALUE 4\n#DEFINE LIMIT_VALUE 5')
+        self.assertEqual(self.session.build(self.root).files['main.erb'][0].state, State.BLOCKED)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

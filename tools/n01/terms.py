@@ -1,0 +1,248 @@
+"""Typed IR operands for the closed N01 subset. No evaluation or host lookup."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from .symbols import Symbols
+
+
+class Unsupported(ValueError):
+    """Outside this dialect. Only fixed category names may be reported."""
+
+
+class Invalid(ValueError):
+    """Malformed within the supported subset."""
+
+
+# VariableCode + VariableParser: LOCAL and ARG are function-relative arrays,
+# not fresh call-frame temporaries. Character slots require an explicit owner here.
+ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT DAY TIME MONEY '
+                   'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP'.split())
+NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
+STRINGS = frozenset('LOCALS ARGS RESULTS'.split())
+NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
+NAME = re.compile(r'[^\W\d]\w*')
+# From OperatorCode's priority mask; equal priority reduces left-to-right.
+LEVEL = {op: level for level, group in enumerate((
+    '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
+TOKEN = re.compile(r'\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+
+
+class Slot(NamedTuple):
+    bank: str
+    indices: tuple[int | str, ...]
+
+    def render(self) -> str:
+        return ':'.join((self.bank, *map(str, self.indices)))
+
+
+@dataclass(frozen=True, slots=True)
+class Expr:
+    op: str
+    args: tuple[Operand, ...]
+
+
+Operand = int | Slot | Expr
+
+
+def render(value: Operand) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Slot):
+        return value.render()
+    if len(value.args) == 1:
+        return f'({value.op}{render(value.args[0])})'
+    left, right = value.args
+    return f'({render(left)} {value.op} {render(right)})'
+
+
+def unsigned(token: str) -> int:
+    if not NUMBER.fullmatch(token) or int(token) > 2**63 - 1:
+        raise Invalid('integer')
+    return int(token)
+
+
+def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> Slot:
+    base, *parts = text.split(':')
+    bank = base.upper()
+    if bank == 'RAND':
+        raise Unsupported('random-policy')
+    if bank in CHAR_ARRAYS and len(parts) < 2:
+        raise Unsupported('implicit-target')
+    ordinary = STRINGS if string else ARRAYS
+    indices: list[int | str] = []
+    for i, part in enumerate(parts):
+        key = part.upper()
+        if key in ARRAYS:
+            indices.append(key)
+        elif part.isascii() and part.isdigit():
+            indices.append(unsigned(part))
+        elif symbols and symbols.headers_known and key in symbols.macros:
+            indices.append(symbols.macros[key].number)
+        elif (symbols and symbols.headers_known and i == int(bank in CHAR_ARRAYS)
+              and key not in symbols.reserved and (bank, part) in symbols.names):
+            indices.append(symbols.names[bank, part].number)
+        else:
+            raise Unsupported('index')
+    if bank in ordinary:
+        if not indices:
+            indices.append(0)
+        width = 1
+    elif bank in (NAMES if string else {'NO'}):
+        width = 1
+    elif not string and bank in CHAR_ARRAYS:
+        width = 2
+    else:
+        raise Unsupported('symbol')
+    if len(indices) > width:
+        raise Invalid('dimension')
+    if len(indices) < width:
+        raise Unsupported('implicit-target')
+    return Slot(bank, tuple(indices))
+
+
+def expression(text: str, symbols: Symbols | None = None) -> Operand:
+    """Integer AST, preserving short-circuit subtrees and operand order, even for literals."""
+    tokens = TOKEN.findall(text)
+    if len(tokens) > 128:
+        raise Unsupported('complexity')
+    tokens.append('')
+    pos = 0
+
+    def parse(minimum: int) -> Operand:
+        nonlocal pos
+        token = tokens[pos]
+        if not token or token == ')':
+            raise Invalid('operand')
+        pos += 1
+        left: Operand
+        if token == '(':
+            left = parse(1)
+            if tokens[pos] != ')':
+                raise Invalid('parentheses')
+            pos += 1
+        elif token in ('!', '~', '+', '-'):
+            if token == '-' and tokens[pos] == '9223372036854775808':
+                left = -(2**63)
+                pos += 1
+            else:
+                left = Expr(token, (parse(8),))
+        elif token.isascii() and token.isdigit():
+            left = unsigned(token)
+        elif NAME.fullmatch(token):
+            while tokens[pos] == ':':
+                if not tokens[pos + 1]:
+                    raise Invalid('index')
+                token += ':' + tokens[pos + 1]
+                pos += 2
+            key = token.upper()
+            if tokens[pos] == '(':
+                raise Unsupported('function')
+            if (symbols and symbols.headers_known and key in symbols.macros
+                    and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | {'NO', 'RAND'}):
+                left = symbols.macros[key].number
+            else:
+                left = slot(token, symbols)
+        else:
+            raise Unsupported('operator')
+        while LEVEL.get(tokens[pos], 0) >= minimum:
+            operator = tokens[pos]
+            pos += 1
+            right = parse(LEVEL[operator] + 1)
+            left = Expr(operator, (left, right))
+        return left
+
+    tree = parse(1)
+    if tokens[pos]:
+        raise Unsupported('trailing')
+    return tree
+
+
+def arguments(text: str) -> tuple[str, ...]:
+    """CALL and label headers support both parenthesized and comma forms."""
+    text = text.strip(' \t')
+    if not text:
+        return ()
+    if text.startswith('(') and text.endswith(')'):
+        text = text[1:-1].strip(' \t')
+        if not text:
+            return ()
+    elif text.startswith(','):
+        text = text[1:]
+    else:
+        raise Unsupported('arguments')
+    items = tuple(s.strip(' \t') for s in text.split(','))
+    if not all(items):
+        raise Invalid('missing-argument')
+    return items
+
+
+def parameters(text: str) -> tuple[Slot, ...]:
+    params = []
+    for item in arguments(text):
+        if not re.fullmatch(r'ARG(?::[0-9]+)?', item, re.I | re.ASCII):
+            raise Unsupported('parameter')
+        dest = slot(item)
+        if dest in params:
+            raise Invalid('duplicate-parameter')
+        params.append(dest)
+    return tuple(params)
+
+
+class Call(NamedTuple):
+    name: str
+    args: tuple[Operand, ...]
+
+    def render(self) -> str:
+        return self.name + '(' + ', '.join(map(render, self.args)) + ')'
+
+
+class Store(NamedTuple):
+    dest: Slot
+    value: Operand
+
+    def render(self) -> str:
+        return f'{self.dest.render()} = {render(self.value)}'
+
+
+class Format(NamedTuple):
+    fragments: tuple[str | Operand, ...]
+
+    def render(self) -> str:
+        def part(item):
+            if isinstance(item, str):
+                return item
+            if isinstance(item, Slot) and item.bank in NAMES | STRINGS:
+                return '%' + item.render() + '%'
+            return '{' + render(item) + '}'
+        return ''.join(map(part, self.fragments))
+
+
+def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
+    # Keep one output operation: interpolation must complete before the print.
+    if '\\' in text or re.search(r'([*+=/$])\1\1', text):
+        raise Unsupported('format-mode')
+    if not ('%' in text or '{' in text or '}' in text):
+        return text
+    parts: list[str | Operand] = []
+    start = 0
+    for match in re.finditer(r'%([^%]*)%|\{([^{}]*)\}', text):
+        literal = text[start:match.start()]
+        if any(c in literal for c in '%{}'):
+            raise Invalid('format-delimiter')
+        if literal:
+            parts.append(literal)
+        if match[1] is not None:
+            parts.append(slot(match[1].strip(' \t'), symbols, string=True))
+        else:
+            parts.append(expression(match[2], symbols))
+        start = match.end()
+    tail = text[start:]
+    if any(c in tail for c in '%{}'):
+        raise Invalid('format-delimiter')
+    if tail:
+        parts.append(tail)
+    return Format(tuple(parts))

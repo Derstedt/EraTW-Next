@@ -11,12 +11,14 @@ from hashlib import sha256
 from pathlib import Path
 
 from .compiler import COMPILER, IR_VERSION, Issue, Span, State, Unit, lower
+from .symbols import Symbols
+from .terms import Call, Format, Store, render
 
 
 @dataclass(frozen=True)
 class Profile:
     baseline: str = 'unknown'
-    dialect: str = 'literal-v1'
+    dialect: str = 'structured-v2'
     config: str = 'unknown'
     load_order: str = 'unknown'
     overlay: str = 'unknown'
@@ -41,6 +43,7 @@ class Build:
     profile: Profile
     files: dict[str, tuple[Unit, ...]]
     reused: int
+    symbols: Symbols
     ir_version: int = IR_VERSION
     compiler: str = COMPILER
 
@@ -51,7 +54,14 @@ class Build:
 
         def inventory(sources):
             groups = [self.files[s.path] for s in sources if s.kind == 'erb']
+            # Each code votes once per file. A sole diagnostic family may still
+            # hide another failure once its syntax is understood.
+            blockers = [{i.code for u in g for i in u.issues if i.state == State.BLOCKED} for g in groups]
+            gaps = [{i.code for u in g for i in u.issues} for g in groups]
             return {
+                'blocked_files_by_reason': dict(Counter(c for codes in blockers for c in sorted(codes))),
+                'sole_blocker': dict(Counter(c for codes in blockers if len(codes) == 1 for c in codes)),
+                'sole_gap': dict(Counter(c for codes in gaps if len(codes) == 1 for c in codes)),
                 'erb': len(groups),
                 'erh': sum(s.kind == 'erh' for s in sources),
                 'csv': sum(s.kind == 'csv' for s in sources),
@@ -70,27 +80,37 @@ class Build:
         if any(u.state != State.GENERATED for u in group):
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
-        simple = {'wait': '等候', 'else': '否则', 'end': '结束'}
+        simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择'}
+        terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回'}
         lines = []
         for unit in group:
-            lines.append(f'场景 {unit.name}')
+            params = ', '.join(p.render() for p in unit.params)
+            lines.append(f'场景 {unit.name}' + (f'({params})' if params else ''))
             for i, op in enumerate(unit.ops):
-                if op.kind == 'text':
+                value = op.value
+                if op.kind in ('text', 'format'):
                     newline = i + 1 < len(unit.ops) and unit.ops[i + 1].kind == 'newline'
-                    lines.append(('说 ' if newline else '接写 ') + str(op.value))
+                    if isinstance(value, Format):
+                        lines.append(('插值说 ' if newline else '插值 ') + value.render())
+                    else:
+                        lines.append(('说 ' if newline else '接写 ') + str(value))
                 elif op.kind == 'if-flag':
-                    if op.value not in aliases:
+                    if value not in aliases:
                         raise ValueError('missing author alias')
-                    lines.append(f'若 {aliases[op.value]}')
-                elif op.kind in ('call', 'return'):
-                    lines.append(('调用 ' if op.kind == 'call' else '返回 ') + str(op.value))
+                    lines.append(f'若 {aliases[value]}')
+                elif isinstance(value, (Call, Store)):
+                    lines.append(('调用 ' if op.kind == 'call' else '赋值 ') + value.render())
+                elif op.kind == 'case':
+                    lines.append('取值 ' + ', '.join(map(str, value)))
+                elif op.kind in terms:
+                    lines.append(f'{terms[op.kind]} {render(value)}')
                 elif op.kind != 'newline':
                     lines.append(simple[op.kind])
         text = '\n'.join(lines) + '\n'
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases))
 
         def semantics(units):
-            return [(u.name, [(op.kind, op.value) for op in u.ops]) for u in units]
+            return [(u.name, u.params, [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
             raise ValueError('cannot round-trip draft')
@@ -148,11 +168,15 @@ def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
             for op in unit.ops:
-                if op.kind == 'call':
-                    targets = names.get(op.value, [])
+                if isinstance(op.value, Call):
+                    targets = names.get(op.value.name, [])
                     if len(targets) != 1:
                         fail(loc, Issue('unresolved-call', op.at))
                     else:
+                        dest, index = targets[0]
+                        target = files[dest][index]
+                        if not target.issues and len(op.value.args) != len(target.params):
+                            fail(loc, Issue('arity', op.at))
                         callers[targets[0]].append((loc, op.at))
     while pending:
         path, slot = pending.popleft()
@@ -179,6 +203,7 @@ class Session:
         # Freeze the full list and read each selected file once, before parsing any unit.
         paths = enumerate_inputs(root, drafts)
         snapshot: dict[Source, bytes | None] = {}
+        symbols = Symbols()
         for path in paths:
             name = path.relative_to(root).as_posix()
             try:
@@ -188,7 +213,11 @@ class Session:
                 continue
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
-            src = Source(name, sha256(raw).hexdigest(), 'opaque' if dependency else encoding)
+            if path.suffix.lower() == '.erh':
+                symbols.header(name, raw)
+            elif path.suffix.lower() == '.csv':
+                symbols.table(name, raw)
+            src = Source(name, sha256(raw).hexdigest(), encoding)
             snapshot[src] = None if dependency else raw
         dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
         context = (COMPILER, IR_VERSION, profile, dependencies)
@@ -205,13 +234,13 @@ class Session:
                 units = previous[src]
                 hits += 1
             else:
-                units = lower(data, author=src.kind == 'story', aliases=aliases)
+                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             fresh[src] = units
         linked = bind({s.path: units for s, units in fresh.items()})
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
-        result = Build(tuple(snapshot), profile, linked, hits)
+        result = Build(tuple(snapshot), profile, linked, hits, symbols)
         self._context, self._cache = context, fresh
         return result
 
