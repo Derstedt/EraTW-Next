@@ -287,10 +287,17 @@ def input_chain(report, frames, result, gap, *, original):
             gap(stage, reason)
         return bool(condition)
 
-    def identity(value):
+    def request_key(value):
         if (isinstance(value, dict) and isinstance(value.get("SessionId"), str) and
                 value["SessionId"] and type(value.get("RequestId")) is int and value["RequestId"] >= 0):
             return value["SessionId"], value["RequestId"]
+        return None
+
+    def identity(value):
+        key = request_key(value)
+        if (key is not None and type(value.get("Revision")) is int and value["Revision"] >= 0 and
+                isinstance(value.get("DecisionId"), str) and value["DecisionId"]):
+            return (*key, value["Revision"], value["DecisionId"])
         return None
 
     submissions, negatives = {}, []
@@ -301,7 +308,7 @@ def input_chain(report, frames, result, gap, *, original):
         if "negative" in item:
             negatives.append((index, item))
             continue
-        key = identity(item)
+        key = request_key(item)
         if key is not None:
             submissions.setdefault(key, []).append((index, item))
         else:
@@ -312,10 +319,9 @@ def input_chain(report, frames, result, gap, *, original):
         if not evidence(stage, stage in frames, "input-wait-not-observed"):
             continue
         before = frames[stage]
-        key = identity(before)
-        evidence(stage, key is not None and type(before.get("Revision")) is int and
-                 before["Revision"] >= 0 and isinstance(before.get("DecisionId"), str) and
-                 bool(before["DecisionId"]), "input-wait-identity-missing")
+        key = request_key(before)
+        wait = identity(before)
+        evidence(stage, wait is not None, "input-wait-identity-missing")
         if offset == len(STAGES) - 1:
             continue  # The final wait is observed, not submitted by this route.
         next_stage = STAGES[offset + 1]
@@ -323,7 +329,7 @@ def input_chain(report, frames, result, gap, *, original):
             continue
         after = frames[next_stage]
         if next_stage == "cold-title":
-            evidence(next_stage, key is not None and identity(after) is not None and
+            evidence(next_stage, key is not None and request_key(after) is not None and
                      key[0] != after["SessionId"] and after.get("Receipt") is None,
                      "cold-boundary-or-cleared-receipt-unproven")
             continue  # Process exit/restart is NOT an input into the old wait.
@@ -338,11 +344,8 @@ def input_chain(report, frames, result, gap, *, original):
         value = submitted.get("value")
         evidence(stage, submitted.get("queued") is True and isinstance(value, str),
                  "submission-admission-or-value-missing")
-        # Older records did not copy these two envelope fields. The receipt must
-        # still independently match the full observed identity; supplied fields
-        # cannot disagree with it.
-        evidence(stage, all(k not in submitted or submitted[k] == before.get(k)
-                            for k in ("Revision", "DecisionId")), "submission-envelope-mismatch")
+        # A matching receipt cannot supply missing fields on the submission itself.
+        evidence(stage, wait is not None and identity(submitted) == wait, "submission-envelope-mismatch")
         expected_function = None
         if original:
             expected_function = (
@@ -375,13 +378,10 @@ def input_chain(report, frames, result, gap, *, original):
         receipt = after.get("Receipt")
         if not evidence(stage, isinstance(receipt, dict), "following-receipt-missing"):
             continue
-        receipt_key = identity(receipt)
         intent = receipt.get("IntentId")
         bound = (
-            key is not None and identity(after) is not None and key[0] == after["SessionId"] and
-            after["RequestId"] > key[1] and receipt_key == key and
-            all(receipt.get(k) == before.get(k) for k in ("Revision", "DecisionId")) and
-            type(receipt.get("Revision")) is int and isinstance(receipt.get("DecisionId"), str) and
+            wait is not None and identity(receipt) == wait and request_key(after) is not None and
+            wait[0] == after["SessionId"] and after["RequestId"] > wait[1] and
             receipt.get("Value") == value and receipt.get("Outcome") == "handled" and
             receipt.get("Progress") == "next-wait" and
             type(receipt.get("FollowingRequestId")) is int and receipt["FollowingRequestId"] == after["RequestId"] and
@@ -398,10 +398,10 @@ def input_chain(report, frames, result, gap, *, original):
 
     # These are deliberate unqueued attempts in the original driver, not steps
     # in the successful input chain. Bind them at the observed intervening wait.
-    boundaries = {"purchase-settled": "purchase-confirm",
-                  "restored-yesterday": "branch-a-morning-settled"}
+    boundaries = {"purchase-settled": ("purchase-confirm", "1"),
+                  "restored-yesterday": ("branch-a-morning-settled", "402")}
     assigned = set()
-    for stage, stale_stage in boundaries.items():
+    for stage, (stale_stage, original_value) in boundaries.items():
         if stage not in positions:
             continue
         prior_stage = STAGES[STAGES.index(stage) - 1]
@@ -413,14 +413,15 @@ def input_chain(report, frames, result, gap, *, original):
         for index, row in selected:
             assigned.add(index)
             stale = frames.get(stale_stage, {})
+            old_wait = identity(stale)
+            evidence(stage, old_wait is not None and identity(row) == old_wait and
+                     request_key(row) != request_key(frames[stage]), "old-attempt-identity-mismatch")
+            if original:
+                evidence(stage, row.get("value") == original_value, "original-old-attempt-value-mismatch")
+            options = stale.get("Choices")
             evidence(stage, row.get("negative") == "old-native-identity" and row.get("queued") is False and
-                     identity(row) is not None and identity(row) == identity(stale) and
-                     identity(row) != identity(frames[stage]) and
-                     all(row.get(k) == stale.get(k) and row.get(k) is not None
-                         for k in ("Revision", "DecisionId")) and
-                     isinstance(row.get("value"), str) and
-                     any(isinstance(c, dict) and c.get("Value") == row["value"]
-                         for c in stale.get("Choices", [])),
+                     isinstance(row.get("value"), str) and isinstance(options, list) and
+                     any(isinstance(c, dict) and c.get("Value") == row["value"] for c in options),
                      "old-attempt-not-proven-unqueued")
     for index, _ in negatives:
         if index not in assigned:
@@ -798,7 +799,18 @@ def self_test(path=None):
                          (row.get("SessionId"), row.get("RequestId")) ==
                          (frame["SessionId"], frame["RequestId"]))
             report["inputs"].pop(index)
+        def old_attempt(report, index):
+            return [row for row in report["inputs"] if row.get("negative")][index]
+        def float_revision(row):
+            row["Revision"] = float(row["Revision"])
         for change, stage, reason in (
+            (lambda r: r["inputs"][0].pop("Revision"), "new-title", "submission-envelope"),
+            (lambda r: r["inputs"][0].pop("DecisionId"), "new-title", "submission-envelope"),
+            (lambda r: float_revision(r["inputs"][0]), "new-title", "submission-envelope"),
+            (lambda r: float_revision(old_attempt(r, 0)), "purchase-settled", "old-attempt-identity"),
+            (lambda r: float_revision(old_attempt(r, 1)), "restored-yesterday", "old-attempt-identity"),
+            (lambda r: old_attempt(r, 0).update(value="0"), "purchase-settled", "original-old-attempt-value"),
+            (lambda r: old_attempt(r, 1).update(value="500"), "restored-yesterday", "original-old-attempt-value"),
             (lambda r: r.update(inputs=r["inputs"][:1]), "new-day", "unique-submission"),
             (lambda r: r.update(inputs=[{}]), "new-title", "unique-submission"),
             (lambda r: remove_submission(r, "refusal-confirm"), "refusal-confirm", "unique-submission"),
@@ -810,8 +822,7 @@ def self_test(path=None):
             (lambda r: frame_at(r, "refusal-confirm")["Choices"][0]["Source"].update(Function="TARGET_CHANGE"),
              "refusal-confirm", "candidate-source"),
             (lambda r: r["inputs"].insert(1, copy.deepcopy(r["inputs"][0])), "new-title", "unique-submission"),
-            (lambda r: next(row for row in r["inputs"] if row.get("negative")).update(queued=True),
-             "purchase-settled", "not-proven-unqueued"),
+            (lambda r: old_attempt(r, 0).update(queued=True), "purchase-settled", "not-proven-unqueued"),
             (lambda r: frame_at(r, "native-load-slots").update(
                 Receipt=copy.deepcopy(frame_at(r, "new-day")["Receipt"])),
              "cold-title", "receipt-link"),
