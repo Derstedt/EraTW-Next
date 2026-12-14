@@ -2,9 +2,10 @@
 """Read-only W2 checkpoint capture; no input, save, close or VM writes.
 
 Examples (all input files and reports stay LOCAL):
+  python tools/ci/w2_day.py local/assembled-gemuera > local/w2-original.raw
   python tools/compat/w2_capture.py bindings --original-fixture > bindings.json
-  python tools/compat/w2_capture.py replay old-w2.json --original-fixture \
-      --candidate 379012bcb1cc0ef6c1db08232b30f41947584849
+  python tools/compat/w2_capture.py replay local/w2-original.raw --original-fixture \
+      --candidate <actual-candidate-SHA>
   python tools/compat/w2_capture.py record --endpoint local/endpoint.json \
       --source local/independent-game --bindings bindings.json \
       --candidate <actual-candidate-SHA> --engine <actual-upstream-SHA> \
@@ -20,6 +21,9 @@ Bindings use existing NativeWatch Key/Variable/Indices plus a local Unit label.
 The optional metadata/report is private QA output, NOT a public wire/save schema.
 
 Replay consumes the existing raw LOCAL w2_day report, not this redacted summary.
+Use the producer and collector from the same checked-out candidate. Older reports
+without the actual second SHOW_SHOP refusal-confirm remain Partial; regenerate,
+never insert a reconstructed wait. This summary is not a #164 comparator input.
 Exit 0: checks on the supplied original/native evidence passed, not a game
 compatibility certificate. Exit 1: first definite violation. Exit 2: incomplete
 observations/prerequisites. Replay does not run a VM. Passive record cannot prove
@@ -56,7 +60,8 @@ VARIABLES = {"DAY", "TIME", "MASTER", "TARGET", "MONEY", "ITEM", "ITEMSTOCK", "F
 STAGES = (
     "new-title", "new-day", "choose-first-menu", "choose-first",
     "talk-before-settlement", "talk-settled", "purchase-confirm",
-    "purchase-before-settlement", "purchase-settled", "insufficient-funds-refusal",
+    "purchase-before-settlement", "purchase-settled", "refusal-confirm",
+    "insufficient-funds-refusal",
     "refusal-returned", "native-save-slots", "saved-yesterday",
     "branch-a-gift-before-settlement", "branch-a-gift-settled", "branch-a-sleep-confirm",
     "branch-a-morning-before-settlement", "branch-a-morning-settled", "cold-title",
@@ -65,7 +70,7 @@ STAGES = (
     "branch-b-morning-before-settlement", "branch-b-morning-settled",
 )
 NEEDED = {"new-title", "new-day", "choose-first", "purchase-confirm", "purchase-settled",
-          "insufficient-funds-refusal", "refusal-returned", "native-save-slots",
+          "refusal-confirm", "insufficient-funds-refusal", "refusal-returned", "native-save-slots",
           "saved-yesterday", "branch-a-morning-settled", "cold-title", "native-load-slots",
           "restored-yesterday", "choose-second", "branch-b-morning-settled"}
 WAIT_TYPES = {"IntValue", "StrValue", "AnyKey", "EnterKey", "Void"}
@@ -203,11 +208,10 @@ def h04_binding(role, state, bindings):
 
 
 def safe_input(value):
-    if value == "":
-        return {"kind": "continue", "value": ""}
-    if isinstance(value, str) and re.fullmatch(r"-?\d{1,19}", value, flags=re.ASCII):
-        return {"kind": "integer", "value": int(value)}
-    return {"kind": "redacted-or-unavailable", "value": None}
+    # Actual inputs are compared locally below, never copied into the summary.
+    kind = ("continue" if value == "" else "integer" if isinstance(value, str) and
+            re.fullmatch(r"-?\d{1,19}", value, flags=re.ASCII) else "redacted-or-unavailable")
+    return {"kind": kind, "value": None}
 
 
 class Projection:
@@ -262,6 +266,167 @@ class Projection:
                     "FollowingRequestId": integer(action.get("FollowingRequestId"))} if action else None,
                     "movementPresent": bool((raw.get("Region") or {}).get("Movement"))},
                 "Receipt": self.receipt(raw.get("Receipt"))}
+
+
+def input_chain(report, frames, result, gap, *, original):
+    """Bind each semantic edge to its own wait, submission and following receipt.
+
+    This checks the existing LOCAL report, not a new wire protocol. Missing or
+    incompatible evidence is Partial; it must not erase valid world observations.
+    Passive journal samples lack admission evidence and cannot impersonate submits.
+    """
+    items = report.get("inputs", [])
+    require(isinstance(items, list) and len(items) <= MAX_RECORDS, "input-record-limit")
+    complete = True
+
+    def evidence(stage, condition, reason):
+        nonlocal complete
+        result["checks"].append({"stage": stage, "check": reason, "passed": bool(condition)})
+        if not condition:
+            complete = False
+            gap(stage, reason)
+        return bool(condition)
+
+    def identity(value):
+        if (isinstance(value, dict) and isinstance(value.get("SessionId"), str) and
+                value["SessionId"] and type(value.get("RequestId")) is int and value["RequestId"] >= 0):
+            return value["SessionId"], value["RequestId"]
+        return None
+
+    submissions, negatives = {}, []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            evidence("inputs", False, "submission-object-missing")
+            continue
+        if "negative" in item:
+            negatives.append((index, item))
+            continue
+        key = identity(item)
+        if key is not None:
+            submissions.setdefault(key, []).append((index, item))
+        else:
+            evidence("inputs", False, "submission-identity-missing")
+
+    positions, used, receipts, previous_index = {}, set(), set(), -1
+    for offset, stage in enumerate(STAGES):
+        if not evidence(stage, stage in frames, "input-wait-not-observed"):
+            continue
+        before = frames[stage]
+        key = identity(before)
+        evidence(stage, key is not None and type(before.get("Revision")) is int and
+                 before["Revision"] >= 0 and isinstance(before.get("DecisionId"), str) and
+                 bool(before["DecisionId"]), "input-wait-identity-missing")
+        if offset == len(STAGES) - 1:
+            continue  # The final wait is observed, not submitted by this route.
+        next_stage = STAGES[offset + 1]
+        if next_stage not in frames:
+            continue
+        after = frames[next_stage]
+        if next_stage == "cold-title":
+            evidence(next_stage, key is not None and identity(after) is not None and
+                     key[0] != after["SessionId"] and after.get("Receipt") is None,
+                     "cold-boundary-or-cleared-receipt-unproven")
+            continue  # Process exit/restart is NOT an input into the old wait.
+        choices = submissions.get(key, [])
+        if not evidence(stage, len(choices) == 1, "unique-submission-not-observed"):
+            continue
+        index, submitted = choices[0]
+        used.add(index)
+        positions[stage] = index
+        evidence(stage, index > previous_index, "submission-order-unproven")
+        previous_index = index
+        value = submitted.get("value")
+        evidence(stage, submitted.get("queued") is True and isinstance(value, str),
+                 "submission-admission-or-value-missing")
+        # Older records did not copy these two envelope fields. The receipt must
+        # still independently match the full observed identity; supplied fields
+        # cannot disagree with it.
+        evidence(stage, all(k not in submitted or submitted[k] == before.get(k)
+                            for k in ("Revision", "DecisionId")), "submission-envelope-mismatch")
+        expected_function = None
+        if original:
+            expected_function = (
+                "SYSTEM_TITLE" if stage in ("new-title", "cold-title", "native-load-slots") else
+                "TARGET_CHANGE" if stage.endswith("-menu") else
+                "SHOW_SHOP" if stage in ("purchase-confirm", "refusal-confirm") else
+                "EVENTSHOP" if stage == "native-save-slots" else
+                "COM402" if stage.endswith("-sleep-confirm") else
+                "EVENTCOMEND" if stage.endswith("-before-settlement") else
+                "COM610" if stage == "insufficient-funds-refusal" else "SHOW_USERCOM")
+        if before.get("InputType") in ("EnterKey", "AnyKey"):
+            evidence(stage, value == "" and not before.get("Choices") and
+                     isinstance(before.get("FunctionName"), str) and bool(before["FunctionName"]) and
+                     (not original or before["FunctionName"] == expected_function),
+                     "continue-wait-source-unproven")
+        else:
+            options = before.get("Choices")
+            options = [c for c in options if isinstance(c, dict) and c.get("Value") == value] if isinstance(options, list) else []
+            source = options[0].get("Source") if len(options) == 1 else None
+            evidence(stage, before.get("InputType") in ("IntValue", "StrValue") and
+                     isinstance(source, dict) and isinstance(source.get("File"), str) and bool(source["File"]) and
+                     type(source.get("Line")) is int and source["Line"] > 0 and
+                     isinstance(source.get("Function"), str) and bool(source["Function"]) and
+                     (not original or source["Function"] == expected_function),
+                     "unique-native-candidate-source-unproven")
+            if stage in ("purchase-confirm", "refusal-confirm"):
+                evidence(stage, before.get("FunctionName") == "SHOW_SHOP" if original else
+                         isinstance(before.get("FunctionName"), str) and bool(before["FunctionName"]),
+                         "shop-wait-source-unproven")
+        receipt = after.get("Receipt")
+        if not evidence(stage, isinstance(receipt, dict), "following-receipt-missing"):
+            continue
+        receipt_key = identity(receipt)
+        intent = receipt.get("IntentId")
+        bound = (
+            key is not None and identity(after) is not None and key[0] == after["SessionId"] and
+            after["RequestId"] > key[1] and receipt_key == key and
+            all(receipt.get(k) == before.get(k) for k in ("Revision", "DecisionId")) and
+            type(receipt.get("Revision")) is int and isinstance(receipt.get("DecisionId"), str) and
+            receipt.get("Value") == value and receipt.get("Outcome") == "handled" and
+            receipt.get("Progress") == "next-wait" and
+            type(receipt.get("FollowingRequestId")) is int and receipt["FollowingRequestId"] == after["RequestId"] and
+            type(receipt.get("ObservedRevision")) is int and type(after.get("Revision")) is int and
+            before["Revision"] < receipt["ObservedRevision"] <= after["Revision"] and
+            isinstance(intent, str) and bool(intent))
+        evidence(stage, bound, "wait-submission-receipt-link-unproven")
+        evidence(stage, isinstance(intent, str) and intent not in receipts, "receipt-reused-or-unidentified")
+        if isinstance(intent, str):
+            receipts.add(intent)
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and "negative" not in item and index not in used:
+            evidence("inputs", False, "submission-without-matching-wait")
+
+    # These are deliberate unqueued attempts in the original driver, not steps
+    # in the successful input chain. Bind them at the observed intervening wait.
+    boundaries = {"purchase-settled": "purchase-confirm",
+                  "restored-yesterday": "branch-a-morning-settled"}
+    assigned = set()
+    for stage, stale_stage in boundaries.items():
+        if stage not in positions:
+            continue
+        prior_stage = STAGES[STAGES.index(stage) - 1]
+        lower = positions.get(prior_stage)
+        selected = [(i, row) for i, row in negatives
+                    if lower is not None and lower < i < positions[stage]]
+        if original or selected:
+            evidence(stage, len(selected) == 1, "unqueued-old-attempt-not-observed")
+        for index, row in selected:
+            assigned.add(index)
+            stale = frames.get(stale_stage, {})
+            evidence(stage, row.get("negative") == "old-native-identity" and row.get("queued") is False and
+                     identity(row) is not None and identity(row) == identity(stale) and
+                     identity(row) != identity(frames[stage]) and
+                     all(row.get(k) == stale.get(k) and row.get(k) is not None
+                         for k in ("Revision", "DecisionId")) and
+                     isinstance(row.get("value"), str) and
+                     any(isinstance(c, dict) and c.get("Value") == row["value"]
+                         for c in stale.get("Choices", [])),
+                     "old-attempt-not-proven-unqueued")
+    for index, _ in negatives:
+        if index not in assigned:
+            evidence("inputs", False, "old-attempt-boundary-unknown")
+    result["inputCoverage"] = ("wait-submission-receipt-chain" if complete else "partial-input-chain")
+    return complete
 
 
 def evaluate(report, bindings, candidate, *, original=False, evidence="replay"):
@@ -429,19 +594,15 @@ def evaluate(report, bindings, candidate, *, original=False, evidence="replay"):
         native_inputs = report.get("inputs", [])
         require(isinstance(native_inputs, list) and len(native_inputs) <= MAX_RECORDS, "input-record-limit")
         for item in native_inputs:
-            require(isinstance(item, dict), "malformed-input-record")
+            if not isinstance(item, dict):
+                continue
             result["inputs"].append({"SessionId": projection.session(item.get("SessionId")),
                 "RequestId": integer(item.get("RequestId")), "input": safe_input(item.get("value")),
                 "queued": item.get("queued") if type(item.get("queued")) is bool else None,
                 "Sequence": integer(item.get("Sequence")),
                 "negative": "old-native-identity" if item.get("negative") == "old-native-identity" else None,
                 "basis": "input-record-not-settlement"})
-        result["inputCoverage"] = ("recorded-submissions-or-history-receipts" if native_inputs
-                                   else "checkpoint-receipts-only")
-        # Receipts remain on their observation frame. Appending them after the
-        # submission list would invent a second, incorrectly ordered input run.
-        if not native_inputs:
-            gap("inputs", "complete-input-sequence-unknown")
+        input_chain(report, frames, result, gap, original=original)
         processes = report.get("processes", [])
         require(isinstance(processes, list) and len(processes) <= 2, "malformed-process-records")
         result["processes"] = []
@@ -456,7 +617,7 @@ def evaluate(report, bindings, candidate, *, original=False, evidence="replay"):
             result["processes"].append({"number": integer(p.get("number")), "closedInInputRecord": closed})
             if not closed:
                 gap("processes", "complete-exit-evidence-missing")
-        if len(processes) != 2 or [p.get("number") for p in processes] != [1, 2]:
+        if len(processes) != 2 or [integer(p.get("number")) for p in processes] != [1, 2]:
             gap("processes", "two-ordered-process-exits-not-observed")
         pids = [p.get("pid") for p in processes]
         if len(pids) != 2 or any(type(pid) is not int or pid <= 0 for pid in pids) or len(set(pids)) != 2:
@@ -470,7 +631,8 @@ def evaluate(report, bindings, candidate, *, original=False, evidence="replay"):
             result["firstFailure"] = {"stage": "structure", "reason": str(error)}
         result["status"] = "failed"
         return result, 1
-    result["gaps"].sort(key=lambda item: (item["stage"], item["reason"]))
+    result["gaps"].sort(key=lambda item: (STAGES.index(item["stage"]) if item["stage"] in STAGES
+                                             else len(STAGES), item["stage"], item["reason"]))
     result["status"] = "partial" if result["gaps"] else "validated-checkpoints"
     return result, 2 if result["gaps"] else 0
 
@@ -618,6 +780,57 @@ def self_test(path=None):
         stock = next(x for x in result["observations"][1]["frame"]["World"]["Values"] if x["Key"] == "stock")
         require(code == 2 and stock["Value"] is None and stock["Available"] is False, "self-test-fixture-stock-unknown")
         count += 10
+        def chain_case(change, stage, reason):
+            altered = copy.deepcopy(base)
+            change(altered)
+            checked, status = evaluate(altered, binding, "379012bcb1cc0ef6c1db08232b30f41947584849",
+                                       original=True)
+            require(status == 2 and any(g["stage"] == stage and reason in g["reason"]
+                                       for g in checked["gaps"]) and
+                    len(checked["observations"]) == len(altered["observations"]),
+                    "self-test-input-chain-gap-preserves-observations")
+        def frame_at(report, stage):
+            return next(o["frame"] for o in report["observations"] if o["stage"] == stage)
+        def remove_submission(report, stage):
+            frame = frame_at(report, stage)
+            index = next(i for i, row in enumerate(report["inputs"])
+                         if not row.get("negative") and
+                         (row.get("SessionId"), row.get("RequestId")) ==
+                         (frame["SessionId"], frame["RequestId"]))
+            report["inputs"].pop(index)
+        for change, stage, reason in (
+            (lambda r: r.update(inputs=r["inputs"][:1]), "new-day", "unique-submission"),
+            (lambda r: r.update(inputs=[{}]), "new-title", "unique-submission"),
+            (lambda r: remove_submission(r, "refusal-confirm"), "refusal-confirm", "unique-submission"),
+            (lambda r: r.update(observations=[o for o in r["observations"] if o["stage"] != "refusal-confirm"]),
+             "refusal-confirm", "not-observed"),
+            (lambda r: frame_at(r, "insufficient-funds-refusal").update(
+                Receipt=copy.deepcopy(frame_at(r, "purchase-before-settlement")["Receipt"])),
+             "refusal-confirm", "receipt-link"),
+            (lambda r: frame_at(r, "refusal-confirm")["Choices"][0]["Source"].update(Function="TARGET_CHANGE"),
+             "refusal-confirm", "candidate-source"),
+            (lambda r: r["inputs"].insert(1, copy.deepcopy(r["inputs"][0])), "new-title", "unique-submission"),
+            (lambda r: next(row for row in r["inputs"] if row.get("negative")).update(queued=True),
+             "purchase-settled", "not-proven-unqueued"),
+            (lambda r: frame_at(r, "native-load-slots").update(
+                Receipt=copy.deepcopy(frame_at(r, "new-day")["Receipt"])),
+             "cold-title", "receipt-link"),
+        ):
+            chain_case(change, stage, reason)
+            count += 1
+        # Omitting ANY actual submission, not just one middle index, must fail.
+        for index, row in enumerate(base["inputs"]):
+            if row.get("negative"):
+                continue
+            altered = copy.deepcopy(base)
+            altered["inputs"].pop(index)
+            require(evaluate(altered, binding, ENGINE, original=True)[1] == 2,
+                    "self-test-each-submission-required")
+        count += 1
+        require(all(x["input"]["value"] is None for x in
+                    evaluate(base, binding, ENGINE, original=True)[0]["inputs"]),
+                "self-test-actual-inputs-remain-local")
+        count += 1
     with tempfile.TemporaryDirectory(prefix="pro01-capture-check-") as folder:
         source = Path(folder)
         (source / "input.erb").write_bytes(b"original")
