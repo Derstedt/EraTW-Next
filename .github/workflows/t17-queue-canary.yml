@@ -1,0 +1,62 @@
+name: T17 native queue rehearsal
+on:
+  pull_request:
+    branches: [pilot/T17-queue-canary]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  queue-canary:
+    name: t17-queue-canary
+    if: github.event_name == 'pull_request' || github.event.merge_group.base_ref == 'refs/heads/pilot/T17-queue-canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate rehearsal fixture without executing candidate files
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit(reason)
+
+          target = "pilot/T17-queue-canary"
+          path = "tests/fixtures/t17_queue_canary/marker.txt"
+          kind = os.environ["GITHUB_EVENT_NAME"]
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          candidate = os.environ["GITHUB_SHA"]
+          if kind == "merge_group":
+              group = event["merge_group"]
+              base = group["base_sha"]
+              require(group["base_ref"] == "refs/heads/" + target, "wrong group target")
+              require(group["head_sha"] == candidate, "group head differs from event")
+          elif kind == "pull_request":
+              pr_base = event["pull_request"]["base"]
+              base = pr_base["sha"]
+              require(pr_base["ref"] == target, "wrong PR target")
+          else:
+              raise SystemExit("unexpected trigger")
+          require(all(map(lambda s: re.fullmatch(r"[0-9a-f]{40}", s), (base, candidate))), "invalid SHA")
+          require(git("rev-parse", "HEAD").decode().strip() == candidate, "wrong checkout")
+          require(subprocess.run(["git", "merge-base", "--is-ancestor", base, candidate]).returncode == 0,
+                  "candidate does not contain the base")
+          require(git("diff", "--name-only", "--no-renames", "-z", base, candidate) == path.encode() + b"\0",
+                  "unexpected combined diff")
+          marker = git("show", candidate + ":" + path)
+          require(marker in (b"hold\n", b"pass\n"), "invalid marker")
+          require(kind != "merge_group" or marker == b"pass\n", "intentional negative group")
+          print(f"rehearsal only: {kind} {candidate}, base {base}")
+          PY
