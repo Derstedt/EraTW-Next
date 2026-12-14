@@ -39,6 +39,10 @@ public partial class NextWorkbench : Control
     private SurfaceMode _surfaceMode;
     private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
     private Window.ContentScaleModeEnum _legacyScaleMode;
+    private Window.ContentScaleAspectEnum _legacyScaleAspect;
+    private Vector2I _legacyScaleSize;
+    private bool _fixedCanvasPreview;
+    private static readonly Vector2I ModernCanvasSize = new(1920, 1080);
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
@@ -48,6 +52,7 @@ public partial class NextWorkbench : Control
     public override void _Ready()
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
+        _fixedCanvasPreview = OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas");
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
         var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
@@ -111,7 +116,10 @@ public partial class NextWorkbench : Control
         _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
-        _legacyScaleMode = GetWindow().ContentScaleMode;
+        var window = GetWindow();
+        _legacyScaleMode = window.ContentScaleMode;
+        _legacyScaleAspect = window.ContentScaleAspect;
+        _legacyScaleSize = window.ContentScaleSize;
         ApplyNativeSurface();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
@@ -149,7 +157,8 @@ public partial class NextWorkbench : Control
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();
         _elapsed.Start();
-        if (_test) _ = SelfTestAsync();
+        if (OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas-test")) _ = TestFixedCanvasAsync();
+        else if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();
         else if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-w1-reload-test=")) is { } reloadArg)
@@ -201,7 +210,14 @@ public partial class NextWorkbench : Control
     private void ApplyNativeSurface()
     {
         bool full = _surfaceMode == SurfaceMode.FullNative;
-        GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
+        var window = GetWindow();
+        bool fixedCanvas = !full && _fixedCanvasPreview;
+        window.ContentScaleSize = fixedCanvas ? ModernCanvasSize : _legacyScaleSize;
+        window.ContentScaleAspect = fixedCanvas ? Window.ContentScaleAspectEnum.Keep : _legacyScaleAspect;
+        window.ContentScaleMode = full ? _legacyScaleMode
+            : fixedCanvas ? Window.ContentScaleModeEnum.CanvasItems : Window.ContentScaleModeEnum.Disabled;
+        ReflowHistory();
+        ReflowAppearancePreview();
         _modern.Visible = !full && !Exploring;
         _worldShell.Visible = Exploring && !NativeSurfaceActive;
         RefreshExploreEntry();

@@ -171,7 +171,7 @@ public partial class NextWorkbench
 
     private void ReflowAppearancePreview()
     {
-        var size = GetWindow().Size;
+        var size = GetViewportRect().Size;
         // Decide from actual editor and preview widths in the active theme,
         // rather than dropping the choice sample at an arbitrary pixel width.
         float requiredWidth = _appearanceEditors.GetCombinedMinimumSize().X +
