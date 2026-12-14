@@ -118,11 +118,24 @@ function Assert-Data([string]$data, $ready) {
             $null = Get-LocalPath $relative $data
             $mutable = $relative -cmatch '^(userdata|game/sav|game/dat)/'
             if (Test-Path -LiteralPath $path -PathType Container) {
-                if (-not $mutable -and -not $directories.ContainsKey($relative)) {
+                if (-not $mutable -and -not $directories.ContainsKey($relative) -and
+                    -not $relative.Equals('game/DEBUG')) {
                     throw 'Unexpected directory in original test data.'
                 }
                 $pending.Push($path)
             } elseif (-not $static.ContainsKey($relative) -and $relative -cne '.pro05-data.json') {
+                # Reloaded config can move saves or select an editor. Match check_data's
+                # fixed Windows SaveConfig / SaveDefault bytes, not arbitrary settings.
+                if ($relative.Equals('game/emuera.config')) {
+                    Assert-File $path @{bytes=3445; sha256='417e2d0e01bdcb3e4ebc1b527b4b90ab8cdb4fee2957316cbde5dd43dfaca92a'}
+                    continue
+                }
+                if ($relative.Equals('game/setting.json')) {
+                    Assert-File $path @{bytes=147; sha256='1bc575dc6db713a0cd289a57760ff83737fcab5800a3e87d3a1e19ff21bc6af7'}
+                    continue
+                }
+                $mutable = $mutable -or $relative.Equals('game/DEBUG/load_times.log') -or
+                    $relative.Equals('game/emuera_startup_errors.log')
                 $mutable = $mutable -or $relative -cmatch '^game/(save[0-9]{2,}|global)\.sav(\.bak|\.lock|\.tmp\.[0-9a-f]{32})?$'
                 if (-not $mutable -or $relative -match '\.(erb|erh|csv|cs|gd|exe|dll)$') {
                     throw 'Unexpected content in original test data.'
