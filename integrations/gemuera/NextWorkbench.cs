@@ -375,7 +375,7 @@ public partial class NextWorkbench : Control
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy && _surfaceMode == SurfaceMode.Reading)
-                    SetSurfaceMode(SurfaceMode.InlineNative);
+                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;
