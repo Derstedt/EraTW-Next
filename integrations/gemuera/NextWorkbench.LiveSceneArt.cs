@@ -198,6 +198,7 @@ public partial class NextWorkbench
     private void SyncInlinePlaceStrip()
     {
         if (_inlinePlaceStrip is null) return;
+        PresentArtFirstSpeaker();
         var shown = _shown;
         var latest = EraTW.Next.GEmuera.NextBridge.Latest;
         var title = shown?.Region?.Current?.Name?.Trim();

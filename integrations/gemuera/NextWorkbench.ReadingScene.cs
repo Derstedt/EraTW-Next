@@ -175,6 +175,7 @@ public partial class NextWorkbench
         };
         canvas.AddChild(_localBackdrop);
         _localBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        BuildArtFirstSpeaker(canvas);
         _stageCaption = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore,
             Position = new Vector2(18, 12) };
         canvas.AddChild(_stageCaption);
@@ -332,6 +333,7 @@ public partial class NextWorkbench
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
+        BuildArtFirstTrim();
         SetReadingType(NormalType);
         _modern.Resized += ReflowReadingScene;
         _readingRail.Resized += PaintReadingRail;
@@ -425,6 +427,8 @@ public partial class NextWorkbench
         _readingRail.OffsetRight = 600;
         _readingRail.OffsetTop = -400;
         _readingRail.OffsetBottom = -32;
+        _artFirstPlane.MoveChild(_artFirstName, -1);
+        _artFirstPlane.MoveChild(_artFirstMotif, -1);
     }
 
     private void ReflowReadingScene()

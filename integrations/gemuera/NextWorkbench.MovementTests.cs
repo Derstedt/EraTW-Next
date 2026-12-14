@@ -1036,6 +1036,12 @@ public partial class NextWorkbench
                     f.RequestId != chosen.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
                 await WaitForPresentationAsync(pause);
                 AssertNative(!summary!.Visible, "An authored WAIT was mistaken for an observed result.");
+                if (OS.GetCmdlineUserArgs().Contains("--next-art-review-test"))
+                {
+                    await TestArtReviewAsync(pause);
+                    GetTree().Quit(0);
+                    return;
+                }
                 await TestW1LiveSceneRailAsync(pause, riverArt);
                 AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
                     _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
