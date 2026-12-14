@@ -1,0 +1,47 @@
+{
+  "scope": "authoring only; no .NET bridge, Godot FPS or ERB interpreter measurements",
+  "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "samples": [
+    {
+      "bytes": 131106, "functions": 2339, "edits": 20, "repetitions": 5,
+      "first_iteration_is_not_os_cold_cache": true,
+      "decode_hash_ms": [0.9932590000971686, 0.186650000159716, 0.2889330003199575, 0.21612799991999054, 0.1920700001392106],
+      "index_ms": [15.469970000140165, 15.176460000020597, 10.847813000054884, 14.575155999864364, 15.974923000158014],
+      "propose_diff_ms": [32.98363500016421, 30.778873000144813, 29.82023200002004, 35.945596999681584, 28.643923999879917],
+      "median_decode_hash_ms": 0.21612799991999054,
+      "median_index_ms": 15.176460000020597,
+      "median_propose_diff_ms": 30.778873000144813,
+      "separate_tracemalloc_peak_bytes": 4396975
+    },
+    {
+      "bytes": 1048633, "functions": 18150, "edits": 20, "repetitions": 5,
+      "first_iteration_is_not_os_cold_cache": true,
+      "decode_hash_ms": [12.236049999955867, 3.224247000161995, 1.8563749999884749, 8.289565999803017, 2.4147859999175125],
+      "index_ms": [151.63740199977838, 100.5271859999084, 92.86071199994694, 99.11905299986756, 110.06159399994431],
+      "propose_diff_ms": [304.31620500030476, 278.5411970003224, 265.3605999998945, 278.25421100033054, 277.9876320000767],
+      "median_decode_hash_ms": 3.224247000161995,
+      "median_index_ms": 100.5271859999084,
+      "median_propose_diff_ms": 278.25421100033054,
+      "separate_tracemalloc_peak_bytes": 34927169
+    },
+    {
+      "bytes": 4194336, "functions": 71467, "edits": 20, "repetitions": 5,
+      "first_iteration_is_not_os_cold_cache": true,
+      "decode_hash_ms": [26.794784999765398, 13.90724999964732, 20.77227400013726, 14.94951199993011, 15.561715000330878],
+      "index_ms": [430.1534090000132, 392.8926099997625, 383.91688100000465, 406.58712799995556, 492.799616999946],
+      "propose_diff_ms": [1562.3318430002655, 1488.534098999935, 1228.2529009999053, 1393.0064750002202, 1444.4091810000828],
+      "median_decode_hash_ms": 15.561715000330878,
+      "median_index_ms": 406.58712799995556,
+      "median_propose_diff_ms": 1444.4091810000828,
+      "separate_tracemalloc_peak_bytes": 138369437
+    }
+  ],
+  "apply_backup_restore_128KiB_ms": [22.002675000294403, 13.666748000105144, 15.360973000042577, 17.8240300001562, 14.759617999970942, 14.09730600016701, 13.667813000211027, 14.559276999989379, 14.220907999970223, 14.056505000098696],
+  "median_apply_backup_restore_128KiB_ms": 14.3900924999798,
+  "notes": [
+    "Timing repetitions exclude tracemalloc; memory is measured in a separate pass.",
+    "Filesystem latency is this ephemeral environment, not a Windows desktop promise.",
+    "No regression percentage: this is the first measured implementation baseline."
+  ]
+}

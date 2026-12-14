@@ -1,0 +1,43 @@
+{
+  "review_only": true,
+  "frame_excerpt": {
+    "SessionId": "00000000-0000-0000-0000-000000000707",
+    "RequestId": 12,
+    "Receipt": {
+      "Outcome": "handled",
+      "Progress": "next-wait"
+    },
+    "Region": {
+      "Status": "observed",
+      "Action": {
+        "Function": "COM300",
+        "RequestId": 10,
+        "ReturnValue": 0,
+        "Before": {
+          "Position": {
+            "Area": 1,
+            "Room": 3,
+            "Name": "Original review room",
+            "Day": 2,
+            "Time": 10
+          },
+          "Energy": 100,
+          "Spirit": 20
+        },
+        "After": {
+          "Position": {
+            "Area": 1,
+            "Room": 3,
+            "Name": "Original review room",
+            "Day": 2,
+            "Time": 10
+          },
+          "Energy": 100,
+          "Spirit": 20
+        },
+        "FollowingTrainWait": null,
+        "FollowingRequestId": null
+      }
+    }
+  }
+}

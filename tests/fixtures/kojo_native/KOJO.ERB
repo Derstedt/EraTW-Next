@@ -1,0 +1,119 @@
+ ; Original H07 dialogue. Never copied from a game or submitted to a cloud model.
+@H07_OPTIONS
+PRINTL H07_AUTHOR_OPTIONS
+PRINTBUTTON "Alpha", 0
+PRINTBUTTON "Beta", 1
+PRINTBUTTON "Generic", 2
+PRINTBUTTON "Deliberate silence", 3
+PRINTBUTTON "Refuse", 4
+PRINTBUTTON "Unclassified", 5
+PRINTBUTTON "Second condition", 6
+PRINTL
+INPUT
+FLAG:80 = RESULT
+CALL KOJO_MESSAGE_SEND("IDLE", 0, TARGET)
+RETURN
+
+@KOJO_MESSAGE_SEND(ARGS, ARG:1, ARG:2)
+IF ARGS == "ASIDE"
+    CALL H07_IMPLICIT
+    RETURN 1
+ENDIF
+IF ARGS == "IDLE"
+    CALL H07_IMPLICIT
+    WAIT
+    RETURN 1
+ENDIF
+RESULT = 0
+RESULTS =
+RESULTS:1 =
+CALL M_KOJO_K1
+IF RESULT
+    TRYCCALLFORM M_KOJO%RESULTS%_MESSAGE_COM_K1_300
+    CATCH
+        CALL TRAIN_MESSAGE
+    ENDCATCH
+ELSE
+    CALL TRAIN_MESSAGE
+ENDIF
+RETURN RESULT
+
+@M_KOJO_K1
+IF FLAG:80 == 2
+    RETURN 0
+ELSEIF FLAG:80 == 1
+    RESULTS = _B
+    RESULTS:1 = Beta
+ELSE
+    RESULTS = _A
+    RESULTS:1 = Alpha
+ENDIF
+RETURN 1
+
+@M_KOJO_A_MESSAGE_COM_K1_300
+IF FLAG:80 == 3
+    RETURN 0
+ELSEIF FLAG:80 == 4
+    PRINTL H07_REFUSAL: I would rather not discuss that.
+    RETURN -1
+ELSEIF FLAG:80 == 5
+    RETURN 0
+ENDIF
+CALL M_KOJO_A_MESSAGE_COM_K1_300_1
+RETURN 1
+
+@M_KOJO_A_MESSAGE_COM_K1_300_1
+IF H07_ONCE()
+    PRINT H07_ALPHA: 早安🌿
+    CALL H07_COMPANION
+    PRINTL
+ELSE
+    PRINTL H07_OTHER_CONDITION
+ENDIF
+PRINTL H07_NARRATOR: The river quietly passes.
+PRINTL H07_UNKNOWN: This line has no speaker declaration.
+CALL KOJO_MESSAGE_SEND("ASIDE", 0, TARGET)
+PRINTL H07_WRAP: A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river. A lantern beside the river.
+PRINTFORM H07_RANDOM:{RAND:1000}
+PRINTL
+CALL H07_QUESTION
+RETURN 1
+
+@H07_COMPANION, ARG
+#DIM SAVED_TARGET
+SAVED_TARGET = TARGET
+TARGET = 2
+PRINT H07_COMPANION: The lantern is still lit.
+TARGET = SAVED_TARGET
+RETURN
+
+@H07_ONCE
+#FUNCTION
+FLAG:92 += 1
+RETURNF FLAG:80 != 6
+
+@H07_QUESTION
+PRINTL H07_TRANSIENT: This line is removed natively.
+CLEARLINE 1
+PRINTL H07_QUESTION
+PRINTBUTTON "Listen", 1
+PRINTBUTTON "Thank them", 2
+PRINTL
+INPUT
+IF RESULT == 1
+    PRINTL H07_REPLY_LISTEN
+ELSE
+    PRINTL H07_REPLY_THANK
+ENDIF
+RETURN 1
+
+@M_KOJO_B_MESSAGE_COM_K1_300
+PRINTL H07_BETA: A different author's words.
+RETURN 1
+
+@TRAIN_MESSAGE
+PRINTL H07_GENERIC: A quiet conversation.
+RETURN 1
+
+@H07_IMPLICIT
+PRINTL H07_IDLE: An unrelated event has no completed action owner.

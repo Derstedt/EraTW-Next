@@ -1,0 +1,16 @@
+config_version=5
+
+[application]
+config/name="EraTW-Next — 合成架构联调（非 ERA 兼容演示）"
+run/main_scene="res://Player.tscn"
+
+[display]
+window/size/viewport_width=1100
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+
+[dotnet]
+project/assembly_name="EraTW.Next.Player"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

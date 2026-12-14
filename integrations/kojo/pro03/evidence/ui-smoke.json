@@ -1,0 +1,216 @@
+{
+  "readonly": {
+    "scope": "03-K04 R1; actual Tk + existing CLI; original temporary sample",
+    "not_tested": [
+      "native OS folder dialog",
+      "Windows/macOS",
+      "human IME",
+      "kojo plugin",
+      "VM"
+    ],
+    "steps": [
+      {
+        "action": "explicit workspace -> real index",
+        "files": 1,
+        "service_exit": 0
+      },
+      {
+        "action": "filter -> select complete first occurrence -> select line",
+        "matching_occurrences": 2,
+        "line": 6,
+        "complete_fragment_before": "@GREETING\r\n; Keep this comment and the unknown directive untouched.\r#DIM LOCAL_NOTE\r\nPRINTL 夜色很好，欢迎歇脚。\r\nRETURN 0\n"
+      },
+      {
+        "action": "real Entry Unicode edit -> invoke propose -> full diff",
+        "service_exit": 0,
+        "expected_revision": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+        "proposed_revision": "e03620074348326677a98922438823a8e27e57edc95cb2256dbead99beb32f12",
+        "full_diff": "--- before\n+++ after\n@@ -2,7 +2,7 @@\n ; Mixed endings and duplicate names are intentional.\n @GREETING\r\n ; Keep this comment and the unknown directive untouched.\r#DIM LOCAL_NOTE\r\n-PRINTL 夜色很好，欢迎歇脚。\r\n+PRINTL 星光正好，欢迎歇脚。🙂\r\n RETURN 0\n @GREETING\r\n PRINTL 第二处问候：请保留这句。\r\n",
+        "display_complete": true,
+        "source_bytes_unchanged": true
+      },
+      {
+        "action": "invoke disabled save/restore controls",
+        "save_enabled": false,
+        "restore_enabled": false,
+        "source_bytes_unchanged": true
+      },
+      {
+        "action": "external edit after proposal -> retry same UI proposal",
+        "service_exit": 2,
+        "error": "conflict",
+        "old_proposal_invalidated": true,
+        "buffer_retained": true,
+        "external_bytes_preserved": true
+      },
+      {
+        "action": "reset unsaved buffer, not disk",
+        "external_bytes_preserved": true
+      },
+      {
+        "action": "harness resets fixture -> real UI no-op proposal",
+        "service_exit": 0,
+        "revision": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+        "not_a_gui_restore": true
+      },
+      {
+        "action": "select second same-named occurrence",
+        "occurrence": 1,
+        "correct_fragment": true
+      },
+      {
+        "action": "980x700 real window layout",
+        "visible_controls": 8,
+        "bounds": [
+          [
+            288,
+            539,
+            120,
+            37
+          ],
+          [
+            414,
+            539,
+            120,
+            37
+          ],
+          [
+            288,
+            581,
+            134,
+            37
+          ],
+          [
+            428,
+            581,
+            134,
+            37
+          ],
+          [
+            288,
+            508,
+            680,
+            26
+          ],
+          [
+            288,
+            188,
+            680,
+            282
+          ],
+          [
+            12,
+            634,
+            466,
+            25
+          ],
+          [
+            12,
+            663,
+            354,
+            25
+          ]
+        ]
+      },
+      {
+        "action": "external edit after index -> old candidate",
+        "service_read_exit": 0,
+        "ui_error": "stale_index",
+        "old_position_not_rebound": true
+      }
+    ],
+    "status": "passed",
+    "original_sha256": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+    "final_sha256": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+    "original_bytes": 381,
+    "original_crlf": 7,
+    "original_lone_cr": 1,
+    "original_lone_lf": 4,
+    "ui_visible": true,
+    "metadata_created": false
+  },
+  "practice": {
+    "scope": "03-K04 new neutral practice; real Tk + real CLI save/restore",
+    "steps": [
+      {
+        "action": "new practice -> navigate -> Unicode -> complete diff",
+        "before": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+        "proposed": "e03620074348326677a98922438823a8e27e57edc95cb2256dbead99beb32f12",
+        "source_unchanged": true,
+        "diff": "--- before\n+++ after\n@@ -2,7 +2,7 @@\n ; Mixed endings and duplicate names are intentional.\n @GREETING\r\n ; Keep this comment and the unknown directive untouched.\r#DIM LOCAL_NOTE\r\n-PRINTL 夜色很好，欢迎歇脚。\r\n+PRINTL 星光正好，欢迎歇脚。🙂\r\n RETURN 0\n @GREETING\r\n PRINTL 第二处问候：请保留这句。\r\n"
+      },
+      {
+        "action": "cancel actual save dialog",
+        "source_unchanged": true
+      },
+      {
+        "action": "external change after diff -> actual save confirmation",
+        "exit": 2,
+        "code": "conflict",
+        "external_preserved": true,
+        "author_buffer_preserved": true
+      },
+      {
+        "action": "confirm save -> real publication + backup",
+        "exit": 0,
+        "revision": "e03620074348326677a98922438823a8e27e57edc95cb2256dbead99beb32f12",
+        "backup_revision": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+        "backup_exact": true,
+        "close_during_write_refused": true
+      },
+      {
+        "action": "cancel restore then external change -> restore refused",
+        "exit": 2,
+        "code": "conflict",
+        "external_preserved": true
+      },
+      {
+        "action": "confirm restore through existing CLI",
+        "exit": 0,
+        "revision": "da8dc22e98a2aededc144b878b9d8d3e1b046e7ef5ba50330df2db3ccf85b301",
+        "byte_exact": true
+      },
+      {
+        "action": "inspect retained recovery records -> reopen read-only",
+        "records": 2,
+        "writable": false,
+        "byte_exact": true
+      },
+      {
+        "action": "980x700 practice controls visible",
+        "controls": [
+          "practice_button",
+          "save_button",
+          "restore_button",
+          "recovery_button"
+        ]
+      }
+    ],
+    "confirmation_dialogs": [
+      {
+        "widget": ".__tk__messagebox.no",
+        "answer": "no"
+      },
+      {
+        "widget": ".__tk__messagebox.yes",
+        "answer": "yes"
+      },
+      {
+        "widget": ".__tk__messagebox.yes",
+        "answer": "yes"
+      },
+      {
+        "widget": ".__tk__messagebox.no",
+        "answer": "no"
+      },
+      {
+        "widget": ".__tk__messagebox.yes",
+        "answer": "yes"
+      },
+      {
+        "widget": ".__tk__messagebox.yes",
+        "answer": "yes"
+      }
+    ]
+  }
+}

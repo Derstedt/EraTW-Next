@@ -1,0 +1,295 @@
+{
+  "producer_checkpoint": "a6ef4cadd527395a3d803bb4e6bf7dad0d29774d",
+  "tree": "a2227831158d6b2229091c3d45a41bd29ae092d8",
+  "scope": "A01/W1 original actual VM plus independent JSONL and loopback HTTP; not historical A, target B or cloud quality",
+  "python": {
+    "methods": 242,
+    "passed": 237,
+    "skipped": 5,
+    "seconds": 26.133,
+    "environment": "/usr/bin/python3 3.13.5; LD_PRELOAD removed"
+  },
+  "ai_unit": {
+    "methods": 57,
+    "passed": 57
+  },
+  "windows": {
+    "run": 49069898533,
+    "native_job": 150943205716,
+    "attempt": 2,
+    "first_attempt": {
+      "job": 150940773961,
+      "failure": "unchanged editor --import --quit timed out after 240s before native tests or A01",
+      "limits_changed": false
+    },
+    "actual_git_checkout_and_repeatable_composition": true,
+    "native_build_errors": 0,
+    "old_native_author_mcp_ai_h04_h07_steps": "success",
+    "new_a01_step": "success",
+    "rule_text_rng_predicate_parity": true,
+    "source_joins": 81,
+    "approved_offline_separate_process": true,
+    "late_real_restart_load_rejected": true,
+    "local_http_requests": 4,
+    "cases": [
+      {
+        "mode": 0,
+        "status": "original_preferred",
+        "requests": 0,
+        "offline": "original_preferred",
+        "execution": {
+          "coverage": "original",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 47,
+          "unknown_source": false,
+          "output_fragments": 9,
+          "output_utf8_bytes": 1226
+        },
+        "runtimeStepMs": [
+          182.88059999997586
+        ],
+        "runtimeStepMedianMs": 182.88059999997586,
+        "historyBytes": 90622,
+        "promptBytes": 0
+      },
+      {
+        "mode": 1,
+        "status": "generated",
+        "requests": 1,
+        "offline": "library",
+        "execution": {
+          "coverage": "supplementable",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 17,
+          "unknown_source": false,
+          "output_fragments": 1,
+          "output_utf8_bytes": 37
+        },
+        "runtimeStepMs": [
+          83.2567999999867,
+          83.1568000000118,
+          83.30780000000004,
+          83.49470000001702
+        ],
+        "runtimeStepMedianMs": 83.28229999999337,
+        "historyBytes": 32273,
+        "promptBytes": 2612
+      },
+      {
+        "mode": 2,
+        "status": "generated",
+        "requests": 1,
+        "offline": "library",
+        "execution": {
+          "coverage": "supplementable",
+          "routes": [
+            "native-generic",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 17,
+          "unknown_source": false,
+          "output_fragments": 1,
+          "output_utf8_bytes": 34
+        },
+        "runtimeStepMs": [
+          209.73459999999022,
+          83.19629999999734,
+          83.15300000001002,
+          83.42200000001299
+        ],
+        "runtimeStepMedianMs": 83.30915000000516,
+        "historyBytes": 31059,
+        "promptBytes": 2602
+      },
+      {
+        "mode": 3,
+        "status": "author_silence",
+        "requests": 0,
+        "offline": "author_silence",
+        "execution": {
+          "coverage": "intentional-silence",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 17,
+          "unknown_source": false,
+          "output_fragments": 0,
+          "output_utf8_bytes": 0
+        },
+        "runtimeStepMs": [
+          182.85399999999186
+        ],
+        "runtimeStepMedianMs": 182.85399999999186,
+        "historyBytes": 31641,
+        "promptBytes": 0
+      },
+      {
+        "mode": 4,
+        "status": "author_refusal",
+        "requests": 0,
+        "offline": "author_refusal",
+        "execution": {
+          "coverage": "explicit-refusal",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 19,
+          "unknown_source": false,
+          "output_fragments": 1,
+          "output_utf8_bytes": 45
+        },
+        "runtimeStepMs": [
+          184.707799999984
+        ],
+        "runtimeStepMedianMs": 184.707799999984,
+        "historyBytes": 33374,
+        "promptBytes": 0
+      },
+      {
+        "mode": 5,
+        "status": "coverage_unknown",
+        "requests": 0,
+        "offline": "coverage_unknown",
+        "execution": {
+          "coverage": "unknown",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 18,
+          "unknown_source": false,
+          "output_fragments": 0,
+          "output_utf8_bytes": 0
+        },
+        "runtimeStepMs": [
+          167.00540000002206
+        ],
+        "runtimeStepMedianMs": 167.00540000002206,
+        "historyBytes": 31629,
+        "promptBytes": 0
+      },
+      {
+        "mode": 6,
+        "status": "generated",
+        "requests": 1,
+        "offline": "library",
+        "execution": {
+          "coverage": "supplementable",
+          "routes": [
+            "author-specific",
+            "unknown"
+          ],
+          "source_count": 2,
+          "source_locations": 44,
+          "unknown_source": false,
+          "output_fragments": 8,
+          "output_utf8_bytes": 1181
+        },
+        "runtimeStepMs": [
+          242.19629999998915,
+          82.90110000001505,
+          83.35400000001414,
+          100.01890000000913
+        ],
+        "runtimeStepMedianMs": 91.68645000001163,
+        "historyBytes": 88312,
+        "promptBytes": 4493
+      }
+    ],
+    "artifact_id": 16658146627,
+    "artifact_zip_sha256": "db9c6b1aea1ba21ce5c294d387f372c1517c07ec7b16c6e47c3ad3bde03a768e"
+  },
+  "local_native": {
+    "kit": "fixed retained source-kit; upstream Git history absent",
+    "exact_repository_overlay_bytes": true,
+    "cold_start_default_passed": false,
+    "baseline_same_failure": true,
+    "diagnostic_startup_delay_seconds": 60,
+    "semantic_parity_after_diagnostic_delay": true,
+    "requests": 4,
+    "late_real_restart_load_rejected": true,
+    "source_joins": 81,
+    "notes": [
+      "diagnostic delay exists only in a local runner, not repository/CI",
+      "offline NuGet vulnerability metadata unavailable (NU1900)",
+      "upstream Godot editor shutdown_adb_on_exit warning/error retained separately",
+      "native Unicode measurement warnings occur on/off; original text/span assertions retained",
+      "font fallback is local system Noto symlink, no font distribution"
+    ]
+  },
+  "consumer_combination": {
+    "pr": 89,
+    "head": "2738dae84199066157226eb41a0afac9e81459f8",
+    "downloaded_checkout": "c673da832315865e20e9f7f77ad5f282496f0843",
+    "downloaded_tree": "22a4fd043a87f60fe10da935095e0be1da7e0c8a",
+    "only_increment_after_h07": true,
+    "native_visual_files_unchanged": true,
+    "python_methods": 242,
+    "passed": 237,
+    "skipped": 5,
+    "seconds": 25.554,
+    "scope": "Python combination only; not new consumer GPU or AI display acceptance"
+  },
+  "reader_cpu_replay": {
+    "kind": "replay of actual original producer evidence, not a live VM",
+    "runsMs": [
+      65.89078999968478,
+      32.56766399999833,
+      82.54512199982855,
+      124.82799899999009,
+      219.0895650001039
+    ],
+    "medianMs": 82.54512199982855,
+    "evidenceBytes": 90622,
+    "dynamicContextBytes": 2226,
+    "execution": {
+      "selection": {
+        "session": "42442ff9-9e80-4535-b0bb-ffe883eb7f97",
+        "epoch": 3,
+        "root": 5,
+        "command_request": 14,
+        "first": 130
+      },
+      "call": 5,
+      "settlement_sequence": 192,
+      "coverage": "original",
+      "routes": [
+        "author-specific",
+        "unknown"
+      ],
+      "identity": "46d208a56ec5a1f037e4771a300bad550368b8781806bf910459ec07e28fa9dd",
+      "source_count": 2,
+      "source_locations": 47,
+      "unknown_source": false,
+      "output_fragments": 9,
+      "output_utf8_bytes": 1226
+    }
+  },
+  "cloud_requests": 0,
+  "provider_usage": "local fixture values only; not actual tokens, KV-cache or monetary billing",
+  "real_A_rerun": false,
+  "remaining": [
+    "A01 full character/author coverage",
+    "A02 cross-playthrough reviewed content",
+    "A03 shared budget",
+    "A06 save-branch memory",
+    "client adoption UX",
+    "real model quality/cache/billing",
+    "target B/Skia",
+    "release performance"
+  ]
+}

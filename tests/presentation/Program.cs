@@ -1,0 +1,345 @@
+using System.Diagnostics;
+using System.Text.Json;
+using EraTW.Next.GEmuera;
+
+string root = Path.Combine(Path.GetTempPath(), "eratw-presentation-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+int passed = 0;
+void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+void Throws<T>(Action action) where T : Exception
+{
+    try { action(); } catch (T) { return; }
+    throw new InvalidOperationException("Expected " + typeof(T).Name);
+}
+void Test(string name, Action action)
+{
+    action(); passed++; Console.WriteLine("PASS " + name);
+}
+PresentationJournal New() => new(Path.Combine(root, Guid.NewGuid() + ".etnlog"), Guid.NewGuid());
+try
+{
+    NativeFrame ChoiceFrame() => new(Guid.NewGuid(), 1, 2, "IntValue", 80, "WaitInput",
+        ["Choose a path"], [new NativeChoice("East", "10")], false, "MAP.ERB", 8, "MAP");
+    Test("decision_refresh_excludes_transport_identity_only", () =>
+    {
+        var first = ChoiceFrame();
+        Check(NativeDecision.Fingerprint(first) == NativeDecision.Fingerprint(first with { Revision = 9, RequestId = 20 }),
+            "Transport-only refresh should preserve the choice guard.");
+    });
+    Test("decision_visible_and_world_changes_expire_intent", () =>
+    {
+        var first = ChoiceFrame();
+        foreach (var changed in new[] {
+            first with { Lines = ["Changed prompt"] },
+            first with { Choices = [new NativeChoice("West", "10")] },
+            first with { SourceLine = 9 },
+            first with { FunctionName = "OTHER" },
+            first with { InputType = "StrValue" },
+            first with { SessionId = Guid.NewGuid() },
+            first with { TimeoutMs = 50 },
+            first with { World = new NativeWorld(1, [
+                new NativeWatchedValue("location", "CFLAG", [0,300], true, 22L, null)]) },
+        })
+            Check(NativeDecision.Fingerprint(first) != NativeDecision.Fingerprint(changed), "Changed context reused guard.");
+    });
+    Test("decision_consumed_input_invalidates_identical_menu", () =>
+    {
+        var first = ChoiceFrame();
+        foreach (string origin in new[] { "external", "native-ui" })
+        {
+            var consumed = first with { Receipt = new NativeInputReceipt(
+                first.SessionId, first.RequestId, first.Revision, "handled", 3, origin) };
+            Check(NativeDecision.Fingerprint(first) != NativeDecision.Fingerprint(consumed),
+                "Same visible outcome allowed repeated effect.");
+        }
+    });
+    Test("decision_selection_requires_advertised_live_button", () =>
+    {
+        var first = ChoiceFrame();
+        first = first with { DecisionId = NativeDecision.Fingerprint(first) };
+        Check(NativeDecision.Allows(first, first.DecisionId!, "10"), "Live choice rejected.");
+        Check(!NativeDecision.Allows(first, first.DecisionId!, "11"), "Invented choice accepted.");
+        Check(!NativeDecision.Allows(first, "old", "10"), "Old context accepted.");
+        Check(!NativeDecision.Allows(first with { Ended = true }, first.DecisionId!, "10"), "Ended context accepted.");
+        Check(!NativeDecision.Allows(first with { Error = "fault" }, first.DecisionId!, "10"), "Error context accepted.");
+        Check(!NativeDecision.Allows(first with { InputType = "EnterKey" }, first.DecisionId!, "10"), "Enter gate became a menu.");
+        Check(!NativeDecision.Allows(null, "", "10"), "Missing frame accepted.");
+    });
+    Test("native_authority_owner_redraw_and_exactly_once", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var frame = ChoiceFrame() with { DecisionId = "first" };
+        Check(authority.PlayerMaySubmit(frame), "Default player was disabled.");
+        Check(authority.Grant(frame, "first", "npc") is null, "NPC took player ownership.");
+        var permit = authority.Grant(frame, "first", "player")!;
+        Check(permit is not null && !authority.PlayerMaySubmit(frame), "Grant did not transfer ownership.");
+        var refreshed = frame with { RequestId = 999, Revision = 999 };
+        Check(authority.Grant(refreshed, "first", "player") == permit, "Redraw replaced a live permit.");
+        Check(authority.Submit(refreshed, permit!.Id) is { Submitted: true }, "First submit rejected.");
+        Check(authority.Submit(refreshed, permit.Id) is null && authority.Grant(refreshed, "first", "player") is null,
+            "Redraw or duplicate grant unlocked a submitted intent.");
+        Check(authority.BeginConsume(refreshed, permit.Id, permit.Epoch), "Owner consumption failed.");
+        Check(!authority.BeginConsume(refreshed, permit.Id, permit.Epoch) && !authority.Revoke(frame.SessionId, permit.Id),
+            "Started action was replayed or retroactively revoked.");
+        authority.Observe(frame with { DecisionId = "following-wait" });
+        Check(authority.PlayerMaySubmit(frame with { DecisionId = "following-wait" }), "Next native wait stayed locked.");
+    });
+    Test("native_authority_revoke_and_restart_do_not_revive_pending_input", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var frame = ChoiceFrame() with { DecisionId = "npc-wait", InputActor = new("npc", "npc", "7") };
+        Check(!authority.PlayerMaySubmit(frame), "Player stole native NPC wait.");
+        var permit = authority.Grant(frame, "npc-wait", "npc")!;
+        authority.Submit(frame, permit.Id);
+        Check(authority.Revoke(frame.SessionId, permit.Id), "Queued intent could not be revoked.");
+        Check(!authority.BeginConsume(frame, permit.Id, permit.Epoch), "Queued revoked intent reached handler.");
+        var second = authority.Grant(frame, "npc-wait", "npc")!;
+        Check(second.Id != permit.Id && second.Epoch > permit.Epoch, "New explicit grant reused an old token.");
+        authority.Submit(frame, second.Id);
+        authority.Observe(frame with { SessionId = Guid.NewGuid() });
+        Check(!authority.BeginConsume(frame, second.Id, second.Epoch), "Old session token revived.");
+        authority.Reset();
+        Check(!authority.BeginConsume(frame, second.Id, second.Epoch), "Restart revived a submitted token.");
+    });
+    Test("native_role_is_bound_to_actual_source_and_actor", () =>
+    {
+        string game = Path.Combine(root, "npc-game"); Directory.CreateDirectory(Path.Combine(game, "ERB"));
+        string source = Path.Combine(game, "ERB", "NPC.ERB"); File.WriteAllText(source, "@NPC\nINPUT\n");
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source))).ToLowerInvariant();
+        string profile = Path.Combine(root, "npc-points.json");
+        File.WriteAllText(profile, JsonSerializer.Serialize(new[] { new { File = "ERB/NPC.ERB", Function = "NPC", Revision = hash, ActorKey = "npc" } }));
+        NativeInputRoles.Configure(profile, game);
+        var frame = ChoiceFrame() with { SourceFile = "NPC.ERB", FunctionName = "NPC", World = new(1, [
+            new NativeWatchedValue("npc", "FLAG", [0], true, 7L, null)]) };
+        frame = frame with { InputActor = NativeInputRoles.Capture(frame) };
+        Check(frame.InputActor == new NativeInputActor("npc", "npc", "7") && NativeInputRoles.IsCurrent(frame), "Actual actor missing.");
+        Check(NativeInputRoles.Capture(frame with { FunctionName = "OTHER" }).Kind == "player", "Other wait became NPC.");
+        File.WriteAllText(source, "@NPC\nWAIT \n");
+        Check(!NativeInputRoles.IsCurrent(frame), "Source replacement retained authority.");
+        NativeInputRoles.Configure(null, game);
+        Check(NativeInputRoles.Capture(frame).Kind == "player", "Optional profile could not be disabled.");
+    });
+    Test("legacy_paths_exact_case_and_missing_are_observable", () =>
+    {
+        string folder = Path.Combine(root, "Csv"); Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "Flag.csv"); File.WriteAllText(file, "1,neutral");
+        Check(NativePaths.Resolve(file) == file, "Exact case path was changed.");
+        Check(NativePaths.Resolve(Path.Combine(root, "csv", "FLAG.CSV")) == file ||
+            OperatingSystem.IsWindows(), "Unique legacy file was not resolved.");
+        Check(File.ReadAllText(NativePaths.Resolve(Path.Combine(root, "csv", "FLAG.CSV"))) == "1,neutral",
+            "Resolution did not return the real file.");
+        Check(Directory.Exists(NativePaths.Resolve(Path.Combine(root, "CSV"), true)), "Directory was not resolved.");
+        string resolvedRoot = NativePaths.Resolve(Path.Combine(root, "csv") + Path.DirectorySeparatorChar, true);
+        Check(Path.EndsInDirectorySeparator(resolvedRoot) && File.Exists(resolvedRoot + "Flag.csv"),
+            "Resolving a directory lost the trailing separator used by legacy concatenation.");
+        string missing = Path.Combine(root, "csv", "missing.csv");
+        Check(NativePaths.Resolve(missing) == missing, "Missing reference silently redirected.");
+        Check(NativePaths.Resolve(Path.Combine(file, "missing")) == Path.Combine(file, "missing"),
+            "File treated as directory.");
+    });
+    Test("legacy_path_ambiguity_is_not_arbitrary_selection", () =>
+    {
+        // Case-sensitive hosts can represent the ambiguity; Windows aliases
+        // cannot. The archive ambiguity is separately tested on both systems.
+        string folder = Path.Combine(root, "ambiguous"); Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "Item.png"), "a");
+        File.WriteAllText(Path.Combine(folder, "item.png"), "b");
+        if (Directory.GetFiles(folder).Length == 2)
+            Throws<IOException>(() => NativePaths.Resolve(Path.Combine(folder, "ITEM.png")));
+        Check(NativePaths.Resolve(Path.Combine(folder, "Item.png")) == Path.Combine(folder, "Item.png"),
+            "Exact match should remain usable.");
+    });
+    Test("intermediate_output_survives_clear", () =>
+    {
+        using var log = New();
+        log.Append("append", "第一句");
+        log.Append("append", "第二句🙂");
+        log.Append("clear");
+        log.Append("append", "最终画面");
+        var page = log.ReadPage(0);
+        Check(page.Select(e => e.Sequence).SequenceEqual(new long[] { 1, 2, 3, 4 }), "Sequence gap.");
+        Check(page[0].Text == "第一句" && page[1].Text == "第二句🙂" && page[2].Kind == "clear",
+            "Intermediate output lost.");
+    });
+    Test("slow_reader_sparse_index_and_pagination", () =>
+    {
+        using var log = New();
+        for (int i = 0; i < 20000; i++) log.Append("append", "line-" + i);
+        Check(log.IndexEntries == (20000 + 255) / 256, "Payload-sized index.");
+        long cursor = 0;
+        while (cursor < log.Count)
+        {
+            var page = log.ReadPage(cursor, 31);
+            foreach (var entry in page) Check(entry.Text == "line-" + cursor++, "Replay reordered.");
+        }
+        Check(cursor == 20000, "Dropped output.");
+        Check(log.ReadPage(19999, 200).Count == 1 && log.ReadPage(20000).Count == 0, "Page bounds.");
+    });
+    Test("independent_readers", () =>
+    {
+        using var log = New();
+        for (int i = 0; i < 1000; i++) log.Append("append", i.ToString());
+        Parallel.For(0, 4, _ =>
+        {
+            for (int i = 0; i < 1000; i += 73)
+                Check(log.ReadPage(i, 73)[0].Text == i.ToString(), "Shared reader cursor.");
+        });
+    });
+    Test("concurrent_publication_complete_sequences", () =>
+    {
+        using var log = New();
+        Parallel.For(0, 500, i => log.Append("append", i.ToString()));
+        var page = log.ReadPage(0, 500);
+        Check(page.Count == 500 && page.Select(x => x.Text).Distinct().Count() == 500, "Lost writer.");
+    });
+    Test("large_unicode_no_hidden_truncation", () =>
+    {
+        using var log = New();
+        string text = string.Concat(Enumerable.Repeat("长中文🙂\r\n", 30000));
+        log.Append("append", text, source: new("测试.ERB", 42, "口上"));
+        var entry = log.ReadPage(0)[0];
+        Check(entry.Text == text && entry.Source?.Function == "口上", "Unicode/source was truncated.");
+    });
+    Test("kojo_metadata_preserves_history_and_old_display_cursor", () =>
+    {
+        using var log = New();
+        var source = new KojoSource("ERB/ORIGINAL.ERB", 4, "SPEAK", 1, new string('A', 64));
+        var trace = new KojoTrace("enter", 1, 1, 1, null, 2, source, 7, "COMMAND", 300,
+            null, "unknown", "unknown");
+        log.Append("append", "before");
+        for (int i = 0; i < 130; i++) log.Append("kojo", kojo: trace);
+        log.Append("append", "after");
+        Check(log.ReadPage(1, 130).Count == 130 && log.ReadPage(1, 1)[0].Kojo == trace,
+            "Ordered semantic evidence disappeared.");
+        using var cursor = new PresentationCursor(log);
+        var seen = new List<string>();
+        var clock = Stopwatch.StartNew();
+        while (cursor.Position < log.Count)
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Metadata blocked display.");
+            if (cursor.TryTake(out var entry)) seen.Add(entry.Text);
+            else Thread.Sleep(1);
+        }
+        Check(seen.SequenceEqual(new[] { "before", "after" }) && cursor.Position == 132,
+            "Diagnostic records changed old display semantics or sequence identity.");
+        log.Append("kojo");
+        Throws<InvalidOperationException>(() => {
+            while (clock.Elapsed.TotalSeconds < 10) { cursor.TryTake(out _); Thread.Sleep(1); }
+        });
+    });
+    Test("reopen_closed_session_and_reject_append", () =>
+    {
+        var log = New();
+        log.Append("append", "previous session");
+        log.Dispose();
+        Check(log.ReadPage(0)[0].Text == "previous session", "Closed history unavailable.");
+        Throws<InvalidOperationException>(() => log.Append("append"));
+        using var reopened = PresentationJournal.OpenReadOnly(log.Path);
+        Check(reopened.SessionId == log.SessionId && reopened.Count == 1, "Reopen identity.");
+        Check(reopened.ReadPage(0)[0].Text == "previous session", "Reopen payload.");
+        Throws<InvalidOperationException>(() => reopened.Append("append"));
+    });
+    Test("no_clobber_and_invalid_ranges", () =>
+    {
+        using var log = New();
+        Throws<IOException>(() => { using var duplicate = new PresentationJournal(log.Path, Guid.NewGuid()); });
+        Throws<ArgumentOutOfRangeException>(() => log.ReadPage(-1));
+        Throws<ArgumentOutOfRangeException>(() => log.ReadPage(0, 0));
+    });
+    Test("truncated_log_is_error_not_empty_success", () =>
+    {
+        var log = New();
+        log.Append("append", "do not silently skip me");
+        log.Dispose();
+        using (var file = new FileStream(log.Path, FileMode.Open, FileAccess.Write))
+            file.SetLength(file.Length - 3);
+        Throws<InvalidDataException>(() => { using var broken = PresentationJournal.OpenReadOnly(log.Path); });
+    });
+    Test("asynchronous_cursor_keeps_all_slow_consumer_events", () =>
+    {
+        using var log = New();
+        for (int i = 0; i < 5000; i++) log.Append("append", "cursor-" + i);
+        using var cursor = new PresentationCursor(log);
+        int caller = Environment.CurrentManagedThreadId;
+        var clock = Stopwatch.StartNew();
+        int count = 0;
+        while (count < 5000)
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Cursor stalled.");
+            if (cursor.TryTake(out var entry))
+                Check(entry.Text == "cursor-" + count++, "Cursor lost/reordered data.");
+            else Thread.Sleep(1);
+        }
+        Check(cursor.Position == 5000 && cursor.LastReadThreadId != caller, "IO ran on the UI caller.");
+        log.Append("append", "later");
+        NativeEvent tail;
+        while (!cursor.TryTake(out tail))
+        {
+            if (clock.Elapsed.TotalSeconds > 10) throw new TimeoutException("Cursor missed later publication.");
+            Thread.Sleep(1);
+        }
+        Check(cursor.Position == 5001 && tail.Text == "later", "New tail was skipped.");
+    });
+    Test("cursor_failure_is_observable_not_an_empty_page", () =>
+    {
+        var log = New();
+        log.Append("append", "bad-tail");
+        log.Dispose();
+        using (var file = new FileStream(log.Path, FileMode.Open, FileAccess.Write))
+            file.SetLength(file.Length - 1);
+        using var cursor = new PresentationCursor(log);
+        var clock = Stopwatch.StartNew();
+        Throws<InvalidDataException>(() =>
+        {
+            while (clock.Elapsed.TotalSeconds < 5) { cursor.TryTake(out _); Thread.Sleep(1); }
+            throw new TimeoutException("Corrupt page was silently retried.");
+        });
+    });
+    Test("disposing_old_cursor_retains_history_and_new_session", () =>
+    {
+        using var oldLog = New();
+        oldLog.Append("append", "old");
+        var oldCursor = new PresentationCursor(oldLog);
+        oldCursor.TryTake(out _);
+        oldCursor.Dispose();
+        Throws<ObjectDisposedException>(() => oldCursor.TryTake(out _));
+        Check(oldLog.ReadPage(0)[0].Text == "old", "Cursor deleted its source.");
+        using var newLog = New();
+        newLog.Append("append", "new");
+        using var current = new PresentationCursor(newLog);
+        var clock = Stopwatch.StartNew();
+        NativeEvent entry;
+        while (!current.TryTake(out entry))
+        {
+            if (clock.Elapsed.TotalSeconds > 5) throw new TimeoutException("New session stalled.");
+            Thread.Sleep(1);
+        }
+        Check(entry.Text == "new" && entry.SessionId != oldLog.SessionId, "Old cursor contaminated new session.");
+    });
+    Console.WriteLine(JsonSerializer.Serialize(new { suite = "presentation-journal", tests = passed, failures = 0 }));
+    if (args.Contains("--benchmark"))
+    {
+        var samples = new List<object>();
+        for (int repeat = 0; repeat < 6; repeat++)
+        {
+            using var log = New();
+            long before = GC.GetTotalAllocatedBytes(true);
+            var clock = Stopwatch.StartNew();
+            for (int i = 0; i < 10000; i++) log.Append("append", "原创测试中文🙂-" + i);
+            long cursor = 0;
+            while (cursor < log.Count) cursor += log.ReadPage(cursor).Count;
+            clock.Stop();
+            samples.Add(new { repetition = repeat, warmup = repeat == 0, count = cursor,
+                milliseconds = clock.Elapsed.TotalMilliseconds,
+                allocatedBytes = GC.GetTotalAllocatedBytes(true) - before,
+                fileBytes = new FileInfo(log.Path).Length, sparseIndexEntries = log.IndexEntries });
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new { benchmark = "disk-journal-append-and-replay",
+            runtime = Environment.Version.ToString(), os = Environment.OSVersion.ToString(), samples,
+            scope = "local presentation log only; NOT game FPS or full ERB compatibility" }));
+    }
+}
+finally { Directory.Delete(root, recursive: true); }
