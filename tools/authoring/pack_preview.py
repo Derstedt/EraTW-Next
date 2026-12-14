@@ -2,7 +2,16 @@
 
 Not an installer, public manifest schema, ERB runner or save migrator. The draft's
 baseline is an opaque declaration, not a verified game fingerprint. Default
-inspection does not create locks, receipts or directories. Mutation only targets
+inspection does not create locks, receipts or directories. Optional --context is
+local experiment evidence, NOT an extension of the exported manifest. Its JSON
+contains package_sha256, expected_revision (null for create), candidate and peers.
+Each candidate/peer declares id, version, requires (id -> exact version label) and
+conflicts (IDs); peers also give archive (relative to context) and package_sha256.
+Empty requires/conflicts/peers must be explicit. No semantic version ordering or
+installed-game facts are inferred. Preview returns context_sha256; writes require
+--expected-context with that digest. Context-created labs cannot omit this check
+on later upgrade/rollback. Legacy labs retain their original isolated-only path.
+Mutation only targets
 new tempfile-created labs and reuses the existing author publication/recovery
 service. Use python -B to suppress the interpreter's own bytecode cache writes.
 """
@@ -41,6 +50,8 @@ PREFIX = "eratw-pro04-"
 MARKER = ".pro04-lab.json"
 PURPOSE = "04-K06-disposable-experiment"
 SELECTION = "selection.json"
+WORK_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
+MAX_PEERS = 16
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?\Z", re.I)
 UNKNOWN = {
@@ -214,16 +225,191 @@ def _preview(pack: Draft, baseline: str, current: Draft | None = None) -> dict:
             "notice": "No work identity, rights, dependency resolution, gameplay or save compatibility is certified."}
 
 
-def preview(package: Path, baseline: str, *, against: Path | None = None, lab: Path | None = None) -> dict:
+
+def _lab_work(root: Path) -> str | None:
+    return _json(_read_file(root / MARKER, 16384)).get("work_id")
+
+
+def _context_review(pack: Draft, baseline: str, current: Draft | None, revision: str | None,
+                    work_id: str | None, context: Path | None) -> dict:
+    """Check explicit local claims against immutable archive snapshots; no writes.
+
+    Even 'satisfied' means only this caller-supplied experiment. Author identity,
+    rights and actual game dependencies remain unknown in the exported draft.
+    """
+    report = {"status": "unknown", "eligible": False, "context_sha256": None,
+              "package_sha256": pack.sha256, "expected_revision": revision,
+              "current_package_sha256": current.sha256 if current else None, "checked_packages": [],
+              "candidate": None, "same_work_replacement": False, "diagnostics": [],
+              "basis": "explicit local claims + verified archive bytes; not a real installation"}
+
+    def note(code, **details):
+        report["diagnostics"].append({"code": code, **details})
+
+    if context is None:
+        note("context_unknown", package_sha256=pack.sha256,
+             message="Dependencies, work identity and other selected packages need explicit review.")
+        return report
+    context = Path(context)
+    raw = _read_file(context, MAX_MANIFEST)
+    report["context_sha256"] = _sha(raw)
+    evidence = _json(raw)
+    fields = {"package_sha256", "expected_revision", "candidate", "peers"}
+    if not isinstance(evidence, dict) or set(evidence) - fields:
+        _error("context", "Only local package/revision/candidate/peers context fields are accepted.")
+    if set(evidence) != fields:
+        note("facts_unknown", fields=sorted(fields - set(evidence)), package_sha256=pack.sha256)
+        return report
+    if evidence["package_sha256"] != pack.sha256:
+        note("package_changed", package_sha256=pack.sha256, expected=evidence["package_sha256"])
+    if evidence["expected_revision"] != revision:
+        note("selection_changed", expected=evidence["expected_revision"], actual=revision)
+    if current is not None and work_id is None:
+        note("current_identity_unknown", package_sha256=current.sha256,
+             message="Use a new context-created lab; old draft/--against carries no work identity.")
+
+    def claim(value, digest):
+        required = {"id", "version", "requires", "conflicts"}
+        if not isinstance(value, dict):
+            _error("context", "A package claim must be an object.")
+        if set(value) != required:
+            if set(value) - required:
+                _error("context", "Unknown package claim fields are not accepted.")
+            note("facts_unknown", package_sha256=digest, fields=sorted(required - set(value)))
+            return None
+        if (not isinstance(value["id"], str) or not WORK_ID.fullmatch(value["id"])
+                or not isinstance(value["version"], str) or not value["version"].strip()
+                or len(value["version"]) > 128
+                or not isinstance(value["requires"], dict)
+                or not all(isinstance(k, str) and WORK_ID.fullmatch(k) and isinstance(v, str)
+                           and v.strip() and len(v) <= 128 for k, v in value["requires"].items())
+                or not isinstance(value["conflicts"], list)
+                or not all(isinstance(k, str) and WORK_ID.fullmatch(k) for k in value["conflicts"])
+                or len(set(value["conflicts"])) != len(value["conflicts"])):
+            _error("context", "Invalid explicit work ID, exact version, dependency or conflict claim.")
+        return {**value, "package_sha256": digest}
+
+    candidate = claim(evidence["candidate"], pack.sha256)
+    report["candidate"] = candidate
+    if candidate is not None and work_id is not None:
+        report["same_work_replacement"] = candidate["id"] == work_id
+        if candidate["id"] != work_id:
+            note("different_work", package_sha256=pack.sha256, package_id=candidate["id"],
+                 expected=work_id, message="This lab replaces versions of one explicitly named work only.")
+    peers = evidence["peers"]
+    if not isinstance(peers, list) or len(peers) > MAX_PEERS:
+        _error("context", "Supply an explicit peers list of at most 16 local archives.")
+    participants = [(candidate, pack)] if candidate is not None else []
+    expanded = sum(map(len, pack.members.values()))
+    for peer in peers:
+        peer_fields = {"archive", "package_sha256", "id", "version", "requires", "conflicts"}
+        if not isinstance(peer, dict) or set(peer) - peer_fields:
+            _error("context", "A peer must be an object with only the six documented local fields.")
+        if set(peer) != peer_fields:
+            note("facts_unknown", package_id=peer.get("id"), package_sha256=peer.get("package_sha256"),
+                 fields=sorted(peer_fields - set(peer)))
+            continue
+        if not isinstance(peer["archive"], str) or not peer["archive"] or not _is_digest(peer["package_sha256"]):
+            _error("context", "A peer must name a local archive and its reviewed SHA256.")
+        _names([peer["archive"]])  # Relative, portable local reference; no traversal, NUL or surrogate.
+        metadata = claim({k: peer[k] for k in ("id", "version", "requires", "conflicts")}, peer["package_sha256"])
+        try:
+            other = load_package(context.parent / peer["archive"])
+        except (OSError, AuthoringError) as error:
+            note("peer_unavailable", package_id=peer["id"], package_sha256=peer["package_sha256"],
+                 cause=getattr(error, "code", "io"))
+            continue
+        if other.sha256 != peer["package_sha256"]:
+            note("peer_changed", package_id=peer["id"], package_sha256=peer["package_sha256"], actual=other.sha256)
+            continue
+        expanded += sum(map(len, other.members.values()))
+        if expanded > MAX_BYTES:
+            _error("budget", "Context's combined expanded archives exceed the 64 MiB experiment budget.")
+        if other.manifest["baseline"] != baseline:
+            note("peer_baseline", package_id=peer["id"], package_sha256=other.sha256,
+                 expected=baseline, actual=other.manifest["baseline"])
+        if metadata is not None:
+            participants.append((metadata, other))
+    report["checked_packages"] = [
+        {"id": item["id"], "version": item["version"], "package_sha256": member.sha256,
+         "files": member.manifest["files"]} for item, member in participants]
+    by_id, seen_archives = {}, set()
+    for metadata, _ in participants:
+        identity = metadata["id"]
+        if metadata["package_sha256"] in seen_archives:
+            note("duplicate_archive", package_id=identity, package_sha256=metadata["package_sha256"])
+        seen_archives.add(metadata["package_sha256"])
+        if identity in by_id:
+            note("duplicate_work", package_id=identity, package_sha256=metadata["package_sha256"],
+                 other_package_sha256=by_id[identity]["package_sha256"])
+        by_id[identity] = metadata
+    for metadata, _ in participants:
+        for required, version in metadata["requires"].items():
+            other = by_id.get(required)
+            if other is None or other["version"] != version or required == metadata["id"]:
+                note("missing_dependency" if other is None else "dependency_version", package_id=metadata["id"],
+                     package_sha256=metadata["package_sha256"], dependency=required, expected=version,
+                     actual=other["version"] if other else None)
+        for identity in metadata["conflicts"]:
+            if identity in by_id:
+                note("mutually_exclusive", package_id=metadata["id"], package_sha256=metadata["package_sha256"],
+                     other_package_id=identity, other_package_sha256=by_id[identity]["package_sha256"])
+    # Shared exact directories are fine; files, ancestor files and directory aliases are not.
+    # Old content of the SAME work is replaced as a whole, not counted as a competing pack.
+    occupied = {}
+    for metadata, member_pack in participants:
+        for name in sorted(member_pack.manifest["files"]):
+            parts = name.split("/")
+            for index in range(1, len(parts) + 1):
+                prefix = "/".join(parts[:index])
+                key = unicodedata.normalize("NFC", prefix).casefold()
+                is_file = index == len(parts)
+                prior = occupied.get(key)
+                if prior is not None:
+                    owner, spelling, owner_file, owner_path = prior
+                    if owner["package_sha256"] != metadata["package_sha256"] and (is_file or owner_file or prefix != spelling):
+                        note("path_conflict", package_id=metadata["id"], package_sha256=metadata["package_sha256"],
+                             path=name, other_package_id=owner["id"], other_package_sha256=owner["package_sha256"],
+                             other_path=owner_path, component=prefix,
+                             kind="case_or_unicode_alias" if prefix != spelling else "occupied")
+                else:
+                    occupied[key] = (metadata, prefix, is_file, name)
+    report["eligible"] = not report["diagnostics"]
+    report["status"] = ("satisfied" if report["eligible"] else "unknown"
+                        if any(d["code"].endswith("unknown") for d in report["diagnostics"]) else "rejected")
+    return report
+
+
+def _activation_review(pack, baseline, current, revision, work_id, context, expected_context):
+    if context is None and work_id is None and expected_context is None:
+        return None  # Retain #147's explicitly isolated legacy experiment; no dependency claim.
+    if context is None or not _is_digest(expected_context):
+        _error("context_required", "Context-based activation needs --context and reviewed --expected-context.")
+    if current is not None and work_id is None:
+        _error("context_required", "Do not adopt a legacy lab; create a new context-based experiment.")
+    result = _context_review(pack, baseline, current, revision, work_id, context)
+    if result["context_sha256"] != expected_context:
+        _error("conflict", "Local context changed since preview; review again.")
+    if not result["eligible"]:
+        raise AuthoringError("preflight", "Explicit local experiment requirements are not satisfied.", details=result)
+    return result
+
+def preview(package: Path, baseline: str, *, against: Path | None = None, lab: Path | None = None,
+            context: Path | None = None) -> dict:
     if against is not None and lab is not None:
         _error("arguments", "Choose either --against or --lab, not both.")
-    current, revision = None, None
+    current, revision, work_id = None, None, None
     if lab is not None:
-        _, document, current = _current(Path(lab), baseline)
+        root, document, current = _current(Path(lab), baseline)
         revision = document.revision
+        work_id = _lab_work(root)
     elif against is not None:
         current = load_package(against)
-    result = _preview(load_package(package), baseline, current)
+    pack = load_package(package)
+    result = _preview(pack, baseline, current)
+    result["preflight"] = _context_review(pack, baseline, current, revision, work_id, context)
+    if context is not None or work_id is not None:
+        result["applicable_to_experiment"] &= result["preflight"]["eligible"]
     if revision is not None:
         result["expected_revision"] = revision
     return result
@@ -236,7 +422,8 @@ def _root(path: Path, baseline: str) -> Path:
     if path.parent.resolve() != Path(tempfile.gettempdir()).resolve() or not path.name.startswith(PREFIX):
         _error("lab", "Only this prototype's direct-child temporary labs are accepted.")
     marker = _json(_read_file(path / MARKER, 16384))
-    if (not isinstance(marker, dict) or set(marker) != {"purpose", "baseline"}
+    if (not isinstance(marker, dict) or set(marker) not in ({"purpose", "baseline"}, {"purpose", "baseline", "work_id"})
+            or ("work_id" in marker and (not isinstance(marker["work_id"], str) or not WORK_ID.fullmatch(marker["work_id"])))
             or marker["purpose"] != PURPOSE or marker["baseline"] != baseline):
         _error("lab", "Lab marker or expected baseline does not match.")
     _no_links(path / "versions")
@@ -299,6 +486,7 @@ def _current(lab: Path, baseline: str):
 def status(lab: Path, baseline: str) -> dict:
     root, document, pack = _current(Path(lab), baseline)
     return {"scope": PURPOSE, "mode": "status", "write_performed": False, "lab": str(root),
+            "work_id": _lab_work(root), "context_required": _lab_work(root) is not None,
             "active": pack.sha256, "expected_revision": document.revision,
             "content": str(root / "versions" / pack.sha256 / "content"),
             "retained_ids": sorted(p.name for p in (root / "versions").iterdir() if _is_digest(p.name)),
@@ -352,36 +540,48 @@ def _selection(version: str) -> bytes:
     return (json.dumps({"active": version, "generation": uuid.uuid4().hex}, sort_keys=True) + "\n").encode()
 
 
-def create_lab(package: Path, baseline: str, expected_package: str, *, experimental_write: bool = False) -> dict:
+def create_lab(package: Path, baseline: str, expected_package: str, *, experimental_write: bool = False,
+               context: Path | None = None, expected_context: str | None = None) -> dict:
     _write_gate(experimental_write)
     pack = load_package(package)
     _eligible(pack, baseline, expected_package)
+    review = _activation_review(pack, baseline, None, None, None, context, expected_context)
     root = Path(tempfile.mkdtemp(prefix=PREFIX)).resolve()
     # No caller-supplied destination and no existing directory is ever adopted.
     try:
         (root / "versions").mkdir()
-        _write_bytes(root / MARKER, json.dumps({"purpose": PURPOSE, "baseline": baseline}).encode())
+        marker = {"purpose": PURPOSE, "baseline": baseline}
+        if review is not None:
+            marker["work_id"] = review["candidate"]["id"]
+        _write_bytes(root / MARKER, json.dumps(marker).encode())
         _stage(root, pack)
+        if review is not None:
+            _eligible(load_package(package), baseline, pack.sha256)
+            _activation_review(pack, baseline, None, None, None, context, expected_context)
         temporary = Workspace._write_temporary(root, _selection(pack.sha256))
         try:
             publish_new(temporary, root / SELECTION)
         finally:
             temporary.unlink(missing_ok=True)
         result = status(root, baseline)
-        return {**result, "mode": "create", "write_performed": True}
+        return {**result, "mode": "create", "write_performed": True, "preflight": review}
     except (OSError, AuthoringError) as error:
         # Report our new root for inspection; never disguise a partial create as success.
         raise AuthoringError("create_failed", "New experimental lab was not fully created; source packages are unchanged.",
                              details={"lab": str(root), "cause": getattr(error, "code", "io")}) from error
 
 
-def _switch(root: Path, version: str, baseline: str, expected_revision: str) -> dict:
+def _switch(root: Path, version: str, baseline: str, expected_revision: str, *,
+            context: Path | None = None, expected_context: str | None = None, package: Path | None = None) -> dict:
     _, document, previous = _current(root, baseline)
     if document.revision != expected_revision:
         _error("conflict", "Selection changed since review; preview again.")
     target = _stored(root, version)
     if target.manifest["baseline"] != baseline:
         _error("baseline", "Retained package baseline differs from the lab.")
+    if package is not None and context is not None:
+        _eligible(load_package(package), baseline, version)
+    review = _activation_review(target, baseline, previous, document.revision, _lab_work(root), context, expected_context)
     data = _selection(version)
     # Reuse the original expected-revision, OS-lock, displaced-file recovery path.
     receipt = Workspace(root, writable=True).apply(
@@ -390,29 +590,35 @@ def _switch(root: Path, version: str, baseline: str, expected_revision: str) -> 
     if result["active"] != version or result["expected_revision"] != _sha(data):
         _error("conflict_after_publish", "Selection changed after publication; inspect author recovery records.")
     return {**result, "write_performed": True, "previous": previous.sha256, "author_recovery": receipt,
+            "preflight": review,
             "durability": "process-interruption checks only; not a multi-file power-loss transaction"}
 
 
 def upgrade(lab: Path, package: Path, baseline: str, expected_revision: str,
-            expected_package: str, *, experimental_write: bool = False) -> dict:
+            expected_package: str, *, experimental_write: bool = False,
+            context: Path | None = None, expected_context: str | None = None) -> dict:
     _write_gate(experimental_write)
     pack = load_package(package)
     _eligible(pack, baseline, expected_package)
     root = _root(Path(lab), baseline)
     with document_lock(root / ".pro04-switch.lock"):
-        _, document, _ = _current(root, baseline)
+        _, document, current = _current(root, baseline)
         if document.revision != expected_revision:
             _error("conflict", "Selection changed since review; nothing was staged.")
+        _activation_review(pack, baseline, current, document.revision, _lab_work(root), context, expected_context)
         _stage(root, pack)
-        return {**_switch(root, pack.sha256, baseline, expected_revision), "mode": "upgrade"}
+        return {**_switch(root, pack.sha256, baseline, expected_revision, context=context,
+                         expected_context=expected_context, package=package), "mode": "upgrade"}
 
 
 def rollback(lab: Path, version: str, baseline: str, expected_revision: str,
-             *, experimental_write: bool = False) -> dict:
+             *, experimental_write: bool = False, context: Path | None = None,
+             expected_context: str | None = None) -> dict:
     _write_gate(experimental_write)
     root = _root(Path(lab), baseline)
     with document_lock(root / ".pro04-switch.lock"):
-        return {**_switch(root, version, baseline, expected_revision), "mode": "rollback"}
+        return {**_switch(root, version, baseline, expected_revision, context=context,
+                         expected_context=expected_context), "mode": "rollback"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -425,11 +631,14 @@ def main(argv: list[str] | None = None) -> int:
         if operation in ("preview", "create", "upgrade"):
             command.add_argument("package", type=Path)
         command.add_argument("--baseline", required=True, help="Exact expected draft label; not a real-game compatibility proof")
+        if operation != "status":
+            command.add_argument("--context", type=Path, help="Explicit local experiment facts; not an exported manifest")
         if operation == "preview":
             compare = command.add_mutually_exclusive_group()
             compare.add_argument("--against", type=Path)
             compare.add_argument("--lab", type=Path)
         if operation in ("create", "upgrade", "rollback"):
+            command.add_argument("--expected-context", help="SHA256 of the context reviewed by preview")
             command.add_argument("--experimental-write", action="store_true", help="Opt in to disposable local writes; NOT R2 approval")
         if operation in ("create", "upgrade"):
             command.add_argument("--expected-package", required=True, help="Package SHA256 from the reviewed preview")
