@@ -93,8 +93,10 @@ def verify(plan: dict, expected_commit: str, expected_tree: str, matrix: Path,
                 issue = "evidence-unreadable"
         if issue is not None:
             issues.append({"check": check, "code": issue})
+    # The plan binds the supplied bytes, not the checkout that produced them.
     return {"status": "incomplete" if issues else "ready-for-human-review",
-            "mode": plan["mode"], **identity, "issues": issues, "release_authorized": False}
+            "mode": plan["mode"], **identity, "issues": issues,
+            "producer_provenance": "unverified", "release_authorized": False}
 
 
 def main() -> int:
@@ -112,7 +114,8 @@ def main() -> int:
         return 0 if not report["issues"] else 3
     except (ValueError, OSError, RecursionError) as error:
         message = str(error) if isinstance(error, ValueError) else "Candidate evidence could not be read."
-        print(json.dumps({"status": "invalid", "error": message, "release_authorized": False}, ensure_ascii=True),
+        print(json.dumps({"status": "invalid", "error": message,
+                          "producer_provenance": "unverified", "release_authorized": False}, ensure_ascii=True),
               file=sys.stderr)
         return 2
 

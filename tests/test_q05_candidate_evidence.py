@@ -66,6 +66,23 @@ class CandidateEvidenceTests(unittest.TestCase):
             {"check": "V4", "code": "digest-mismatch"},
         ])
 
+    def test_candidate_relabel_keeps_integrity_but_not_producer_provenance(self):
+        receipts = {path: path.read_bytes() for path in self.root.glob("V*.evidence")}
+        digests = {check: entry["sha256"] for check, entry in self.plan["checks"].items()}
+        # Present the same receipts as a new candidate, without producing any new evidence.
+        self.identity.update(commit="c" * 40, tree="d" * 40)
+        self.plan.update(self.identity)
+        for entry in self.plan["checks"].values():
+            entry.update(self.identity)
+        report = self.report()
+        self.assertEqual(report["commit"], "c" * 40)
+        self.assertEqual(report["issues"], [])
+        self.assertEqual({path: path.read_bytes() for path in receipts}, receipts)
+        self.assertEqual({check: entry["sha256"] for check, entry in self.plan["checks"].items()}, digests)
+        self.assertEqual(report["status"], "ready-for-human-review")
+        self.assertFalse(report["release_authorized"])
+        self.assertEqual(report.get("producer_provenance"), "unverified")
+
     def test_mode_and_pinned_matrix_cannot_be_substituted(self):
         self.proof("OFF", self.off | {"offline_requests": 1})
         self.assertIn({"check": "V8", "code": "mode-evidence"}, self.report()["issues"])
