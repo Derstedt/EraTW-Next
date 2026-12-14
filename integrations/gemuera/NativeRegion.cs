@@ -15,7 +15,12 @@ namespace EraTW.Next.GEmuera;
 
 internal static partial class NativeRegion
 {
-    private sealed record Profile(string Adapter, string Id, Dictionary<string, string> Files, KojoProfile? Kojo = null);
+    private sealed record Profile(string Adapter, string Id, Dictionary<string, string> Files,
+        KojoProfile? Kojo = null, FieldBinding[]? Observations = null);
+    // Reviewed private mappings, never expressions or inferred TW indices. Files
+    // supplies the required byte revision; functions/phases constrain visibility.
+    private sealed record FieldBinding(string Key, string Variable, long[] Indices, string Unit,
+        string File, string[] Functions, string[] Phases);
     private sealed record BoundFile(string Relative, string Full, string Revision);
     internal sealed class Call(string name, RegionSource source, long[] args, string[] strings)
     {
@@ -25,6 +30,9 @@ internal static partial class NativeRegion
         internal readonly string[] Strings = strings;
         internal readonly List<string> Printed = [];
         internal RegionAction? Action;
+        internal readonly Guid Session = _session;
+        internal readonly long Generation = _generation;
+        internal bool CanSettle;
     }
 
     private static readonly HashSet<string> Observed = new(StringComparer.Ordinal) {
@@ -41,7 +49,10 @@ internal static partial class NativeRegion
     private static readonly Dictionary<long, ImmutableArray<RegionField>> Relations = [];
     private static readonly Dictionary<(string, long?), RegionPresentation> Presentations = [];
     private static ImmutableArray<string> _layout = [];
-    private static RegionAction? _movement, _action;
+    private static RegionAction? _movement, _action, _trainReturned;
+    private static RegionSource? _trainMenuSource;
+    private static FieldBinding[] _bindings = [];
+    private static long _generation;
     private static string? _profile, _error;
     private static bool _enabled;
     private static string? _profilePath, _gameRoot;
@@ -57,7 +68,7 @@ internal static partial class NativeRegion
 
     public static void Begin(Guid session)
     {
-        _session = session;
+        _session = session; _generation = 0; _bindings = [];
         NativeKojo.Begin(null);
         Clear();
         Files.Clear(); _profile = null; _error = null; _enabled = false;
@@ -88,6 +99,8 @@ internal static partial class NativeRegion
                     throw new InvalidDataException("Region source is changed or ambiguous: " + relative);
                 Files.Add(basename, new(relative, full, revision.ToUpperInvariant()));
             }
+            ValidateBindings(profile.Observations ?? []);
+            _bindings = profile.Observations ?? [];
             _profile = profile.Id; _enabled = true;
             NativeKojo.Begin(profile.Kojo);
         }
@@ -95,12 +108,37 @@ internal static partial class NativeRegion
             JsonException or ArgumentException)
         {
             // Optional projection cannot prevent the original game from running.
-            Files.Clear(); _error = error.Message;
+            Files.Clear(); _bindings = []; _enabled = false; _error = error.Message;
         }
     }
 
+    private static void ValidateBindings(FieldBinding[] bindings)
+    {
+        if (bindings.Length > 32)
+            throw new InvalidDataException("At most 32 explicit region observations are supported.");
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in bindings)
+        {
+            if (item is null || !Identifier(item.Key) || !keys.Add(item.Key) ||
+                !Identifier(item.Variable) || item.Variable != item.Variable.ToUpperInvariant() ||
+                item.Indices is null || item.Indices.Length > 3 || item.Indices.Any(i => i < 0) ||
+                string.IsNullOrWhiteSpace(item.Unit) || item.Unit.Length > 64 || item.Unit.Any(char.IsControl) ||
+                item.File is null || !Files.Values.Any(f => f.Relative == item.File) ||
+                item.Functions is not { Length: > 0 and <= 16 } ||
+                item.Functions.Any(f => !Identifier(f) || f != f.ToUpperInvariant()) ||
+                item.Phases is not { Length: > 0 and <= 4 } ||
+                item.Phases.Any(p => p is not ("before" or "after" or "waiting" or "following-train-wait")))
+                throw new InvalidDataException("Invalid, duplicate or unbound region observation mapping.");
+        }
+    }
+
+    private static bool Identifier(string? value) => value is { Length: > 0 and <= 64 } &&
+        (char.IsLetter(value[0]) || value[0] == '_') && value.All(c => char.IsLetterOrDigit(c) || c == '_');
+
     private static void Clear()
     {
+        ++_generation;
+        _trainReturned = null; _trainMenuSource = null;
         Tiles.Clear(); Gates.Clear(); Commands.Clear(); Vitals.Clear(); Relations.Clear();
         Presentations.Clear(); _layout = []; _movement = null; _action = null;
         _mapArea = null; _mapFrom = null; _mapMode = null;
@@ -137,12 +175,16 @@ internal static partial class NativeRegion
     internal static void Enter(CalledFunction call, UserDefinedFunctionArgument? args)
     {
         if (!_enabled || !NextBridge.IsOwnerThread) return;
+        call.NextRegionCall = null;
         string name = call.FunctionName.ToUpperInvariant();
+        // Invalidation does not depend on trusting the newly loaded source.
+        // A suspended old call may still return; its generation must not revive it.
+        if (name is "SYSTEM_TITLE" or "EVENTFIRST" or "EVENTLOAD") { Clear(); return; }
+        if (name is "SHOW_STATUS" or "SHOW_USERCOM") _trainMenuSource = null;
         if (!Observed.Contains(name) && !IsGate(name) && !IsCommand(name)) return;
         var label = call.CurrentLabel;
         var source = Resolve(new(label.Position.Filename, label.Position.LineNo, name));
         if (source is null) return;
-        if (name is "SYSTEM_TITLE" or "EVENTFIRST" or "EVENTLOAD") { Clear(); return; }
         var trace = new Call(name, source, args?.TransporterInt.ToArray() ?? [],
             args?.TransporterStr.ToArray() ?? []);
         call.NextRegionCall = trace;
@@ -162,9 +204,11 @@ internal static partial class NativeRegion
         {
             trace.Action = new(name, NextBridge.Latest?.RequestId ?? -1,
                 name == "SKIP_MOVE" && trace.Args.Length > 1 ? trace.Args[1] : null,
-                Sample(), null, null, "in-progress", source);
+                Sample("before", source), null, null, "in-progress", source);
+            trace.CanSettle = IsCommand(name) && call.ReturnAddress is null && !label.IsMethod &&
+                GlobalStatic.Process.State.SystemState == SystemStateCode.Train_CallComXX;
             if (name == "SKIP_MOVE") _movement = trace.Action;
-            else _action = trace.Action;
+            else { _action = trace.Action; _trainReturned = null; }
         }
     }
 
@@ -172,6 +216,9 @@ internal static partial class NativeRegion
     {
         var trace = call.NextRegionCall;
         if (!_enabled || trace is null || !NextBridge.IsOwnerThread) return;
+        call.NextRegionCall = null;
+        if (trace.Session != _session || trace.Generation != _generation) return;
+        if (trace.Name == "SHOW_USERCOM") _trainMenuSource = trace.Source;
         if (trace.Name is "DRAW_MAP" or "DRAW_COLOREDMAP")
             _layout = PrivateStrings(call, trace.Name == "DRAW_MAP" ? "AA" : "MAP");
         else if (trace.Name == "GETMAP") CaptureTile(call, trace);
@@ -197,13 +244,13 @@ internal static partial class NativeRegion
         }
         if (trace.Action is { } action)
         {
-            var after = Sample();
+            var after = Sample("after", trace.Source);
             string progress = trace.Name != "SKIP_MOVE" ? "function-returned" :
                 after.Position.Room == action.Destination ? "arrived" : "interrupted-or-diverted";
             action = action with { After = after, ReturnValue = returned, Progress = progress };
-            if (trace.Name == "SKIP_MOVE") _movement = action; else _action = action;
+            if (trace.Name == "SKIP_MOVE") _movement = action;
+            else { _action = action; _trainReturned = trace.CanSettle ? action : null; }
         }
-        call.NextRegionCall = null;
     }
 
     internal static void Printed(string text)
@@ -212,7 +259,7 @@ internal static partial class NativeRegion
         foreach (var call in GlobalStatic.Process.State.NextRegionCalls)
         {
             var trace = call.NextRegionCall;
-            if (trace is not null && trace.Name is "INFO_BASE" or "INFO_TARGET_SITUATION" or
+            if (trace is not null && trace.Session == _session && trace.Generation == _generation && trace.Name is "INFO_BASE" or "INFO_TARGET_SITUATION" or
                 "SHOW_EQUIP_2" or "LOOK_AT" or "INFO_GPS") trace.Printed.Add(text);
         }
     }
@@ -235,7 +282,8 @@ internal static partial class NativeRegion
         // ODEKAKE/global-map transformations or call NAME_FROM_PLACE.
         long? room = PrivateNumber(call, "P_ID"), area = Number("MAIN_MAP", 0);
         var draw = GlobalStatic.Process.State.NextRegionCalls.LastOrDefault(c =>
-            c.NextRegionCall?.Name is "DRAW_MAP" or "DRAW_COLOREDMAP");
+            c.NextRegionCall is { } active && active.Session == _session &&
+            active.Generation == _generation && active.Name is "DRAW_MAP" or "DRAW_COLOREDMAP");
         if (room is null || area is null || draw is null || trace.Args.Length == 0) return;
         bool colored = draw.FunctionName == "DRAW_COLOREDMAP";
         long? row = PrivateNumber(draw, colored ? "ROW" : "LINENUM");
