@@ -20,14 +20,20 @@ internal sealed record NativeAtlasPlot(Rect2 CellBounds, IReadOnlyList<MapLandma
 internal sealed record AtlasPersonLink(string Id, string Label);
 internal sealed record MapView(string Region, string Location, string Time, string People, IReadOnlyList<MapExit> Exits,
     Vector2? Origin = null, bool NativeGeometry = false, NativeAtlasPlot? Plot = null, MapPlace? Current = null,
-    IReadOnlyList<AtlasPersonLink>? PeopleLinks = null, int OtherPeople = 0);
+    IReadOnlyList<AtlasPersonLink>? PeopleLinks = null, int OtherPeople = 0, bool RiverIllustration = false);
 
 public partial class NextRegionMap : VBoxContainer
 {
     private static readonly Color Ink = new("#111f23"), PanelInk = new("#18282e"), Grid = new("#293a3d");
     private static readonly Color Paper = new("#f1e5ca"), Mist = new("#abbfbc"), Copper = new("#e6b87c");
     private static readonly Color Teal = new("#80b9a9"), Muted = new("#809195"), Blocked = new("#d59689");
+    private static readonly Color DossierPaper = new("#f3e6ca"), DossierInk = new("#232e2b");
+    private static readonly Color DossierMuted = new("#4d5348"), DossierEdge = new("#a59773");
     private Vector2? _origin;
+    private bool _illustrated;
+    private PanelContainer _overview = null!;
+    private Button _overviewToggle = null!;
+    internal bool OverviewOpen => _overviewToggle.ButtonPressed;
     private Label? _currentLocation;
     private Label _currentContext = null!, _peoplePreview = null!;
     private HBoxContainer _peopleEntries = null!;
@@ -48,16 +54,30 @@ public partial class NextRegionMap : VBoxContainer
         if (_focusTint == next) return;
         _focusTint = next;
         if (_chartInk is null) return;
+        PaintMapStates(_overviewToggle);
         if (_focusView is not null) PaintMapStates(_focusView);
-        if (_emptyRouteMenu is not null) PaintMapStates(_emptyRouteMenu);
+        if (_emptyRouteMenu is not null) PaintDossierStates(_emptyRouteMenu);
         foreach (var button in _markers.Values) PaintMapStates(button);
-        foreach (var button in _candidateRows.Values) PaintMapStates(button);
-        foreach (var button in _peopleButtons.Values) PaintMapStates(button);
+        foreach (var button in _candidateRows.Values) PaintDossierStates(button);
+        foreach (var button in _peopleButtons.Values) PaintDossierStates(button);
         UpdateSelectionStyles();
     }
 
     private void PaintMapStates(Button button) =>
         new WorkbenchSurface.ButtonSkin(Ink, Paper, Mist, _focusTint, Grid, 9, 9).Apply(button);
+
+    private void PaintDossierStates(Button button, bool selected = false) =>
+        new WorkbenchSurface.ButtonSkin(DossierPaper, DossierInk, DossierMuted, _focusTint, DossierEdge,
+            10, 7).Apply(button, selected);
+
+    internal void SetOverview(bool open)
+    {
+        if (_overviewToggle.ButtonPressed != open)
+            _overviewToggle.SetPressedNoSignal(open);
+        _overviewToggle.Text = open ? "收起总览" : "打开总览";
+        _overview.Visible = open;
+        Reflow();
+    }
 
     private bool _nativeGeometry;
     private readonly Dictionary<MapPlace, Button> _markers = new();
@@ -98,23 +118,33 @@ public partial class NextRegionMap : VBoxContainer
                 .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
             for (int i = 0; i < _destinations.Length; i++) _mapNumbers.Add(_destinations[i].Key, i + 1);
         }
-        AddThemeConstantOverride("separation", 12);
-        AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
-        AddChild(Caption(view.Region, Paper, 37));
-        _currentContext = Caption("", Mist, 17);
+        AddThemeConstantOverride("separation", 10);
+        var masthead = new HBoxContainer();
+        masthead.AddThemeConstantOverride("separation", 12);
+        AddChild(masthead);
+        var mastheadText = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        masthead.AddChild(mastheadText);
+        var title = Caption(view.Region, Paper, 30);
+        title.ClipText = true;
+        title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        title.TooltipText = view.Region;
+        mastheadText.AddChild(title);
+        _currentContext = Caption("", Mist, 16);
         _currentContext.Name = "AtlasCurrentContext";
-        AddChild(_currentContext);
-        _peoplePreview = Caption("", Mist, 16);
-        _peoplePreview.Name = "AtlasPeoplePreview";
-        _peoplePreview.ClipText = true;
-        _peoplePreview.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        _peoplePreview.MaxLinesVisible = 1;
-        _peoplePreview.MouseFilter = MouseFilterEnum.Ignore;
-        AddChild(_peoplePreview);
-        _peopleEntries = new HBoxContainer { Name = "AtlasPeopleEntries" };
-        _peopleEntries.AddThemeConstantOverride("separation", 8);
-        AddChild(_peopleEntries);
-        UpdateObservedContext(view);
+        _currentContext.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        mastheadText.AddChild(_currentContext);
+        _overviewToggle = new Button
+        {
+            Name = "AtlasOverviewToggle", Text = "打开总览", ToggleMode = true,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            TooltipText = "显示或隐藏人物和出口，不推进游戏。"
+        };
+        PaintMapStates(_overviewToggle);
+        _overviewToggle.Toggled += open =>
+        {
+            SetOverview(open);
+        };
+        masthead.AddChild(_overviewToggle);
         _layout = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _layout.AddThemeConstantOverride("separation", 16);
         AddChild(_layout);
@@ -128,6 +158,19 @@ public partial class NextRegionMap : VBoxContainer
             Modulate = new Color(1, 1, 1, .18f) };
         _chartBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _chart.AddChild(_chartBackdrop);
+        if (view.RiverIllustration && ResourceLoader.Exists("res://Next/art/river-scroll.webp") &&
+            GD.Load<Texture2D>("res://Next/art/river-scroll.webp") is { } painting)
+        {
+            _illustrated = true;
+            var illustratedPaper = new TextureRect
+            {
+                Name = "AtlasIllustratedPaper", Texture = painting, MouseFilter = MouseFilterEnum.Ignore,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered
+            };
+            illustratedPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _chart.AddChild(illustratedPaper);
+        }
         _chartInk = new Control { MouseFilter = MouseFilterEnum.Ignore };
         _chartInk.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _chartInk.Draw += DrawChart;
@@ -137,18 +180,37 @@ public partial class NextRegionMap : VBoxContainer
         {
             _currentLocation = Caption("当前位置", Paper, 15);
             _currentLocation.Name = "NativeCurrentLocation";
+            _currentLocation.AddThemeColorOverride("font_outline_color", Ink);
+            _currentLocation.AddThemeConstantOverride("outline_size", 5);
             _currentLocation.MouseFilter = MouseFilterEnum.Ignore;
             _chart.AddChild(_currentLocation);
         }
 
 
-        var side = new PanelContainer { CustomMinimumSize = new Vector2(284, 0) };
-        side.AddThemeStyleboxOverride("panel", Surface(PanelInk, Grid, 16));
+        var side = _overview = new PanelContainer
+        {
+            Name = "AtlasOverview", Visible = false, CustomMinimumSize = new Vector2(304, 0)
+        };
+        side.AddThemeStyleboxOverride("panel", Surface(DossierPaper, DossierEdge, 13));
         _layout.AddChild(side);
         var rail = new VBoxContainer();
-        rail.AddThemeConstantOverride("separation", 10);
+        rail.AddThemeConstantOverride("separation", 7);
         side.AddChild(rail);
-        rail.AddChild(Caption("离开此地", Paper, 22));
+        var localTitle = Caption(view.Location, DossierInk, 22);
+        localTitle.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        rail.AddChild(localTitle);
+        _peoplePreview = Caption("", DossierMuted, 15);
+        _peoplePreview.Name = "AtlasPeoplePreview";
+        _peoplePreview.ClipText = true;
+        _peoplePreview.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        _peoplePreview.MaxLinesVisible = 1;
+        _peoplePreview.MouseFilter = MouseFilterEnum.Ignore;
+        rail.AddChild(_peoplePreview);
+        _peopleEntries = new HBoxContainer { Name = "AtlasPeopleEntries" };
+        _peopleEntries.AddThemeConstantOverride("separation", 6);
+        rail.AddChild(_peopleEntries);
+        UpdateObservedContext(view);
+        rail.AddChild(Caption("出口", DossierInk, 19));
         _scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
         rail.AddChild(_scroll);
@@ -158,7 +220,7 @@ public partial class NextRegionMap : VBoxContainer
         if (NoObservedExitOptions)
         {
             _scroll.Hide();
-            var explanation = Caption("还没有观察到出口选项。可到原生菜单查看。", Mist, 16);
+            var explanation = Caption("还没有观察到出口选项。可到原生菜单查看。", DossierInk, 16);
             explanation.Name = "AtlasNoObservedExits";
             explanation.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             rail.AddChild(explanation);
@@ -168,7 +230,7 @@ public partial class NextRegionMap : VBoxContainer
                 SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
                 TooltipText = "仅打开同一原生菜单，不提交游戏选项。"
             };
-            PaintMapStates(entry);
+            PaintDossierStates(entry);
             entry.Pressed += () => OriginalExitMenuRequested?.Invoke(entry);
             rail.AddChild(entry);
         }
@@ -182,7 +244,7 @@ public partial class NextRegionMap : VBoxContainer
             var exit = view.Exits[i];
             if (exit.CandidateId is not { } id || !unique.Contains(id))
             {
-                var uncertain = Caption($"{exit.Name}  ·  无法区分，请用原生菜单", Mist, 16);
+                var uncertain = Caption($"{exit.Name}  ·  无法区分，请用原生菜单", DossierInk, 16);
                 uncertain.Name = $"UnresolvedExit_{i}";
                 uncertain.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 _rows.AddChild(uncertain);
@@ -191,6 +253,10 @@ public partial class NextRegionMap : VBoxContainer
             string prefix = exit.Destination is { } destination && _mapNumbers.TryGetValue(destination, out int number)
                 ? $"{number:D2}  " : "";
             var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}", exit);
+            row.ClipText = true;
+            row.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            row.TooltipText = $"{exit.Name} · {Title(exit.Access)}";
+            PaintDossierStates(row);
             row.Pressed += () => Select(exit);
             _rows.AddChild(row);
             _candidateRows.Add(id, row);
@@ -213,6 +279,11 @@ public partial class NextRegionMap : VBoxContainer
             marker.Pressed += () =>
             {
                 var known = place.Where(exit => exit.CandidateId is { } id && unique.Contains(id)).ToArray();
+                if (!OverviewOpen)
+                {
+                    SetOverview(true);
+                    _overviewToggle.GrabFocus();
+                }
                 if (count == 1 && known.Length == 1) Select(known[0]);
                 else if (known.Length > 0) _candidateRows[known[0].CandidateId!].GrabFocus();
                 else _detail.Text = "无法区分这里的行动，请用原生菜单。";
@@ -256,21 +327,21 @@ public partial class NextRegionMap : VBoxContainer
                 viewTools.AddChild(_focusView);
             }
         }
-        _detail = Caption("选择路线可查看出口信息，不会移动。", Mist, 16);
+        _detail = Caption("选择路线可查看出口信息，不会移动。", DossierInk, 16);
         _detail.Name = "ExitDetail";
         _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _detail.Visible = !NoObservedExitOptions;
-        AddChild(_detail);
+        rail.AddChild(_detail);
         Resized += Reflow;
         Reflow();
     }
 
     internal void UpdateObservedContext(MapView view)
     {
-        var text = $"当前位置 · {view.Location}     {view.Time}     {view.People}";
+        var text = $"当前位置 · {view.Location}     {view.Time}";
         if (_currentContext.Text != text) _currentContext.Text = text;
         var links = view.PeopleLinks ?? [];
-        var caption = view.OtherPeople > 0 ? $"人物速览 · 另 {view.OtherPeople} 位见人物页" : "人物速览 · 仅查看";
+        var caption = view.OtherPeople > 0 ? $"同场人物 · 另 {view.OtherPeople} 位" : "同场人物";
         if (_peoplePreview.Text != caption) _peoplePreview.Text = caption;
         foreach (var id in _peopleButtons.Keys.Where(id => !links.Any(link => link.Id == id)).ToArray())
         {
@@ -289,7 +360,7 @@ public partial class NextRegionMap : VBoxContainer
                 button = new Button { ClipText = true, Alignment = HorizontalAlignment.Left,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                     SizeFlagsHorizontal = SizeFlags.ExpandFill };
-                PaintMapStates(button);
+                PaintDossierStates(button);
                 button.Pressed += () =>
                 {
                     if (_peopleButtons.GetValueOrDefault(link.Id) == button && button.IsVisibleInTree())
@@ -308,10 +379,10 @@ public partial class NextRegionMap : VBoxContainer
         }
     }
 
-    private string AtlasLegend() => _plot is null
+    private string AtlasLegend() => (_illustrated ? "绘卷为插画 · " : "") + (_plot is null
         ? (NoObservedExitOptions ? "位置来自原生观察；当前没有格位资料。" : "尚无原生格位；仍可查看列表。") :
         _crowded.Count > 0 ? "部分地点过密 · 请从出口清单选择" :
-        _nearby ? "当前位置附近 · 所有出口仍在清单" : "原生格位示意 · 地点间不表示路线或距离";
+        _nearby ? "当前位置附近 · 所有出口仍在清单" : "格位为原生观测，插画不表示路线或距离");
 
     private static Label Caption(string text, Color color, int size)
     {
@@ -379,8 +450,7 @@ public partial class NextRegionMap : VBoxContainer
                 Surface(Ink, place.Key == Selection ? Copper : Tone(RouteTone(place)), 9));
         foreach (var item in _visibleExits)
             if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
-                row.AddThemeStyleboxOverride("normal",
-                    Surface(Ink, id == _selection?.CandidateId ? Copper : Tone(item.Access), 9));
+                PaintDossierStates(row, id == _selection?.CandidateId);
         PlaceSelectedLandmark();
         _chartInk.QueueRedraw();
     }
@@ -388,13 +458,13 @@ public partial class NextRegionMap : VBoxContainer
     private void Reflow()
     {
         _layout.Vertical = Size.X < 760;
-        bool compactUncharted = _layout.Vertical && NoObservedExitOptions && _plot is null;
+        bool compactUncharted = _layout.Vertical && NoObservedExitOptions && _plot is null && OverviewOpen;
         // The only useful action precedes scenery on a narrow, empty map.
         // Live atlas layouts still keep the plotted chart first.
         int chartIndex = compactUncharted ? 1 : 0;
         if (_chart.GetIndex() != chartIndex) _layout.MoveChild(_chart, chartIndex);
         _chart.CustomMinimumSize = new Vector2(0, _layout.Vertical
-            ? (compactUncharted ? 104 : 144) : 220);
+            ? (compactUncharted ? 104 : OverviewOpen ? 172 : 265) : OverviewOpen ? 275 : 350);
         _scroll.CustomMinimumSize = new Vector2(0, _layout.Vertical ? 96 : 0);
         PlaceMarkers();
     }
@@ -460,7 +530,8 @@ public partial class NextRegionMap : VBoxContainer
                 var row = crowded ? _visibleExits.Where(exit => exit.Destination == marker.Place)
                     .Select(exit => exit.CandidateId is { } id ? _candidateRows.GetValueOrDefault(id) : null)
                     .FirstOrDefault(candidate => candidate is not null) : null;
-                (row ?? _focusView)?.GrabFocus();
+                if (row?.IsVisibleInTree() == true) row.GrabFocus();
+                else (_focusView ?? _overviewToggle).GrabFocus();
             }
             marker.Button.FocusMode = visible ? FocusModeEnum.All : FocusModeEnum.None;
             marker.Button.Visible = visible;
@@ -531,12 +602,12 @@ public partial class NextRegionMap : VBoxContainer
         // there is no chart to draw in this empty-route state.
         if (NoObservedExitOptions && _plot is null) return;
         var size = _chart.Size;
-        for (int i = 1; i < 12; i++)
+        for (int i = 1; !_illustrated && i < 12; i++)
         {
             var x = i * size.X / 12;
             _chartInk.DrawLine(new Vector2(x, 0), new Vector2(x, size.Y), Grid);
         }
-        for (int i = 1; i < 8; i++)
+        for (int i = 1; !_illustrated && i < 8; i++)
         {
             var y = i * size.Y / 8;
             _chartInk.DrawLine(new Vector2(0, y), new Vector2(size.X, y), Grid);
@@ -553,6 +624,7 @@ public partial class NextRegionMap : VBoxContainer
                             landmark.Place == Selection ? Copper : Mist, false, 1, true);
             if (_origin is { } here)
             {
+                if (_illustrated) _chartInk.DrawCircle(ChartPoint(here), 16, Ink, false, 4, true);
                 _chartInk.DrawCircle(ChartPoint(here), 14, Copper, false, 2, true);
                 _chartInk.DrawCircle(ChartPoint(here), 5, Copper);
             }

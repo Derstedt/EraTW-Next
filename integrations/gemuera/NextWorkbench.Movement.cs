@@ -249,12 +249,14 @@ public partial class NextWorkbench
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
                 ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
-            PeopleLinks: links, OtherPeople: roster.Length - links.Length);
+            PeopleLinks: links, OtherPeople: roster.Length - links.Length,
+            RiverIllustration: observed.ProfileId == "original-neutral-W1" && position.Area == 0);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
             !NativeAtlasPlot.Same(last.Plot, view.Plot) || !last.Exits.SequenceEqual(exits))
         {
+            bool overviewOpen = _observedSession == frame.SessionId && _worldAtlas?.OverviewOpen == true;
             if (_worldAtlas is { } oldAtlas)
             {
                 // A rebuilt list can reuse the same choice index for a
@@ -272,6 +274,7 @@ public partial class NextWorkbench
             WorldPages.AddChild(_worldAtlas);
             _worldAtlas.SetAccent(ChosenAccent);
             _worldAtlas.Build(view);
+            _worldAtlas.SetOverview(overviewOpen);
             _worldAtlas.CandidateSelected += SelectObservedExit;
             var atlas = _worldAtlas;
             atlas.PersonFocusWithdrawn += () => _worldHeading.GrabFocus();

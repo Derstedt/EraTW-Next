@@ -322,6 +322,17 @@ public partial class NextWorkbench
             f.FunctionName == "MENU" && f.Region is { } region && region.People.Count(p => p.Name == "Gardener") == 2);
         await WaitForPresentationAsync(shared);
         PressW1Button(W1Button("WorldOpen"));
+        var overview = FindChild("AtlasOverviewToggle", true, false) as Button;
+        var rail = FindChild("AtlasOverview", true, false) as Control;
+        AssertNative(overview is { Visible: true, ButtonPressed: false } &&
+            rail is not null && !rail.IsVisibleInTree(), "ATLAS_OVERVIEW: a new session starts with the atlas overview folded.");
+        PressW1Button(overview!);
+        AssertNative(rail!.IsVisibleInTree() && NextBridge.Latest?.RequestId == shared.RequestId &&
+            NextBridge.Latest?.Receipt == shared.Receipt, "ATLAS_OVERVIEW: expanding only reveals information.");
+        PressW1Button(overview!);
+        AssertNative(!rail.IsVisibleInTree() && overview!.HasFocus() &&
+            NextBridge.Latest?.Receipt == shared.Receipt, "ATLAS_OVERVIEW: folding returns focus without input.");
+        PressW1Button(overview!);
         var preview = FindChild("AtlasPeopleEntries", true, false);
         var entries = preview?.GetChildren().OfType<Button>().ToArray() ?? [];
         AssertNative(entries.Length == 2 && entries.All(e => e.IsVisibleInTree()) &&

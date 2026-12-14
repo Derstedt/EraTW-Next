@@ -771,6 +771,17 @@ public partial class NextWorkbench
                     $"Observed location ordering or route label was lost at {size}.");
             }
             if (W1DenseAtlas) await TestW1CrowdedAtlasAsync(map, riverside);
+            var overviewToggle = W1Button("AtlasOverviewToggle");
+            var atlasArt = FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
+            AssertNative(atlasArt is { Texture: not null, MouseFilter: MouseFilterEnum.Ignore } &&
+                atlasArt.IsVisibleInTree() && overviewToggle.ButtonPressed,
+                "W1_ATLAS_ILLUSTRATION: the original route shows actual input-transparent art and remembers the open overview.");
+            PressW1Button(overviewToggle);
+            await CaptureW1SurfaceAsync(capture, "atlas-immersive", overviewToggle);
+            AssertNative(!overviewToggle.ButtonPressed && NextBridge.Latest?.DecisionId == map.DecisionId &&
+                NextBridge.Latest?.Receipt == map.Receipt && !_depart.IsVisibleInTree(),
+                "Folded atlas altered original input or offered departure without inspection.");
+            PressW1Button(overviewToggle);
             var current = NextBridge.Latest;
             AssertNative(current?.DecisionId == map.DecisionId && current?.Region?.Current?.Room == 53,
                 "Opening the atlas consumed input or predicted movement.");

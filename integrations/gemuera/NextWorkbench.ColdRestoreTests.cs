@@ -158,7 +158,9 @@ public partial class NextWorkbench
                 "Native load retained a previous action fact or scene title.");
             PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldAtlas is { Visible: true } atlas &&
-                atlas.GetChildren().OfType<Label>().Any(label => label.Text.Contains("Riverside", StringComparison.Ordinal)),
+                atlas.FindChild("AtlasCurrentContext", true, false) is Label { Visible: true } label &&
+                label.Text.Contains("Riverside", StringComparison.Ordinal) &&
+                !atlas.OverviewOpen,
                 "The loaded location did not reach the existing explorer.");
             RequireW1SharedBackdrop("AtlasSceneImage", restoredArt);
             PressW1Button(W1Button("WorldPeople"));

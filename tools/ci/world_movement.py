@@ -140,7 +140,7 @@ def original_backdrop_profile(root, *, full_size=False):
 
 def verify_captures(directory, include_history, include_live, include_reading=False, include_portrait=False,
                     include_shop=False):
-    scenes = ["atlas", "encounter", "people", "options"]
+    scenes = ["atlas", "atlas-immersive", "encounter", "people", "options"]
     if include_shop:
         scenes.append("shop")
     if include_reading:
