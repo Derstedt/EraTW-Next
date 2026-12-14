@@ -707,6 +707,39 @@ exit $code
         s.check_data(self.data, s.read_json(second / s.READY)["fixture"], allow_new=False)
         self.assertEqual(program, snapshot(second))  # Mutable bytes are not program checksums.
 
+    def test_restart_accepts_only_known_outputs_and_default_settings(self):
+        self.assert_code(self.run_stage(apply=True), 0)
+        game = self.data / "game"
+        (game / "DEBUG").mkdir()
+        (game / "DEBUG/load_times.log").write_bytes(b"timing")
+        (game / "emuera_startup_errors.log").write_bytes(b"diagnostic")
+        (game / "save00.sav").write_bytes(b"synthetic canary")
+        settings = json.dumps({"UseButtonFocusBackgroundColor": False, "UseNewRandom": False,
+                               "UseScopedVariableInstruction": True, "RenderingBackend": "Auto"}, indent=2)
+        (game / "setting.json").write_bytes(settings.replace("\n", "\r\n").encode("utf-8-sig"))
+        second = self.home / "B"
+
+        def check(code):
+            before = snapshot(self.data)
+            self.assert_code(self.run_stage(target=second), code, "invalid-data-root" if code else None)
+            if os.name == "nt":
+                result = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+                                         "-File", str(self.target / s.LAUNCHER), "-CheckOnly"],
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertEqual(before, snapshot(self.data))
+
+        check(0)
+        for name in ("DEBUG/other.log", "other.log", "emuera.config"):
+            with self.subTest(name=name):
+                extra = game / name
+                extra.write_bytes(b"USE SAV FOLDER:YES\r\n")
+                check(2)
+                extra.unlink()
+        config = game / "setting.json"
+        config.write_bytes(config.read_bytes().replace(b"Auto", b"auto"))
+        check(2)
+
     def test_data_path_ownership_static_identity_and_redirects_refuse(self):
         for path in (None, self.target, self.target / "data", self.home,
                      self.sources["project"], self.home / "missing-parent/data"):

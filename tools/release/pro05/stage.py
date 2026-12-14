@@ -212,7 +212,14 @@ def check_data(data: Path, fixture: dict, *, allow_new: bool = True) -> None:
     if not marker.is_file() or read_json(marker) != data_record(fixture):
         raise ValueError("unowned data root or a different original fixture; do not migrate it")
     allowed_dirs = {str(parent) for name in fixture for parent in PurePosixPath(name).parents}
-    allowed_dirs |= {"userdata", "game/sav", "game/dat"}
+    allowed_dirs |= {"userdata", "game/sav", "game/dat", "game/DEBUG"}
+    # Unlike logs, these are reloaded inputs (including UseSaveFolder and
+    # TextEditor). Pin the Windows UTF-8 BOM/CRLF defaults from the fixed
+    # ConfigData.SaveConfig and JSONConfig.SaveDefault, as in Assert-Data.
+    defaults = {
+        "game/emuera.config": (3445, "417e2d0e01bdcb3e4ebc1b527b4b90ab8cdb4fee2957316cbde5dd43dfaca92a"),
+        "game/setting.json": (147, "1bc575dc6db713a0cd289a57760ff83737fcab5800a3e87d3a1e19ff21bc6af7"),
+    }
     seen, present = set(), set()
     for directory, dirs, names in os.walk(data, followlinks=False,
                                           onerror=lambda error: (_ for _ in ()).throw(error)):
@@ -239,7 +246,12 @@ def check_data(data: Path, fixture: dict, *, allow_new: bool = True) -> None:
             if rel in fixture:
                 if info.st_size != fixture[rel]["bytes"] or digest(path) != fixture[rel]["sha256"]:
                     raise ValueError("changed static original fixture")
-            elif rel != DATA_RECORD and not mutable:
+            elif rel in defaults:
+                size, sha256 = defaults[rel]
+                if info.st_size != size or digest(path) != sha256:
+                    raise ValueError("non-default original configuration: " + rel)
+            elif not mutable and rel not in {DATA_RECORD, "game/DEBUG/load_times.log",
+                                             "game/emuera_startup_errors.log"}:
                 raise ValueError("unexpected file in original fixture")
             # Mutable directories are not an escape hatch for additional scripts.
             elif mutable and Path(rel).suffix.casefold() in {".erb", ".erh", ".csv", ".cs", ".gd", ".exe", ".dll"}:
