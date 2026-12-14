@@ -73,11 +73,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--encoding")
-    parser.add_argument("--report", type=Path)
+    parser.add_argument("--report", type=Path, help="Write JSON to a file separate from the input archive.")
     args = parser.parse_args()
     result = inspect_archive(args.archive, args.encoding)
     text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-    if args.report:
+    if args.report is not None:
+        # Comparing names alone misses symlinks and hard links. An absent
+        # report is normal; other stat failures must not permit truncation.
+        try:
+            same_archive = args.archive.samefile(args.report)
+        except FileNotFoundError:
+            same_archive = False
+        if same_archive:
+            parser.error("--report must not refer to the input archive")
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(text, encoding="utf-8")
     print(text, end="")
