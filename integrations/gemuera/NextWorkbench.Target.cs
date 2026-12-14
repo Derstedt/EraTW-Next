@@ -40,7 +40,11 @@ public partial class NextWorkbench
             _submittedTarget = null;
         _shownTargetIntent = !_originalWorld && _worldPage == WorldPage.People
             ? BindObservedTarget(_shown, _worldRoster?.InspectedId) : null;
+        bool lostTargetFocus = _shownTargetIntent is null && _confirmTarget.HasFocus();
         _confirmTarget.Visible = _shownTargetIntent is not null;
+        if (lostTargetFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
+            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            _worldHeading.GrabFocus();
         _confirmTarget.Disabled = _shownTargetIntent is null || _shownTargetIntent.Decision == _submittedTarget?.Decision;
         _confirmTarget.AccessibilityDescription = _shownTargetIntent is null ? "" :
             $"将 {_worldRoster?.InspectedName} 设为交互目标，不执行互动命令。";

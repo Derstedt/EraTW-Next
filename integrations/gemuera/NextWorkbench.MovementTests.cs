@@ -908,6 +908,26 @@ public partial class NextWorkbench
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
             var targetConfirm = W1Button("ConfirmWorldTarget");
+            // An ambiguous candidate must disappear without losing the keyboard.
+            // Exercise only the view observation, not the live VM or its input guard.
+            var shownTarget = _shown!;
+            var liveTargetBefore = NextBridge.Latest!;
+            var targetRegion = shownTarget.Region!;
+            var targetChoice = _shownTargetIntent!.Choice;
+            targetConfirm.GrabFocus();
+            try
+            {
+                _shown = shownTarget with { Region = targetRegion with {
+                    Candidates = targetRegion.Candidates.Replace(targetChoice, targetChoice with { Unambiguous = false })
+                } };
+                UpdateTargetAction();
+                AssertNative(!targetConfirm.Visible && _worldHeading.HasFocus() &&
+                    _worldOriginalMenu.IsVisibleInTree() && NextBridge.Latest is { } focusedWait &&
+                    focusedWait.SessionId == liveTargetBefore.SessionId && focusedWait.RequestId == liveTargetBefore.RequestId &&
+                    focusedWait.Receipt == liveTargetBefore.Receipt,
+                    "W1_AMBIGUOUS_TARGET_FOCUS: lost target focus, native wait or the original menu.");
+            }
+            finally { _shown = shownTarget; UpdateTargetAction(); }
             var submittedFrom = NextBridge.Latest!;
             Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(targetConfirm));
             var failedTarget = await WaitFor(f => f.Receipt?.IntentId == forcedRefusal);
