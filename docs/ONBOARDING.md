@@ -1,7 +1,7 @@
 # 新贡献者入口
 
 先读本页、[协作 SOP](COLLABORATION_SOP.md)，再读你认领的任务。无需把所有设计文档背下来。
-当前交付是协作骨架和技术探针计划，不是已能运行的 Godot 游戏。
+主线检查与游戏原型分开。接手原型时先看[候选接续手册](product/CANDIDATES.md)，确认对应分支和实际入口。
 
 ## 选择合适的第一项贡献
 
@@ -13,7 +13,7 @@
 | 熟悉 ERB／口上创作 | 事件梳理、真实使用场景、编辑体验验收、兼容用例 | 把有作者限制的作品直接上传 |
 | 不编程 | 授权整理、错误报告、招募文案、UI 测试、教程试读 | 不需要硬写代码来“证明参与” |
 
-[任务目录](TASK_CATALOG.md)只列初始状态。用工作包号在 [Issues](https://github.com/Derstedt/EraTW-Next/issues) 中搜索，别把它当作 Issue 编号。例如 `T18` 对应的是 [#6](https://github.com/Derstedt/EraTW-Next/issues/6)，不是 #18。
+用[模块工作卡](product/WORK.md)查依赖，用[旧任务号对照](TASK_CATALOG.md)追溯原职责。用工作包号在 [Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 中搜索，别把它当作 Issue 编号。例如 `T18` 对应的是 [#6](https://github.com/EraTw-Next/EraTW-Next/issues/6)，不是 #18。
 
 **标题写着 Ready 就能领吗？** 先看正文状态、Assignees（负责人）、最新评论和关联 PR。
 即使没人被指派，已有认领评论、进行中的分支或已交付的 PR 也不能重复开工。
@@ -33,7 +33,7 @@
 ### 命令行示例（从主仓库读代码，有写权限时推同仓库）
 
 ```sh
-git clone https://github.com/Derstedt/EraTW-Next.git
+git clone https://github.com/EraTw-Next/EraTW-Next.git
 cd EraTW-Next
 git status
 git switch main

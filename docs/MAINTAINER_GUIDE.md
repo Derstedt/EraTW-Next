@@ -1,33 +1,31 @@
 # 维护者手册
 
-当前仓库所有者：`@Derstedt`。谁拥有管理权限以 GitHub 为准；本文不自动授予权限。
+仓库：[EraTw-Next/EraTW-Next](https://github.com/EraTw-Next/EraTW-Next)。谁拥有管理权限以 GitHub 为准；本文不自动授予权限。
 本次不修改仓库原有 MIT LICENSE，不改写其他贡献者的 Issue 或已有分工。
 
 ## 1. 与现有任务对齐
 
-本次工作期间发现合作者已创建任务，保留并复用，不另起平行工单：
-- [#1 基线／热修／仓库骨架](https://github.com/Derstedt/EraTW-Next/issues/1)：对接本计划 T01、T04 及相关构建准备。
-- [#2 跨端 JSON Schema](https://github.com/Derstedt/EraTW-Next/issues/2)：对接 T06；该 Issue 是协议冻结入口，本文档示例不是第二套已定协议。
-- [#3 协作底座](https://github.com/Derstedt/EraTW-Next/issues/3)：本批文档与管理工具的交付记录。
-- [#4 编辑器探针](https://github.com/Derstedt/EraTW-Next/issues/4)：T03。
-- [#5 原创合成场景](https://github.com/Derstedt/EraTW-Next/issues/5)：T05，入门任务。
-- [#6 新人上手试跑](https://github.com/Derstedt/EraTW-Next/issues/6)：T18，入门任务。
-- [#7 沙盒材料阻塞](https://github.com/Derstedt/EraTW-Next/issues/7)：T19。
+以下为早期编号对照，不是认领队列。先查[工作卡](product/WORK.md)与最新 Issue，再按[候选版本](product/CANDIDATES.md)接续：
+- [#1 基线／热修／仓库骨架](https://github.com/EraTw-Next/EraTW-Next/issues/1)：对接本计划 T01、T04 及相关构建准备。
+- [#2 跨端 JSON Schema](https://github.com/EraTw-Next/EraTW-Next/issues/2)：对接 T06；该 Issue 是协议冻结入口，本文档示例不是第二套已定协议。
+- [#3 协作底座](https://github.com/EraTw-Next/EraTW-Next/issues/3)：本批文档与管理工具的交付记录。
+- [#4 编辑器探针](https://github.com/EraTw-Next/EraTW-Next/issues/4)：T03。
+- [#5 原创合成场景](https://github.com/EraTw-Next/EraTW-Next/issues/5)：T05。
+- [#6 新人上手试跑](https://github.com/EraTw-Next/EraTW-Next/issues/6)：T18。
+- [#7 沙盒合作与授权](https://github.com/EraTw-Next/EraTW-Next/issues/7)：T19。完整副本已[只读复核](research/SOURCE_AUDIT.md)，不能据此授予再分发权。
 
 Txx 是文档工作包编号，不等于 GitHub Issue／PR 编号。
-其他任务准备进入 Ready 时再建 Issue，不一次创建二十个等待任务。
-共享文件 README、`.gitignore`、`docs/IMPLEMENTATION_PLAN.md` 已在 #1 提醒协调。
-现有 milestone 提到的 `akadiya` 提交／热修需由 #1 进一步验证；本次不凭 Issue 文字宣称已核对源码或已应用。
+涉及共享文件先在关联 Issue 标明写入范围。热修先看 [B01 复查记录](reports/PRO06_B01_RECHECK.md)，不把适用性检查当成已应用。
 
 ## 2. 仓库设置：需要真正去确认
 
-下列是所有者待核实／配置的清单，**不是本次自动配置完成声明**：
+下列是管理员待核实的清单，**不是配置完成声明**。分支中的[审核自动化提案](plans/PR_REVIEW_AND_MERGE_AUTOMATION.md)不替代现行审批，也不授权启用队列：
 
 - Actions 工作流是否成功进入仓库并实际运行；首次 Fork PR 是否需批准。
 - `main` 禁止强推和删除；需要 PR；要求通过实际存在的管理检查。
 - 有至少两位可相互审查的维护者时，开启一次独立批准并处理过时批准。
 - 只有一人时，不要求不可获得的独立批准；按单维护者自审规则留证据。
-- `.github/CODEOWNERS` 当前仅兜底路由给所有者。添加模块负责人前征得同意并确认写权限。
+- 复查 `.github/CODEOWNERS` 的兜底人员在当前组织是否仍有对应权限。添加模块负责人前征得同意并确认写权限。
   只有所有者一个 code owner 时，别让“必须 code owner 批准”锁死其本人提交。
 - 允许 squash merge，清理已合并任务分支；保护正在复用的依赖分支。
 - 暂时不用自动关闭 stale Issues、复杂机器人、自动发布、带密钥的 PR 工作流。
