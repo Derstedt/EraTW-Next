@@ -418,6 +418,17 @@ W2_REJECTIONS = {
     "purchase-settled": ("purchase-confirm", "1"),
     "restored-yesterday": ("branch-a-morning-settled", "402"),
 }
+# NativeRegion captures the outer menu request at COM entry. Nested confirmations
+# and EVENTCOMEND waits never replace it, even between two calls to COM610.
+W2_ACTION_ROOTS = {
+    "talk": "choose-first",
+    "purchase": "talk-settled",
+    "refusal": "purchase-settled",
+    "branch-a-gift": "saved-yesterday",
+    "branch-a-morning": "branch-a-gift-settled",
+    "branch-b-gift": "choose-second",
+    "branch-b-morning": "branch-b-gift-settled",
+}
 
 
 def w2_choice_source(source: Any, function: str) -> bool:
@@ -692,11 +703,25 @@ class W2Projection:
                 "Action": action, "Choices": choices, "RequestId": identity,
                 "MovementPresent": frame["Region"]["Movement"] is not None if stage == "restored-yesterday" else False}})
         self._read_inputs(stage_frames, bound_frames)
-        submitted = {item["RequestId"] for item in self.inputs if item["RequestId"] is not None}
+        # Keys are still local (SessionId, RequestId) pairs, before normalization.
+        submitted = {item["RequestId"]: item for item in self.inputs if item["RequestId"] is not None}
         for i, row in enumerate(self.frames):
             action = row["frame"]["Action"]
-            if action is not None and action["RequestId"] not in submitted:
-                raise EvidenceError(f"$.observations[{i}].frame.Region.Action.RequestId", "action-input-link-missing", "observed submission")
+            if action is None:
+                continue
+            p = f"$.observations[{i}].frame.Region.Action"
+            command = submitted.get(action["RequestId"])
+            if command is None:
+                raise EvidenceError(p + ".RequestId", "action-input-link-missing", "observed submission")
+            if row["stage"] == "restored-yesterday":
+                continue  # A restored cache is not a settlement.
+            prefix = row["stage"].removesuffix("-before-settlement").removesuffix("-settled").removesuffix("-returned")
+            root = W2_ACTION_ROOTS[prefix]
+            if command["stage"] != root:
+                raise EvidenceError(p + ".RequestId", "action-command-root-mismatch", root, command["stage"])
+            function = "COM" + command["value"]
+            if action["Function"] != function:
+                raise EvidenceError(p + ".Function", "action-command-function-mismatch", function, action["Function"])
         processes = array(self.doc["processes"], "$.processes")
         if len(processes) != 2:
             raise EvidenceError("$.processes", "cold-process-evidence-missing", 2, len(processes))

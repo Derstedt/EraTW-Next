@@ -266,13 +266,13 @@ def synthetic_w2(role):
               gift_a, day_a, day_a, initial, settled, settled, settled, other,
               gift_b, gift_b, gift_b, day_b, day_b]
     pairs = {
-        "talk": ("COM300", 3, chosen, returned),
-        "purchase": ("COM610", 6, talked, bought),
-        "refusal": ("COM610", 9, settled, settled),
-        "branch-a-gift": ("COM611", 13, settled, gift_a),
-        "branch-a-morning": ("COM402", 16, gift_a, day_a),
-        "branch-b-gift": ("COM611", 23, other, gift_b),
-        "branch-b-morning": ("COM402", 26, gift_b, day_b),
+        "talk": ("COM300", "choose-first", chosen, returned),
+        "purchase": ("COM610", "talk-settled", talked, bought),
+        "refusal": ("COM610", "purchase-settled", settled, settled),
+        "branch-a-gift": ("COM611", "saved-yesterday", settled, gift_a),
+        "branch-a-morning": ("COM402", "branch-a-gift-settled", gift_a, day_a),
+        "branch-b-gift": ("COM611", "choose-second", other, gift_b),
+        "branch-b-morning": ("COM402", "branch-b-gift-settled", gift_b, day_b),
     }
     def position(state):
         return {"Area": state["area"], "Room": state["room"], "Day": state["day"],
@@ -304,7 +304,8 @@ def synthetic_w2(role):
         for prefix, (command, entry, before, after) in pairs.items():
             if stage in (prefix + "-before-settlement", prefix + "-settled", prefix + "-returned"):
                 final = not stage.endswith("-before-settlement")
-                action = {"Function": command, "RequestId": request(entry), "Before": sample(before),
+                root = frames[W2_STAGES.index(entry)]["frame"]
+                action = {"Function": command, "RequestId": root["RequestId"], "Before": sample(before),
                     "After": sample(after), "Progress": "function-returned", "ReturnValue": 0 if prefix == "refusal" else 1,
                     "FollowingTrainWait": sample(state) if final else None,
                     "FollowingRequestId": request(i) if final else None}
@@ -471,7 +472,20 @@ class W2CompareTests(unittest.TestCase):
             item, f = submission(doc, stage), frame(doc, other)
             item.update(SessionId=f["SessionId"], RequestId=f["RequestId"])
 
+        def wrong_root(doc, stage, other):
+            frame(doc, stage)["Region"]["Action"]["RequestId"] = frame(doc, other)["RequestId"]
+
         cases = (
+            ("title-as-root", lambda d: wrong_root(d, "refusal-returned", "new-title"),
+             "action-command-root-mismatch", "refusal-returned"),
+            ("first-610-as-root", lambda d: wrong_root(d, "refusal-returned", "talk-settled"),
+             "action-command-root-mismatch", "refusal-returned"),
+            ("wrong-command", lambda d: frame(d, "refusal-returned")["Region"]["Action"].update(Function="COM300"),
+             "action-command-function-mismatch", "refusal-returned"),
+            ("shop-child", lambda d: wrong_root(d, "purchase-before-settlement", "purchase-confirm"),
+             "action-command-root-mismatch", "purchase-before-settlement"),
+            ("sleep-child", lambda d: wrong_root(d, "branch-b-morning-settled", "branch-b-sleep-confirm"),
+             "action-command-root-mismatch", "branch-b-morning-settled"),
             ("old-purchase-accepted", lambda d: queued_old(d, "1"), "stale-input-was-accepted", "purchase-settled"),
             ("old-process-accepted", lambda d: queued_old(d, "402"), "stale-input-was-accepted", "restored-yesterday"),
             ("wrong-menu", wrong_shop, "shop-confirmation-unverified", "refusal-confirm"),
