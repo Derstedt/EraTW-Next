@@ -98,7 +98,7 @@ def verify() -> None:
         with environment({"GITHUB_ENV": None}):
             executable = godot.install()
         try:
-            output = command([str(executable), "--headless", "--path", str(upstream),
+            output = command([godot.import_executable(str(executable)), "--headless", "--path", str(upstream),
                               "--editor", "--import", "--quit"], upstream)
             # Preserve import diagnostics; a successful native run is still required.
             for line in output.splitlines():
