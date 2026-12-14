@@ -44,7 +44,11 @@ public partial class NextWorkbench
             _submittedConversation = null;
         _shownConversation = !_originalWorld && _worldPage == WorldPage.People
             ? BindObservedConversation(_shown, _worldRoster?.InspectedId) : null;
+        bool lostConversationFocus = _shownConversation is null && _confirmConversation.HasFocus();
         _confirmConversation.Visible = _shownConversation is not null;
+        if (lostConversationFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
+            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            _worldHeading.GrabFocus();
         _confirmConversation.Disabled = _shownConversation is null ||
             _shownConversation.Decision == _submittedConversation?.Decision ||
             _shownConversation.Decision == _submittedTarget?.Decision;
