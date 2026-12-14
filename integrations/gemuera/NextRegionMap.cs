@@ -158,8 +158,8 @@ public partial class NextRegionMap : VBoxContainer
             Modulate = new Color(1, 1, 1, .18f) };
         _chartBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _chart.AddChild(_chartBackdrop);
-        if (view.RiverIllustration && ResourceLoader.Exists("res://Next/art/river-scroll.webp") &&
-            GD.Load<Texture2D>("res://Next/art/river-scroll.webp") is { } painting)
+        if (view.RiverIllustration && ResourceLoader.Exists("res://Next/art/river-scroll.png") &&
+            GD.Load<Texture2D>("res://Next/art/river-scroll.png") is { } painting)
         {
             _illustrated = true;
             var illustratedPaper = new TextureRect
