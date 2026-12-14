@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build and run the real native Godot host, not the synthetic diagnostic app.
-
-Pass a dedicated checkout of the pinned gEmuera source and a trusted game
-directory. No private content is downloaded or uploaded by this command.
+"""Launch Godot: --demo for the standalone synthetic player (no ERB, game
+package or API), --select-source for an interactive source menu, or --upstream
+for the native host. Native mode requires a dedicated pinned gEmuera checkout;
+--game selects a trusted working copy instead of the original native fixture.
 """
 from __future__ import annotations
 import argparse
@@ -30,9 +30,62 @@ def rendering_arguments(method: str | None, gpu_index: int | None) -> list[str]:
     return args
 
 
+def _select_source(args: argparse.Namespace) -> bool:
+    """Only mutate the launch selection after a valid, explicit choice."""
+    while True:
+        print("\n1 合成演示（河堤灯亭等，不运行 ERB，无需游戏包或 API）\n"
+              "2 原生 ERB · 仓库原创夹具（非导入游戏）\n"
+              "3 原生 ERB · 重选可信本地游戏副本")
+        if args.game is not None:
+            print(f"4 原生 ERB · 本次 --game 配置：{args.game}")
+        choice = input("选择来源（0 退出）：").strip()
+        if choice == "0":
+            return False
+        if choice == "1":
+            args.demo = True
+            return True
+        if choice not in ("2", "3") and not (choice == "4" and args.game is not None):
+            print("请选择列出的编号。")
+            continue
+        if args.upstream is None or not args.upstream.is_dir():
+            print("原生模式需要有效的 --upstream 专用引擎目录。请退出并补充参数。")
+            continue
+        game = None
+        if choice == "3":
+            entered = input("可信游戏根目录（不含引号，留空返回）：").strip()
+            if not entered:
+                continue
+            game = Path(entered)
+        elif choice == "4":
+            game = args.game
+        if game is not None:
+            try:
+                game = game.resolve(strict=True)
+                if not game.is_dir():
+                    print("所选路径不是目录，请重选。")
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                print("游戏目录不存在或不可访问，请重选。")
+                continue
+        args.game = game
+        return True
+
+
+def _launch_demo(godot: str, dotnet: str, render: list[str]) -> int:
+    project = ROOT / "apps" / "player"
+    print("合成演示 · 非 ERB，不加载本地游戏或原生配置。", flush=True)
+    subprocess.run([dotnet, "build", "EraTW.Next.Player.csproj", "-c", "Debug"], cwd=project, check=True)
+    subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
+                   cwd=project, check=True)
+    return subprocess.call([godot, *render, "--path", str(project)], cwd=project)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--upstream", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--demo", action="store_true", help="Run only the synthetic player (no native options).")
+    source.add_argument("--select-source", action="store_true", help="Choose or retry before launch (terminal only).")
+    parser.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout; required for native mode.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
@@ -52,6 +105,20 @@ def main() -> int:
     parser.add_argument("--gpu-index", type=int,
                         help="Explicit GPU index for Mobile/Forward+. Check actual adapter in ERATW_RENDER_DEVICE, not this requested number.")
     args = parser.parse_args()
+    if args.demo or args.select_source:
+        # Keep legacy argparse abbreviations, but never infer a source from a prefix.
+        if ("--demo" if args.demo else "--select-source") not in sys.argv[1:]:
+            parser.error("Spell out --demo or --select-source in full.")
+        # Only engine/display choices are portable. Never silently drop a bound profile.
+        portable = {"demo", "select_source", "godot", "rendering_method", "gpu_index"}
+        if args.select_source:
+            portable.update(("upstream", "game"))
+        if any(value is not None and value is not False for key, value in vars(args).items() if key not in portable):
+            parser.error("Native launch options cannot be combined with --demo or source selection.")
+        if args.select_source and not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("--select-source requires an interactive terminal.")
+    elif args.upstream is None:
+        parser.error("Native mode requires --upstream. Use --demo or --select-source for an explicit alternative.")
     try:
         render = rendering_arguments(args.rendering_method, args.gpu_index)
     except ValueError as error:
@@ -70,13 +137,36 @@ def main() -> int:
     dotnet = shutil.which("dotnet")
     if godot is None or dotnet is None:
         parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
+    if args.select_source:
+        try:
+            if not _select_source(args):
+                return 0
+        except (EOFError, KeyboardInterrupt):
+            return 130
+    if args.demo:
+        try:
+            return _launch_demo(str(Path(godot).absolute()), dotnet, render)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"Synthetic demo could not start: {error}", file=sys.stderr)
+            return 1
+
     project = args.upstream.resolve(strict=True)
     if args.game is not None:
-        game = args.game.resolve(strict=True)
+        try:
+            game = args.game.resolve(strict=True)
+        except OSError:
+            if sys.stderr and sys.stderr.isatty():
+                print("Check --game. Retry with --select-source without bound options, or use --demo alone.",
+                      file=sys.stderr)
+            raise
         if not game.is_dir():
-            parser.error("--game must be a directory.")
+            parser.error("--game must be a directory. Retry with --select-source without bound options.")
+        origin = "local game copy supplied by user"
     else:
         game = project / "Next" / "fixture"
+        origin = "original integration fixture (not an imported game)"
+    if sys.stdout and sys.stdout.isatty():
+        print(f"Native ERB source: {origin}. Content validation pending.", flush=True)
     subprocess.run([sys.executable, str(ROOT / "tools/compose_gemuera.py"), str(project)], check=True)
     subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, check=True)
     subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
