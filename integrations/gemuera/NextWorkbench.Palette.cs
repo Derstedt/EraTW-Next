@@ -261,6 +261,7 @@ public partial class NextWorkbench
 
     private void PaintReadingRail()
     {
+        PaintDialoguePaper();
         bool narrow = _sceneLayout.Vertical;
         int side = narrow ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :

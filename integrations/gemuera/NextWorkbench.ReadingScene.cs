@@ -257,7 +257,7 @@ public partial class NextWorkbench
             SelectionEnabled = true, SizeFlagsVertical = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
-        column.AddChild(_transcript);
+        BuildDialoguePaper(column);
         BuildOfflineReview(heading, column);
         _transcript.AccessibilityName = "叙事记录";
         _transcript.FocusEntered += UpdateStoryKeyCue;
