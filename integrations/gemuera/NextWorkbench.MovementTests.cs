@@ -771,6 +771,24 @@ public partial class NextWorkbench
                     $"Observed location ordering or route label was lost at {size}.");
             }
             if (W1DenseAtlas) await TestW1CrowdedAtlasAsync(map, riverside);
+            var worldModal = FindChild("WorldModal", true, false) as Control;
+            var worldUnderlay = FindChild("WorldModalBackdrop", true, false) as TextureRect;
+            AssertNative(worldModal is not null && worldModal.IsVisibleInTree() &&
+                worldUnderlay is { Texture: not null, MouseFilter: MouseFilterEnum.Ignore } &&
+                worldUnderlay.IsVisibleInTree() && _worldShell.GetGlobalRect().Position.X >=
+                    worldModal.GetGlobalRect().Position.X + 8 &&
+                worldModal.GetGlobalRect().End.X >= _worldShell.GetGlobalRect().End.X + 8 &&
+                !_modern.IsVisibleInTree() && NextBridge.Latest?.Receipt == map.Receipt,
+                "ATLAS_MODAL: the map must float in front of the read-only scene layer, not replace it.");
+            foreach (var down in new[] { true, false })
+                GetWindow().PushInput(new InputEventKey { Keycode = Key.Escape, Pressed = down }, true);
+            AssertNative(!_worldShell.IsVisibleInTree() && !worldModal!.IsVisibleInTree() &&
+                _modern.IsVisibleInTree() && _worldOpen.HasFocus() && NextBridge.Latest?.Receipt == map.Receipt,
+                "ATLAS_MODAL: Escape without a pending exit must close one layer, without input.");
+            PressW1Button(W1Button("WorldOpen"));
+            if (lanternArt is not null)
+                AssertNative(ReferenceEquals(worldUnderlay!.Texture, lanternArt),
+                    "ATLAS_MODAL: the layer must reuse the current observed scene, not another map or late art.");
             var overviewToggle = W1Button("AtlasOverviewToggle");
             var atlasArt = FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
             AssertNative(atlasArt is { Texture: not null, MouseFilter: MouseFilterEnum.Ignore } &&

@@ -32,6 +32,8 @@ public partial class NextWorkbench
         _worldOpen.TooltipText = opening ? "先使用原生开场选项；尚未进入地图。" : "";
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
+    private Control _worldModal = null!;
+    private TextureRect _worldModalBackdrop = null!;
     private PanelContainer _worldShell = null!;
     private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!, _worldOriginalMenu = null!;
     private PanelContainer _worldFallback = null!;
@@ -53,18 +55,47 @@ public partial class NextWorkbench
     private void BuildWorldNavigation(Control host, bool original)
     {
         _originalWorld = original;
+        _worldModal = new Control
+        {
+            Name = "WorldModal", Visible = false, ClipContents = true, MouseFilter = MouseFilterEnum.Stop
+        };
+        host.AddChild(_worldModal);
+        _worldModal.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _worldModalBackdrop = new TextureRect
+        {
+            Name = "WorldModalBackdrop",
+            Texture = _regularFallback,
+            MouseFilter = MouseFilterEnum.Ignore,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+        };
+        _worldModal.AddChild(_worldModalBackdrop);
+        _worldModalBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        var tint = new ColorRect
+        {
+            Name = "WorldModalTint", Color = new Color(.04f, .07f, .08f, .30f),
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _worldModal.AddChild(tint);
+        tint.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _worldShell = new PanelContainer { Name = "WorldWorkspace", Theme = _readingTheme, Visible = false };
+        _worldModal.AddChild(_worldShell);
         _worldShell.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        _worldShell.AddThemeStyleboxOverride("panel",
-            NextRegionMap.Surface(WorkbenchSurface.World, WorkbenchSurface.WorldBorder, 16));
-        host.AddChild(_worldShell);
+        var panel = NextRegionMap.Surface(WorkbenchSurface.World, new Color("#947c59"), 14);
+        panel.SetCornerRadiusAll(12);
+        panel.ShadowColor = new Color(.02f, .035f, .035f, .65f);
+        panel.ShadowSize = 14;
+        panel.ShadowOffset = new Vector2(0, 5);
+        _worldShell.AddThemeStyleboxOverride("panel", panel);
+        _worldModal.Resized += FitWorldModal;
+        FitWorldModal();
         var content = new VBoxContainer();
         content.AddThemeConstantOverride("separation", 10);
         _worldShell.AddChild(content);
         var tabs = _explorationTabs = new HBoxContainer();
         tabs.AddThemeConstantOverride("separation", 10);
         content.AddChild(tabs);
-        _worldBack = new Button { Name = "WorldBack", Text = "返回阅读" };
+        _worldBack = new Button { Name = "WorldBack", Text = "关闭地图" };
         _worldBack.Pressed += BackFromWorld;
         tabs.AddChild(_worldBack);
         _worldPeople = new Button { Name = "WorldPeople", Text = "同场人物" };
@@ -86,6 +117,19 @@ public partial class NextWorkbench
         content.AddChild(_worldScroll);
         BuildWorldFallback(content);
         ApplyWorldChrome();
+    }
+
+    private void FitWorldModal()
+    {
+        // Inset a game control, not an OS window. Even narrow layouts keep
+        // an edge of the scene while all existing scroll paths still work.
+        bool roomy = _worldModal.Size.X >= 1040 && _worldModal.Size.Y >= 600;
+        float side = roomy ? Mathf.Clamp(_worldModal.Size.X * .06f, 48, 104) : 12;
+        float vertical = roomy ? 26 : 8;
+        _worldShell.OffsetLeft = side;
+        _worldShell.OffsetRight = -side;
+        _worldShell.OffsetTop = vertical;
+        _worldShell.OffsetBottom = -vertical;
     }
 
     private void BuildWorldFallback(VBoxContainer content)
@@ -171,6 +215,11 @@ public partial class NextWorkbench
     {
         // Use the same already-decoded, observation-checked object. A
         // page, focus change, or selected exit cannot choose a backdrop.
+        if (_worldModalBackdrop is not null)
+        {
+            _worldModalBackdrop.Texture = observed ?? _regularFallback;
+            _worldModalBackdrop.SelfModulate = new Color(1, 1, 1, observed is null ? 1 : _backdropOpacity);
+        }
         _worldAtlas?.SetObservedBackdrop(observed, _backdropOpacity);
         _worldRoster?.SetObservedBackdrop(observed, _backdropOpacity);
     }
@@ -327,7 +376,7 @@ public partial class NextWorkbench
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
             else PresentObservedWorld(_shown!);
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
-            _worldBack.Text = page == WorldPage.People ? "返回地图" : "返回阅读";
+            _worldBack.Text = page == WorldPage.People ? "返回地图" : "关闭地图";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
                 : TargetSelectionNotice() ?? ObservedWorldStatus(_shown?.Region, page);

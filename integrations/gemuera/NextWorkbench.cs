@@ -203,7 +203,8 @@ public partial class NextWorkbench : Control
         bool full = _surfaceMode == SurfaceMode.FullNative;
         GetWindow().ContentScaleMode = full ? _legacyScaleMode : Window.ContentScaleModeEnum.Disabled;
         _modern.Visible = !full && !Exploring;
-        _worldShell.Visible = Exploring && !NativeSurfaceActive;
+        _worldModal.Visible = _worldShell.Visible = Exploring && !NativeSurfaceActive;
+        if (_worldModal.Visible) FitWorldModal();
         RefreshExploreEntry();
         _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
         UpdateExplorationReturn();
