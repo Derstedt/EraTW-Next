@@ -622,6 +622,35 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_AUTHOR_TITLE:PASS literal=true stayNative=true explicitStart=true sameVM=true");
     }
 
+    private static async Task VerifyMenuHistoryWireAsync(string endpointPath, NativeEvent marked, NativeEvent unmarked)
+    {
+        using var endpoint = System.Text.Json.JsonDocument.Parse(File.ReadAllText(endpointPath));
+        var root = endpoint.RootElement;
+        using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var expected in new[] { marked, unmarked })
+        {
+            using var socket = new System.Net.Sockets.TcpClient();
+            await socket.ConnectAsync(root.GetProperty("host").GetString()!,
+                root.GetProperty("port").GetInt32(), timeout.Token);
+            using var stream = socket.GetStream();
+            using var output = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true)
+                { AutoFlush = true, NewLine = "\n" };
+            await output.WriteLineAsync(System.Text.Json.JsonSerializer.Serialize(new {
+                operation = "history", token = root.GetProperty("token").GetString(),
+                first = expected.Sequence - 1, limit = 1
+            }).AsMemory(), timeout.Token);
+            using var input = new StreamReader(stream);
+            using var response = System.Text.Json.JsonDocument.Parse((await input.ReadLineAsync(timeout.Token))!);
+            var record = response.RootElement.GetProperty("records")[0];
+            AssertNative(!record.TryGetProperty("MenuBreaks", out _),
+                "W1_MENU_WIRE_OFFSETS: the local history response includes disk-only menu offsets.");
+            var baseline = System.Text.Json.JsonSerializer.SerializeToElement(expected with { MenuBreaks = null });
+            AssertNative(record.GetRawText() == baseline.GetRawText(),
+                "W1_MENU_WIRE_SHAPE: another history record field or raw text changed.");
+        }
+        GD.Print("ERATW_W1_MENU_WIRE:PASS diskOffsets=true wireOffsets=false rawAndFieldsPreserved=true");
+    }
+
     private async Task TestMovementWorkbenchAsync()
     {
         try
@@ -656,9 +685,16 @@ public partial class NextWorkbench
             GetWindow().Size = startSize;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             GD.Print("ERATW_W1_ACTION_RAIL:PASS nativeOwnsInput=true sameWait=true focusRestored=true");
-            AssertNative(ReadEvents(NextBridge.Journal!).Any(e => e.Kind == "append" &&
-                e.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal)),
-                "W1_MENU_RAW_CHANGED: fixture must preserve the original unseparated journal text.");
+            var menuHistory = ReadEvents(NextBridge.Journal!);
+            var markedMenu = menuHistory.First(e => e.Kind == "append" &&
+                e.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal));
+            AssertNative(markedMenu.MenuBreaks is { IsDefaultOrEmpty: false },
+                "W1_MENU_DISK_OFFSETS: original journal must retain the private offsets.");
+            const string control = "--next-control=";
+            if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(control, StringComparison.Ordinal))
+                is { } endpoint)
+                await VerifyMenuHistoryWireAsync(endpoint[control.Length..], markedMenu,
+                    menuHistory.First(e => e.MenuBreaks is null && e.Kind == "append"));
             AssertNative(_transcript.Text.Contains("Move · Inspect people · Save · Load", StringComparison.Ordinal)
                 && !_transcript.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal)
                 && NextBridge.Latest is { } sameMenu && sameMenu.RequestId == first.RequestId &&

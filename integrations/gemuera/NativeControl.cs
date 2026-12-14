@@ -134,8 +134,11 @@ internal sealed class NativeControl : IDisposable
                 if (first < 0 || limit is < 1 or > 256)
                     throw new InvalidDataException("history requires first >= 0 and 1..256 records per page.");
                 var journal = NextBridge.Journal;
+                // Keep menu offsets in the private presentation journal, not in local history replies.
+                var records = journal?.ReadPage(first, limit)
+                    .Select(entry => entry.MenuBreaks is null ? entry : entry with { MenuBreaks = null }).ToArray();
                 return new { ok = true, session = journal?.SessionId,
-                    records = journal?.ReadPage(first, limit), total = journal?.Count ?? 0 };
+                    records, total = journal?.Count ?? 0 };
             case "input":
                 var session = request.GetProperty("session").GetGuid();
                 long requestId = request.GetProperty("request").GetInt64();
