@@ -33,6 +33,7 @@ public partial class NextPeoplePanel : VBoxContainer
     private string? _originalPortraitId;
     private TextureRect _art = null!;
     private Texture2D? _defaultArt;
+    internal NextPortraitStage.OriginalAssets PortraitAssets { get; init; } = new();
     private NextPortraitStage _portrait = null!;
     private BoxContainer _columns = null!, _heroComposition = null!;
     private VBoxContainer _dossier = null!;
@@ -92,7 +93,7 @@ public partial class NextPeoplePanel : VBoxContainer
             MouseFilter = MouseFilterEnum.Ignore };
         _heroComposition.AddChild(_art);
         _art.Resized += FitObservedBackdrop;
-        _portrait = new NextPortraitStage { Name = "PortraitStage", MouseFilter = MouseFilterEnum.Ignore,
+        _portrait = new NextPortraitStage { Name = "PortraitStage", Assets = PortraitAssets, MouseFilter = MouseFilterEnum.Ignore,
             ClipContents = true, Visible = false };
         _portrait.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _art.AddChild(_portrait);

@@ -514,6 +514,10 @@ public partial class NextWorkbench
             _transcript.Size.Y >= 100 && _native.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
             !portrait!.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
             portrait.MouseFilter == MouseFilterEnum.Ignore, "The verified original speaker did not receive a safe, unobstructed stage.");
+        AssertNative(_worldRoster?.FindChild("PortraitStage", true, false) is NextPortraitStage dossier &&
+            portrait!.SharesLoadedOriginalWith(dossier) && NextBridge.Latest?.RequestId == second.RequestId,
+            "W1_PORTRAIT_DUPLICATE_PACKAGE: dossier and speaking stage did not reuse verified frames.");
+        GD.Print("ERATW_W1_PORTRAIT_SHARED:PASS onePackage=true sameWait=true");
         AssertNative(portrait!.Size.Y >= 164 && portrait.Size.X >= 160 && _transcript.Size.Y >= 150 &&
             _native.GetGlobalRect().IsEqualApprox(originalNativeRect) &&
             band.GetGlobalRect().Grow(1).Encloses(portrait.GetGlobalRect()) &&
