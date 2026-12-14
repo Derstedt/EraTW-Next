@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -84,9 +85,11 @@ class BranchMemoryTests(unittest.TestCase):
 
     def test_refuses_to_mount_a_different_local_database(self):
         other = self.path.with_name("other.sqlite")
-        with sqlite3.connect(other) as db:
+        with closing(sqlite3.connect(other)) as db, db:
             db.execute("CREATE TABLE budget_example(amount INTEGER)")
             db.execute("INSERT INTO budget_example VALUES (7)")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
         before = other.read_bytes()
         with self.assertRaises(ValueError):
             BranchMemory(other)
