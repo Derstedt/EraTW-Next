@@ -1,0 +1,61 @@
+name: PR observation (shadow only)
+on:
+  pull_request:
+    branches: [pilot/T17-review-shadow]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.event_name == 'pull_request' || github.event.merge_group.base_ref == 'refs/heads/pilot/T17-review-shadow'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout candidate without executing it
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout the event base for the observer
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          path: policy
+          persist-credentials: false
+      - name: Record observations only
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/eratw-observation"
+          cd "$GITHUB_WORKSPACE"
+          rc=0
+          python3 policy/tools/review/observe.py --repo candidate \
+            --event-name "$GITHUB_EVENT_NAME" --event-file "$GITHUB_EVENT_PATH" \
+            --candidate "$GITHUB_SHA" > "$RUNNER_TEMP/eratw-observation/observation.json" || rc=$?
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "eratw-observation" / "observation.json"
+          report = json.loads(path.read_text(encoding="utf-8"))
+          identity = {key: os.environ[key] for key in (
+              "GITHUB_REPOSITORY_ID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+              "GITHUB_JOB", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA")}
+          report["runner_metadata_unverified"] = identity
+          path.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+          echo 'Shadow observation only. This job cannot approve, enqueue, or merge.' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Upload unsigned shadow observation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eratw-review-shadow-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/eratw-observation/observation.json
+          if-no-files-found: error
+          retention-days: 5
