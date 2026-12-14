@@ -790,6 +790,30 @@ public partial class NextWorkbench
                 AssertNative(ReferenceEquals(worldUnderlay!.Texture, lanternArt),
                     "ATLAS_MODAL: the layer must reuse the current observed scene, not another map or late art.");
             var overviewToggle = W1Button("AtlasOverviewToggle");
+            var chartPaper = FindChild("AtlasStageFrame", true, false) as Panel;
+            var overviewRail = FindChild("AtlasOverview", true, false) as Control;
+            AssertNative(_worldShell.GetThemeStylebox("panel") is StyleBoxFlat { BgColor.A: 0 } &&
+                chartPaper is not null && chartPaper.IsVisibleInTree() &&
+                chartPaper.MouseFilter == MouseFilterEnum.Ignore && overviewRail is { Visible: true },
+                "ATLAS_STAGE: the atlas chart must own the floating frame, not the whole workspace.");
+            foreach (var wide in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+            {
+                GetWindow().Size = wide;
+                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                var border = chartPaper!.GetGlobalRect();
+                var rail = overviewRail!.GetGlobalRect();
+                AssertNative(chart!.GetGlobalRect().IsEqualApprox(border) && !border.Intersects(rail),
+                    $"ATLAS_STAGE: chart and action rail overlapped at {wide}.");
+                var state = NextBridge.Latest!;
+                PushClick(worldModal!.GetGlobalRect().Position + new Vector2(3, 4));
+                foreach (bool reverse in new[] { false, true })
+                    foreach (var down in new[] { true, false })
+                        GetWindow().PushInput(new InputEventKey
+                            { Keycode = Key.Tab, Pressed = down, ShiftPressed = reverse }, true);
+                AssertNative(_worldPage == WorldPage.Atlas && !_native.IsVisibleInTree() &&
+                    NextBridge.Latest?.RequestId == state.RequestId && NextBridge.Latest?.Receipt == state.Receipt,
+                    "ATLAS_STAGE: margin click or focus traversal reached original input.");
+            }
             var atlasArt = FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
             AssertNative(atlasArt is { Texture: not null, MouseFilter: MouseFilterEnum.Ignore } &&
                 atlasArt.IsVisibleInTree() && overviewToggle.ButtonPressed,

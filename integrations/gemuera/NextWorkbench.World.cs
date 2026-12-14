@@ -35,6 +35,7 @@ public partial class NextWorkbench
     private Control _worldModal = null!;
     private TextureRect _worldModalBackdrop = null!;
     private PanelContainer _worldShell = null!;
+    private StyleBoxFlat _worldPeopleMatte = null!, _worldAtlasMatte = null!;
     private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!, _worldOriginalMenu = null!;
     private PanelContainer _worldFallback = null!;
     private Button _worldFallbackNative = null!;
@@ -81,7 +82,10 @@ public partial class NextWorkbench
         _worldShell = new PanelContainer { Name = "WorldWorkspace", Theme = _readingTheme, Visible = false };
         _worldModal.AddChild(_worldShell);
         _worldShell.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var panel = NextRegionMap.Surface(WorkbenchSurface.World, new Color("#947c59"), 14);
+        var panel = _worldPeopleMatte = NextRegionMap.Surface(WorkbenchSurface.World, new Color("#947c59"), 14);
+        var clear = WorkbenchSurface.World;
+        clear.A = 0;
+        _worldAtlasMatte = NextRegionMap.Surface(clear, Colors.Transparent, 14);
         panel.SetCornerRadiusAll(12);
         panel.ShadowColor = new Color(.02f, .035f, .035f, .65f);
         panel.ShadowSize = 14;
@@ -92,9 +96,18 @@ public partial class NextWorkbench
         var content = new VBoxContainer();
         content.AddThemeConstantOverride("separation", 10);
         _worldShell.AddChild(content);
+        // A narrow, opaque chrome strip keeps the actual interaction controls
+        // readable over any scene. The map and dossier are separate surfaces.
+        var chrome = new PanelContainer { Name = "WorldChrome" };
+        chrome.AddThemeStyleboxOverride("panel", NextRegionMap.Surface(WorkbenchSurface.World,
+            WorkbenchSurface.WorldBorder, 4));
+        content.AddChild(chrome);
+        var chromeContent = new VBoxContainer();
+        chromeContent.AddThemeConstantOverride("separation", 4);
+        chrome.AddChild(chromeContent);
         var tabs = _explorationTabs = new HBoxContainer();
         tabs.AddThemeConstantOverride("separation", 10);
-        content.AddChild(tabs);
+        chromeContent.AddChild(tabs);
         _worldBack = new Button { Name = "WorldBack", Text = "关闭地图" };
         _worldBack.Pressed += BackFromWorld;
         tabs.AddChild(_worldBack);
@@ -110,8 +123,8 @@ public partial class NextWorkbench
         tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
-        content.AddChild(_worldStatus);
-        BuildMovementControls(content);
+        chromeContent.AddChild(_worldStatus);
+        BuildMovementControls(chromeContent);
         _worldScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true };
         content.AddChild(_worldScroll);
@@ -371,6 +384,8 @@ public partial class NextWorkbench
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
             ClearExitInspection();
         _worldPage = page;
+        if (previous != page)
+            _worldShell.AddThemeStyleboxOverride("panel", page == WorldPage.Atlas ? _worldAtlasMatte : _worldPeopleMatte);
         if (Exploring)
         {
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);

@@ -119,9 +119,12 @@ public partial class NextRegionMap : VBoxContainer
             for (int i = 0; i < _destinations.Length; i++) _mapNumbers.Add(_destinations[i].Key, i + 1);
         }
         AddThemeConstantOverride("separation", 10);
+        var captionPlate = new PanelContainer { Name = "AtlasTitlePlate" };
+        captionPlate.AddThemeStyleboxOverride("panel", Surface(Ink, Grid, 7));
+        AddChild(captionPlate);
         var masthead = new HBoxContainer();
         masthead.AddThemeConstantOverride("separation", 12);
-        AddChild(masthead);
+        captionPlate.AddChild(masthead);
         var mastheadText = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         masthead.AddChild(mastheadText);
         var title = Caption(view.Region, Paper, 30);
@@ -171,6 +174,15 @@ public partial class NextRegionMap : VBoxContainer
             illustratedPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _chart.AddChild(illustratedPaper);
         }
+        // The artwork lives on the stage, not inside an opaque surrounding
+        // workbench. The frame is decorative and never participates in hit tests.
+        var frame = new Panel { Name = "AtlasStageFrame", MouseFilter = MouseFilterEnum.Ignore };
+        var rim = Surface(Colors.Transparent, new Color("#be9b66"), 0);
+        rim.SetBorderWidthAll(2);
+        rim.SetCornerRadiusAll(3);
+        frame.AddThemeStyleboxOverride("panel", rim);
+        _chart.AddChild(frame);
+        frame.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _chartInk = new Control { MouseFilter = MouseFilterEnum.Ignore };
         _chartInk.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _chartInk.Draw += DrawChart;
@@ -302,9 +314,12 @@ public partial class NextRegionMap : VBoxContainer
             _landmarkPaper.AddChild(_selectedLandmark);
             _chart.AddChild(_landmarkPaper);
 
+            var keyPlate = new PanelContainer { Name = "AtlasKeyPlate" };
+            keyPlate.AddThemeStyleboxOverride("panel", Surface(Ink, Grid, 5));
+            AddChild(keyPlate);
             var viewTools = new HBoxContainer();
             viewTools.AddThemeConstantOverride("separation", 12);
-            AddChild(viewTools);
+            keyPlate.AddChild(viewTools);
             _atlasLegend = Caption(AtlasLegend(), Mist, 14);
             _atlasLegend.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _atlasLegend.SizeFlagsHorizontal = SizeFlags.ExpandFill;
