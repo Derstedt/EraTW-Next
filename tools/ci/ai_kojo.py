@@ -99,6 +99,9 @@ class KojoAIProbe:
             "raise SystemExit(result.returncode)\n",
             encoding="utf-8")
         return [
+            # A01 exercises the reader in a supported layout, not the engine's
+            # implicit headless size (which can hide the review control).
+            "--next-window-size=1280x720",
             "--next-review-python=" + sys.executable, "--next-review-root=" + str(worker),
             "--next-review-database=" + str(self.database), "--next-review-profile=" + str(self.profile),
             "--next-review-library=" + str(self.library), "--next-review-test-gate=" + str(self.ui_gate),
