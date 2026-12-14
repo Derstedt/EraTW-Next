@@ -180,6 +180,73 @@ def retention_session(target: Path, data: Path, executable: str, index: int, sav
             "observed_state": 10, "shutdown": shutdowns[0]}
 
 
+def _import_processes(executable: Path) -> tuple[list[int], list[int]]:
+    # Toolhelp snapshot only: no process handles, command lines or paths in logs.
+    import ctypes as c
+    from ctypes.wintypes import DWORD, HANDLE, LONG, WCHAR
+
+    class ProcessEntry(c.Structure):  # PROCESSENTRY32W (tlhelp32.h)
+        _fields_ = [("size", DWORD), ("usage", DWORD), ("pid", DWORD), ("heap", c.c_size_t),
+                    ("module", DWORD), ("threads", DWORD), ("parent", DWORD), ("priority", LONG),
+                    ("flags", DWORD), ("name", WCHAR * 260)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = HANDLE
+    snapshot = HANDLE(kernel.CreateToolhelp32Snapshot(2, 0))  # TH32CS_SNAPPROCESS
+    if snapshot.value == HANDLE(-1).value:
+        raise c.WinError(c.get_last_error())
+    wrappers, engines = [], []
+    wrapper = executable.name.lower()
+    engine = wrapper.replace("_console.exe", ".exe")
+    try:
+        entry = ProcessEntry(size=c.sizeof(ProcessEntry))
+        if not kernel.Process32FirstW(snapshot, c.byref(entry)):
+            raise c.WinError(c.get_last_error())
+        while True:
+            if entry.parent == os.getpid() and entry.name.lower() == wrapper:
+                wrappers.append(entry.pid)
+            elif entry.name.lower() == engine:
+                engines.append((entry.parent, entry.pid))
+            if not kernel.Process32NextW(snapshot, c.byref(entry)):
+                if c.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+                    raise c.WinError(c.get_last_error())
+                break
+    finally:
+        kernel.CloseHandle(snapshot)
+    return wrappers, [pid for parent, pid in engines if parent in wrappers]
+
+
+@contextmanager
+def _observe_import(executable: Path):
+    # Godot 4.7's console wrapper waits for the whole job, not just the editor.
+    # Sample before subprocess.run cleans up on timeout; never change its deadline.
+    from threading import Event, Thread
+
+    done = Event()
+    start = time.monotonic()
+
+    def observe():
+        for at in (1, 30, 230):
+            if done.wait(start + at - time.monotonic()):
+                return
+            try:
+                wrappers, engines = _import_processes(executable)
+                state = f"wrapper_pids={wrappers} editor_pids={engines}"
+            except OSError as error:
+                state = f"snapshot_unavailable={error.winerror}"
+            if not done.is_set():
+                print(f"PRO05_IMPORT_WAIT elapsed={time.monotonic() - start:.1f}s {state}", flush=True)
+
+    try:
+        Thread(target=observe, daemon=True).start()
+    except RuntimeError:
+        print("PRO05_IMPORT_WAIT observer_unavailable", flush=True)
+    try:
+        yield
+    finally:
+        done.set()
+
+
 def verify(work_root: Path | None = None, stage_only: bool = False) -> None:
     if os.name != "nt":
         raise RuntimeError("This acceptance needs Windows; Linux cannot certify it.")
@@ -217,8 +284,9 @@ def verify(work_root: Path | None = None, stage_only: bool = False) -> None:
         with environment({"GITHUB_ENV": None}):
             executable = godot.install()
         try:
-            output = command([str(executable), "--headless", "--path", str(upstream),
-                              "--editor", "--import", "--quit"], upstream)
+            with _observe_import(executable):
+                output = command([str(executable), "--headless", "--path", str(upstream),
+                                  "--editor", "--import", "--quit"], upstream)
             # Preserve import diagnostics; a successful native run is still required.
             for line in output.splitlines():
                 if "ERROR:" in line or "WARNING:" in line:
