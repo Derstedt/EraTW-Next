@@ -25,6 +25,7 @@ public partial class NextWorkbench
     private Label _historyLocation = null!;
     private readonly List<string> _historyPaths = new();
     private long _historyOffset;
+    private int _historyPageOrigin;
     private long _historyRequest;
     private const int HistoryPageSize = 64;
 
@@ -53,7 +54,7 @@ public partial class NextWorkbench
             AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
-        _historySessions.ItemSelected += index => { _historyOffset = 0; _ = RenderHistoryAsync(); };
+        _historySessions.ItemSelected += index => _ = RenderHistoryAsync(firstOverride: 0, originOverride: 0);
         var filters = new HBoxContainer();
         layout.AddChild(filters);
         filters.AddChild(_historySessions);
@@ -96,7 +97,7 @@ public partial class NextWorkbench
         _historyNext.Pressed += () =>
         {
             if (!_historyLoading && !_historyNext.Disabled)
-                _ = RenderHistoryAsync(firstOverride: _historyOffset + HistoryPageSize);
+                _ = RenderHistoryAsync(firstOverride: _historyOffset + HistoryPageLength(_historyOffset, _historyPageOrigin));
         };
         _historyLatest.Pressed += () =>
         {
@@ -137,7 +138,10 @@ public partial class NextWorkbench
         _historyPerformancePreview.SetPressedNoSignal(false);
         _historyWindow.Show();
         _historyText.GrabFocus();
-        _ = RenderHistoryAsync(latest: offset is null, firstOverride: offset);
+        // A shortcut starts at an exact journal record, not a rounded page.
+        // Keep that grid for both directions, including a shorter first page.
+        int origin = (int)(offset.GetValueOrDefault() % HistoryPageSize);
+        _ = RenderHistoryAsync(latest: offset is null, firstOverride: offset, originOverride: origin);
     }
 
     private void ReflowHistory()
@@ -262,19 +266,22 @@ public partial class NextWorkbench
         return preview.ToString();
     }
 
+    private static int HistoryPageLength(long offset, int origin) =>
+        offset == 0 && origin > 0 ? origin : HistoryPageSize;
+
     private void UpdateHistoryNavigation(long offset, long count)
     {
         bool previousHadFocus = _historyPrevious.HasFocus();
         bool nextHadFocus = _historyNext.HasFocus();
         _historyPrevious.Disabled = offset == 0;
-        _historyNext.Disabled = offset + HistoryPageSize >= count;
+        _historyNext.Disabled = offset + HistoryPageLength(offset, _historyPageOrigin) >= count;
         _historyLatest.Disabled = _historySessions.Selected < 0;
         if (ReadingHistory && ((previousHadFocus && _historyPrevious.Disabled) ||
             (nextHadFocus && _historyNext.Disabled)))
             _historyText.GrabFocus();
     }
 
-    private async Task RenderHistoryAsync(bool latest = false, long? firstOverride = null)
+    private async Task RenderHistoryAsync(bool latest = false, long? firstOverride = null, int? originOverride = null)
     {
         long request = ++_historyRequest;
         _historyLoading = true;
@@ -291,6 +298,7 @@ public partial class NextWorkbench
         string path = _historyPaths[_historySessions.Selected];
         var live = NextBridge.Journal;
         long first = firstOverride ?? _historyOffset;
+        int origin = originOverride ?? _historyPageOrigin;
         bool showPreview = _showHistoryPerformancePreview;
         try
         {
@@ -300,8 +308,10 @@ public partial class NextWorkbench
                 var journal = archive ?? live!;
                 long count = journal.Count;
                 long lastPage = count == 0 ? 0 : (count - 1) / HistoryPageSize * HistoryPageSize;
-                long offset = latest || first >= count ? lastPage : Math.Max(0, first);
-                var page = journal.ReadPage(offset, HistoryPageSize);
+                bool ordinaryLatest = latest || first >= count;
+                long offset = ordinaryLatest ? lastPage : Math.Max(0, first);
+                int pageOrigin = ordinaryLatest ? 0 : origin;
+                var page = journal.ReadPage(offset, HistoryPageLength(offset, pageOrigin));
                 // The reading view shows what was printed, including text later
                 // removed. It is not a replay of the final on-screen state.
                 var printed = page.Where(e => e.Kind == "append");
@@ -311,10 +321,12 @@ public partial class NextWorkbench
                     $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
                     (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +
                     (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
-                return (Offset: offset, Count: count, Length: page.Count, Narrative: narrative, Trace: trace, Preview: preview);
+                return (Offset: offset, Origin: pageOrigin, Count: count, Length: page.Count,
+                    Narrative: narrative, Trace: trace, Preview: preview);
             });
             if (request != _historyRequest || !IsInsideTree()) return;
             _historyOffset = result.Offset;
+            _historyPageOrigin = result.Origin;
             UpdateHistoryNavigation(result.Offset, result.Count);
             _historyLocation.Text = result.Length == 0 ? "尚无记录" :
                 $"记录 {result.Offset + 1}–{result.Offset + result.Length} / 共 {result.Count} 条";
