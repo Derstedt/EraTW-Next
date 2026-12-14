@@ -18,9 +18,9 @@ import struct
 import zlib
 
 if __package__:
-    from .godot import import_executable
+    from .godot import import_environment
 else:  # python tools/ci/native.py
-    from godot import import_executable
+    from godot import import_environment
 
 OWN_ROOT = Path(__file__).resolve().parents[2]
 
@@ -196,8 +196,9 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
 def run(project: Path) -> None:
     executable = os.environ['GODOT_BIN']
     project = project.resolve()
-    subprocess.run([import_executable(executable), '--headless', '--path', str(project), '--editor', '--import', '--quit'],
-                   cwd=project, check=True, timeout=240)
+    with import_environment() as env:
+        subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
+                       cwd=project, check=True, timeout=240, env=env)
     # Each run gets a separate game directory. Saves/config cannot escape into a
     # user's installation or pollute the following preview's starting state.
     with tempfile.TemporaryDirectory(prefix='eratw-native-preview-') as temporary:

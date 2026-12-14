@@ -6,6 +6,7 @@ is executed from an uploaded game package. No fonts or upstream assets published
 """
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -61,19 +62,18 @@ def install() -> Path:
     return executable
 
 
-def import_executable(executable: str) -> str:
-    # The 4.7 Windows console wrapper waits for *all* job descendants. For
-    # imports, wait on the actual editor so its exit code and deadline apply.
-    # Only redirect the absolute pinned installer path, never a PATH lookup.
-    wrapper = Path(executable)
-    name = f'Godot_v{VERSION}_mono_win64'
-    if os.name != 'nt' or not wrapper.is_absolute() or wrapper.name != name + '_console.exe':
-        return executable
-    editor = wrapper.with_name(name + '.exe')
-    if not editor.is_file() or editor.is_symlink():
-        raise RuntimeError('Missing or linked Windows editor in verified Godot installation.')
-    print(f'GODOT_IMPORT_EDITOR:{editor.name}', flush=True)
-    return str(editor)
+@contextmanager
+def import_environment():
+    # The upstream Android preset makes Godot poll `adb devices` even during
+    # a desktop import. A spawned server can retain the project directory and
+    # keep the Windows console job alive. Isolate only this editor child;
+    # preserve the wrapper's full exit/cleanup checks and the normal game env.
+    if os.name != 'nt':
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix='godot-desktop-import-') as empty_sdk:
+        print('GODOT_IMPORT: isolated Android SDK discovery for Windows desktop', flush=True)
+        yield dict(os.environ, ANDROID_HOME=empty_sdk, ANDROID_SDK_ROOT=empty_sdk)
 
 
 def validate_smoke(result: subprocess.CompletedProcess[str]) -> None:
@@ -93,8 +93,9 @@ def smoke(project: Path) -> None:
     if not executable:
         raise RuntimeError('Set GODOT_BIN to the verified Mono executable.')
     # Imports are necessary even headless; building C# alone does not import scenes.
-    subprocess.run([import_executable(executable), '--headless', '--path', str(project), '--editor', '--import', '--quit'],
-                   check=True, timeout=180)
+    with import_environment() as env:
+        subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
+                       check=True, timeout=180, env=env)
     result = subprocess.run([executable, '--headless', '--path', str(project), '--', '--self-test'],
                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
     print(result.stdout)

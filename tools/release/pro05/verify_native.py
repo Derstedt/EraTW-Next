@@ -41,13 +41,13 @@ def environment(values: dict[str, str | None]):
                 os.environ[name] = value
 
 
-def command(args: list[str], cwd: Path, timeout: int = 240) -> str:
+def command(args: list[str], cwd: Path, timeout: int = 240, *, env: dict[str, str] | None = None) -> str:
     # Windows build/editor descendants may inherit pipe handles after the direct
     # process exits. Files retain diagnostics without waiting for pipe-reader EOF.
     # The process must still terminate inside the same, unchanged deadline.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         try:
-            result = subprocess.run(args, cwd=cwd, stdout=stdout, stderr=stderr, timeout=timeout)
+            result = subprocess.run(args, cwd=cwd, stdout=stdout, stderr=stderr, timeout=timeout, env=env)
         except subprocess.TimeoutExpired as error:
             stdout.seek(0)
             stderr.seek(0)
@@ -98,8 +98,9 @@ def verify() -> None:
         with environment({"GITHUB_ENV": None}):
             executable = godot.install()
         try:
-            output = command([godot.import_executable(str(executable)), "--headless", "--path", str(upstream),
-                              "--editor", "--import", "--quit"], upstream)
+            with godot.import_environment() as env:
+                output = command([str(executable), "--headless", "--path", str(upstream),
+                                  "--editor", "--import", "--quit"], upstream, env=env)
             # Preserve import diagnostics; a successful native run is still required.
             for line in output.splitlines():
                 if "ERROR:" in line or "WARNING:" in line:
