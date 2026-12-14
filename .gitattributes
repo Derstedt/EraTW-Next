@@ -10,3 +10,6 @@
 *.ERH -text
 *.csv -text
 *.CSV -text
+
+# Keep the pinned atlas importer byte-identical in packaging checks.
+integrations/gemuera/art/river-scroll.webp.import text eol=lf
