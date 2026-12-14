@@ -990,6 +990,23 @@ public partial class NextWorkbench
                 "The native interaction observation did not start empty.");
             var talkBefore = NextBridge.Latest!;
             var talkButton = W1Button("ConfirmObservedConversation");
+            // Exercise the presentation boundary without publishing a fake VM wait.
+            var shownTalk = _shown!;
+            var observedRegion = shownTalk.Region!;
+            var observedTalkChoice = _shownConversation!.Choice;
+            talkButton.GrabFocus();
+            try
+            {
+                _shown = shownTalk with { Region = observedRegion with {
+                    Candidates = observedRegion.Candidates.Remove(observedTalkChoice)
+                } };
+                UpdateConversationAction();
+                AssertNative(!talkButton.Visible && _worldHeading.HasFocus() &&
+                    NextBridge.Latest is { } still && still.SessionId == talkBefore.SessionId &&
+                    still.RequestId == talkBefore.RequestId && still.Receipt == talkBefore.Receipt,
+                    "W1_WITHDRAWN_CONVERSATION_FOCUS: a removed action must leave focus on the people page.");
+            }
+            finally { _shown = shownTalk; UpdateConversationAction(); }
             var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(talkButton));
             var refusedTalk = await WaitFor(f => f.Receipt?.IntentId == refusedTalkId);
             await WaitForPresentationAsync(refusedTalk);
