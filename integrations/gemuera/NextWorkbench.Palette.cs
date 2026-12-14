@@ -83,6 +83,8 @@ public partial class NextWorkbench
                 _previewPalette = _appliedPalette;
                 _draftAccent = _appliedAccent;
                 _draftTypeface = _appliedTypeface;
+                _readingSizeAtDrawerOpen = _readingType;
+                SyncReadingSizePicker();
                 _draftReducedMotion = _appliedReducedMotion;
                 BeginGameAudioPreview();
                 ResetAccentField();
@@ -127,13 +129,17 @@ public partial class NextWorkbench
         BuildGameAudioControl(row);
         BuildAccentEditor(editors);
         BuildReadingFontEditor(editors);
+        var sizeRow = new HBoxContainer();
+        editors.AddChild(sizeRow);
+        sizeRow.AddChild(new Label { Text = "正文字号" });
+        BuildReadingSizePicker(sizeRow);
         BuildCompactPreview(body);
         GetWindow().SizeChanged += ReflowAppearancePreview;
         var actions = new HBoxContainer();
         column.AddChild(actions);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
         _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
-            TooltipText = "保存配色、阅读字体和动态偏好，下次打开时使用" };
+            TooltipText = "保存配色、阅读字体和动态偏好；字号仅应用本次" };
         var cancel = new Button { Name = "PaletteCancel", Text = "取消" };
         _paletteApply.Pressed += () => ClosePalette(true);
         _paletteSave.Pressed += SaveDefaultAppearance;
@@ -142,7 +148,7 @@ public partial class NextWorkbench
         actions.AddChild(_paletteSave);
         actions.AddChild(cancel);
         _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _gameMute, _accentInput, _accentReset,
-            _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
+            _fontSans, _fontSerif, _readingSizePicker, _paletteApply, _paletteSave, cancel];
     }
 
     private void BuildCompactPreview(HBoxContainer body)
@@ -207,6 +213,7 @@ public partial class NextWorkbench
         _accentValid = true;
         _previewPalette = null;
         _themeDrawer.Hide();
+        if (!apply && _readingType != _readingSizeAtDrawerOpen) _ = PreviewReadingSizeAsync(_readingSizeAtDrawerOpen);
         ApplyPalette();
         RefreshPaletteInput();
         _themeOpen.GrabFocus();

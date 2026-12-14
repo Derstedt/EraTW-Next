@@ -19,7 +19,7 @@ public partial class NextWorkbench
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
     private VBoxContainer _readingColumn = null!;
-    private Button _liveRoleToggle = null!;
+    private Button _liveRoleToggle = null!, _quickSize = null!;
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private Label _authoredShopNote = null!;
@@ -86,7 +86,8 @@ public partial class NextWorkbench
         var readingTools = new HBoxContainer { Name = "ReadingTools" };
         readingTools.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(readingTools);
-        var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
+        var type = _quickSize = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true,
+            TooltipText = "快速切换大字；外观中可以选择更精细的正文字号。" };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
         readingTools.AddChild(type);
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
@@ -461,7 +462,10 @@ public partial class NextWorkbench
         if (_transcript is null) return;
         bool oldPriority = StoryPriorityLayout;
         _readingType = size;
+        _quickSize.SetPressedNoSignal(size > NormalType);
+        SyncReadingSizePicker();
         _transcript.AddThemeFontSizeOverride("normal_font_size", size);
+        _transcript.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(size * (8f / NormalType)));
         _fontSample.AddThemeFontSizeOverride("font_size", size);
         _previewChoice.AddThemeFontSizeOverride("font_size", size);
         _input.AddThemeFontSizeOverride("font_size", size);

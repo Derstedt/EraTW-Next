@@ -275,8 +275,11 @@ public partial class NextWorkbench
         await TabTo("PaletteAccentReset");
         await TabTo("PaletteFontSans");
         await TabTo("PaletteFontSerif");
+        await TabTo("PaletteReadingSize");
         await TabTo("PaletteCancel");
+        await TabTo("PaletteReadingSize", backwards: true);
         await TabTo("PaletteFontSerif", backwards: true);
+        await TabTo("PaletteReadingSize");
         await TabTo("PaletteCancel");
         await TabTo("PalettePaper");
         await TabTo("PaletteNight");

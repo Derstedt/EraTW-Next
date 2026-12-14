@@ -739,6 +739,29 @@ public partial class NextWorkbench
                 $"The native opening location did not replace the reading sample title: {_stageTitle.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             var lanternArt = await RequireW1BackdropAsync(first, 192);
+            var appearance = W1Button("PaletteOpen");
+            PressW1Button(appearance);
+            var readingSize = FindChild("PaletteReadingSize", true, false) as OptionButton;
+            AssertNative(readingSize is { ItemCount: 5 } && readingSize.GetItemId(0) == 18 &&
+                readingSize.GetItemId(4) == 36 && readingSize.IsVisibleInTree(),
+                "W1_READING_PRESETS: player needs visible reading presets including a 200-percent setting.");
+            var headerType = _stageTitle.GetThemeFontSize("font_size");
+            readingSize!.Select(4);
+            readingSize.EmitSignal(OptionButton.SignalName.ItemSelected, 4);
+            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == 36 &&
+                _stageTitle.GetThemeFontSize("font_size") == headerType && NextBridge.Latest?.Receipt == first.Receipt,
+                "W1_READING_PRESETS: reading zoom must not change chrome size or the native receipt.");
+            PressW1Button(W1Button("PaletteCancel"));
+            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == 18 && appearance.HasFocus(),
+                "W1_READING_PRESETS: cancel must restore original text size and opener focus.");
+            PressW1Button(appearance);
+            readingSize.Select(2);
+            readingSize.EmitSignal(OptionButton.SignalName.ItemSelected, 2);
+            PressW1Button(W1Button("PaletteApply"));
+            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == 26 &&
+                NextBridge.Latest?.RequestId == first.RequestId && NextBridge.Latest?.Receipt == first.Receipt,
+                "W1_READING_PRESETS: Apply lost selection or advanced the original wait.");
+            SetReadingType(NormalType);
             TestW1SessionGameAudio(first);
             if (W1DenseAtlas) await TestW1AuthoredShopSceneAsync(first.SessionId, capture);
             await TestW1TravelRecoveryAsync(first);
