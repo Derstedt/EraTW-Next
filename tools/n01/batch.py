@@ -10,20 +10,36 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .compiler import COMPILER, IR_VERSION, Issue, Span, State, Unit, lower
+from .compiler import COMPILER, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
 from .symbols import Symbols
-from .terms import Call, Format, Store, render
+from .terms import Call, Fill, Format, Method, NAME, Store, calls, render
 
 
 @dataclass(frozen=True)
 class Profile:
     baseline: str = 'unknown'
-    dialect: str = 'structured-v2'
+    dialect: str = 'structured-v3'
     config: str = 'unknown'
     load_order: str = 'unknown'
     overlay: str = 'unknown'
     variants: str = 'unknown'
     aliases: tuple[tuple[str, int], ...] = ()
+    system_no_target: bool | None = None
+    compati_rand: bool | None = None
+    # Explicitly verified non-event integer methods, with no reference/host override.
+    verified_methods: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        switches = (self.system_no_target, self.compati_rand)
+        if any(v is not None and type(v) is not bool for v in switches):
+            raise ValueError('invalid dialect switch')
+        if type(self.verified_methods) is not tuple or any(not NAME.fullmatch(n) for n in self.verified_methods):
+            raise ValueError('invalid method list')
+        if len({n.casefold() for n in self.verified_methods}) != len(self.verified_methods):
+            raise ValueError('ambiguous method list')
+        if self.verified_methods or any(v is not None for v in switches):
+            if not self.config.strip() or self.config.strip().casefold() == 'unknown':
+                raise ValueError('dialect evidence id required')
 
 
 @dataclass(frozen=True)
@@ -80,12 +96,19 @@ class Build:
         if any(u.state != State.GENERATED for u in group):
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
-        simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择'}
-        terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回'}
+        simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
+                  'reset-foreground': '恢复字色'}
+        terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
+                 'return-method': '方法返回'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)
             lines.append(f'场景 {unit.name}' + (f'({params})' if params else ''))
+            if unit.method:
+                lines.append('方法')
+            for decl in unit.private:
+                mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
+                lines.append(f'私有 {mode} {decl.name}, {decl.size}')
             for i, op in enumerate(unit.ops):
                 value = op.value
                 if op.kind in ('text', 'format'):
@@ -98,6 +121,8 @@ class Build:
                     if value not in aliases:
                         raise ValueError('missing author alias')
                     lines.append(f'若 {aliases[value]}')
+                elif isinstance(value, Fill):
+                    lines.append('整列 ' + value.render())
                 elif isinstance(value, (Call, Store)):
                     lines.append(('调用 ' if op.kind == 'call' else '赋值 ') + value.render())
                 elif op.kind == 'case':
@@ -107,10 +132,11 @@ class Build:
                 elif op.kind != 'newline':
                     lines.append(simple[op.kind])
         text = '\n'.join(lines) + '\n'
-        check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases))
+        check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.name, u.params, [(op.kind, op.value) for op in u.ops]) for u in units]
+            return [(u.name, u.params, bool(u.method), [d[:3] for d in u.private],
+                     [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
             raise ValueError('cannot round-trip draft')
@@ -168,20 +194,22 @@ def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
             for op in unit.ops:
-                if isinstance(op.value, Call):
-                    targets = names.get(op.value.name, [])
+                for call in calls(op.value):
+                    targets = names.get(call.name, [])
                     if len(targets) != 1:
                         fail(loc, Issue('unresolved-call', op.at))
                     else:
                         dest, index = targets[0]
                         target = files[dest][index]
-                        if not target.issues and len(op.value.args) != len(target.params):
+                        if call.name in EVENTS or isinstance(call, Method) != bool(target.method):
+                            fail(loc, Issue('dispatch', op.at))
+                        elif not target.issues and len(call.args) != len(target.params):
                             fail(loc, Issue('arity', op.at))
                         callers[targets[0]].append((loc, op.at))
     while pending:
         path, slot = pending.popleft()
         for caller, at in callers.get((path, slot), ()):
-            fail(caller, Issue('callee', at, linked[path][slot].state))
+            fail(caller, Issue('callee', at, linked[path][slot].state, (path, slot)))
     return {path: tuple(group) for path, group in linked.items()}
 
 
@@ -203,7 +231,8 @@ class Session:
         # Freeze the full list and read each selected file once, before parsing any unit.
         paths = enumerate_inputs(root, drafts)
         snapshot: dict[Source, bytes | None] = {}
-        symbols = Symbols()
+        symbols = Symbols(system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+                          methods=tuple(n.casefold() for n in profile.verified_methods))
         for path in paths:
             name = path.relative_to(root).as_posix()
             try:

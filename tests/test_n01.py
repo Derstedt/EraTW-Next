@@ -141,6 +141,64 @@ class NarrativeTests(unittest.TestCase):
         self.write('shared.erh', '#DEFINE LIMIT_VALUE 4\n#DEFINE LIMIT_VALUE 5')
         self.assertEqual(self.session.build(self.root).files['main.erb'][0].state, State.BLOCKED)
 
+    def test_dialect_unknown_forbidden_and_explicit(self):
+        from tools.n01.terms import Draw, Slot
+
+        self.write('entry.erb', '@entry\nCALL helper()')
+        self.write('helper.erb', '@helper\nSIF TALENT:2\nRETURN RAND:7\nRETURN RAND:0')
+        missing = self.session.build(self.root)
+        self.assertEqual(missing.files['entry.erb'][0].issues[0].code, 'callee')
+        self.assertEqual(missing.files['entry.erb'][0].issues[0].via, ('helper.erb', 0))
+        self.assertNotIn('helper.erb', json.dumps(missing.summary()))
+        self.assertEqual(missing.files['helper.erb'][0].issues[0].code, 'expression-implicit-target')
+        with self.assertRaises(ValueError):
+            Profile(system_no_target=False)
+        with self.assertRaises(ValueError):
+            Profile(config='synthetic', compati_rand=1)
+        for no_target, compat, code in ((True, True, 'target-forbidden'), (False, False, 'random-bound')):
+            profile = Profile(config='synthetic', system_no_target=no_target, compati_rand=compat)
+            rejected = self.session.build(self.root, profile)
+            self.assertEqual(rejected.reused, 0)
+            self.assertEqual(rejected.files['helper.erb'][0].issues[0].code, code)
+            self.assertFalse(rejected.files['entry.erb'][0].ops)
+        selected = Profile(config='synthetic', system_no_target=False, compati_rand=True)
+        result = self.session.build(self.root, selected)
+        self.assertEqual(result.reused, 0)
+        self.assertEqual(result.summary()['inventory']['files']['GENERATED'], 2)
+        ops = result.files['helper.erb'][0].ops
+        self.assertEqual([o.value for o in ops], [Slot('TALENT', ('TARGET', 2)), Draw(32768, 7), None, 0])
+        self.assertIn('TALENT:TARGET:2', result.draft('helper.erb'))
+        self.write('helper.erb', '@helper\nRETURN RAND:7')
+        direct = self.session.build(self.root, Profile(config='synthetic', compati_rand=False))
+        self.assertEqual(direct.files['helper.erb'][0].ops[0].value, Draw(7))
+
+    def test_method_and_private_scope(self):
+        profile = Profile(config='synthetic', verified_methods=('score',))
+        self.write('units.erb', '@entry\n#DIM scratch, 3\nVARSET scratch\nscratch:1++\n'
+                   'LOCAL += score(scratch:1)\nRETURN LOCAL\n@score(ARG)\n#FUNCTION\n'
+                   '#DIM DYNAMIC scratch\nscratch = ARG\nRETURNF scratch + 1')
+        self.assertFalse(self.session.build(self.root).files['units.erb'][0].ops)
+        build = self.session.build(self.root, profile)
+        first, second = build.files['units.erb']
+        self.assertEqual(build.reused, 0)
+        self.assertEqual(first.private[0][:3], ('SCRATCH', 3, False))
+        self.assertEqual(second.private[0][:3], ('SCRATCH', 1, True))
+        self.assertEqual([op.kind for op in first.ops], ['fill', 'store', 'store', 'return'])
+        self.assertEqual(second.ops[-1].kind, 'return-method')
+        self.assertIn('整列 SCRATCH, 0', build.draft('units.erb'))
+        self.write('bad.erb', '@leak\nRETURN scratch\n@wrong\nCALL score, 1\n@badarity\nRETURN score()')
+        failures = self.session.build(self.root, profile).files['bad.erb']
+        self.assertEqual([u.issues[0].code for u in failures], ['operands-symbol', 'dispatch', 'arity'])
+        self.write('units.erb', '@score(ARG)\n#FUNCTION\nWAIT\nRETURNF ARG')
+        self.assertEqual(self.session.build(self.root, profile).files['units.erb'][0].state, State.BLOCKED)
+
+    def test_event_dispatch_requires_exact_identity(self):
+        self.write('events.erb', '@eventNotes\nRETURN 1\n@EVENTCOM\nWAIT\n@BEFORE_ERROR\nWAIT')
+        self.write('calls.erb', '@one\nCALL eventNotes\n@two\nCALL EVENTCOM\n@three\nCALL BEFORE_ERROR')
+        one, two, three = self.session.build(self.root).files['calls.erb']
+        self.assertEqual(one.state, State.GENERATED)
+        self.assertEqual([two.issues[0].code, three.issues[0].code], ['dispatch', 'dispatch'])
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

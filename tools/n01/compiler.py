@@ -3,16 +3,26 @@ from __future__ import annotations
 
 import re
 from codecs import BOM_UTF8
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import NamedTuple
 
 from .symbols import Symbols
-from .terms import (Call, Format, Invalid, NAME, Operand, Slot, Store, Unsupported,
+from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, STRINGS, Call, Fill, Format, Invalid,
+                    NAME, Operand, Slot, Store, Unsupported,
                     arguments, expression, formatted, parameters, slot)
 
-IR_VERSION = 2
-COMPILER = 'n01.2'
+IR_VERSION = 3
+COMPILER = 'n01.3'
+
+
+# IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
+EVENTS = frozenset('eventfirst eventtrain eventshop eventbuy eventcom eventturnend eventcomend '
+                   'eventend eventload before_throw before_error'.split())
+SYSTEM = EVENTS | frozenset('show_status show_usercom usercom source_check calltrainend show_juel '
+                            'show_ablup_select userablup show_shop saveinfo usershop title_loadgame '
+                            'system_autosave system_title system_loadend'.split())
+SYSTEM_NUMBER = re.compile(r'(?:com|com_able|ablup)[0-9]+')
 
 
 class State(IntEnum):
@@ -31,6 +41,8 @@ class Issue(NamedTuple):
     code: str
     at: Span
     state: State = State.BLOCKED
+    # Local manifest key and unit ordinal, never part of the aggregate report.
+    via: tuple[str, int] | None = None
 
 
 class Inclusive(NamedTuple):
@@ -41,9 +53,16 @@ class Inclusive(NamedTuple):
         return f'{self.low} TO {self.high}'
 
 
+class Private(NamedTuple):
+    name: str
+    size: int
+    dynamic: bool
+    at: Span
+
+
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | Call | Format | tuple[int | Inclusive, ...] | None
+    value: str | Operand | Store | Fill | Call | Format | tuple[int | Inclusive, ...] | None
     at: Span
 
 
@@ -55,6 +74,9 @@ class Unit:
     issues: tuple[Issue, ...]
     params: tuple[Slot, ...] = ()
 
+    private: tuple[Private, ...] = ()
+    method: Span | None = None
+
     @property
     def state(self) -> State:
         return max((i.state for i in self.issues), default=State.GENERATED)
@@ -64,12 +86,18 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
           '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '赋值': 'SET', '若式': 'IF',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
-          '其余': 'CASEELSE', '结束选择': 'ENDSELECT'}
+          '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
+          '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR'}
 TEXT = {'PRINT': 'text', 'PRINTL': 'line', 'PRINTW': 'pause-line',
         'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line'}
 DYNAMIC = {'CALLFORM', 'TRYCALLFORM', 'JUMPFORM', 'TRYJUMPFORM'}
 FLOW = {'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
-ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*=(?!=)(.*)')
+ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
+STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
+DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
+RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | FLOW | TEXT.keys() | {
+    'RAND', 'NO', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
+    'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
 INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
 
 
@@ -106,6 +134,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         pos = Span(raw.count(b'\n', 0, start) + 1, start, offset + exc.end)
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
+    # Scope is file-local during compilation, and cleared at every header.
+    symbols = replace(symbols, private={}) if symbols is not None else Symbols()
+    private: list[Private] = []
+    method: Span | None = None
     units: list[Unit] = []
     header = Span(1, offset, offset)
     name = ''
@@ -131,17 +163,45 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
         if not ops and not errors:
             reject('empty', header)
-        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params))
+        if method and not errors and (ops[-1].kind != 'return-method' or blocks):
+            reject('method-fallthrough', method)
+        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method))
+        symbols.private.clear()
+        private.clear()
         single = None
         blocks.clear()
         ops.clear()
         errors.clear()
 
     def statement(line: str, at: Span) -> None:
-        nonlocal single
+        nonlocal single, method
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
+        if key in ('#DIM', '#FUNCTION'):
+            if ops or single or blocks:
+                raise Invalid('late-declaration')
+            if key == '#FUNCTION':
+                if arg.strip() or method or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                    raise Invalid('method-header')
+                method = at
+                if name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known:
+                    reject('method-policy', at)
+                return
+            dim = DECL.fullmatch(arg.strip(' \t'))
+            if not dim:
+                reject('directive', at, State.BLOCKED if author else State.LEGACY)
+                return
+            bank = dim[2].upper()
+            size = int(dim[3] or '1')
+            if (size > 1_000_000 or bank in RESERVED or bank in symbols.reserved
+                    or bank in symbols.private or not symbols.headers_known):
+                raise Invalid('private-declaration')
+            symbols.private[bank] = size
+            private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
+            return
+        if method and key in ('CALL', 'RETURN', 'WAIT', 'PRINTW', 'PRINTFORMW'):
+            raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
         if top and top.kind == 'select' and not top.has_case and key != 'CASE':
             raise Invalid('missing-case')
@@ -216,6 +276,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('case', tuple(cases), at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
+        elif key == 'RESETCOLOR' and not arg:
+            op = Op('reset-foreground', None, at)
+        elif key == 'VARSET':
+            bank, sep, rhs = arg.partition(',')
+            bank = bank.strip(' \t').upper()
+            if bank not in ARRAYS and bank not in symbols.private:
+                raise Unsupported('fill-target')
+            op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
+        elif key == 'RETURNF':
+            if not method:
+                raise Invalid('not-method')
+            op = Op('return-method', expression(arg, symbols), at)
         elif key in ('RETURN', 'CALL'):
             try:
                 if key == 'RETURN':
@@ -239,10 +311,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('directive', at, State.LEGACY)
             return
         else:
-            assign = ASSIGN.fullmatch(arg if author else line)
-            if not assign or (author and key != 'SET'):
+            statement_text = arg if author else line
+            assign = ASSIGN.fullmatch(statement_text)
+            step = STEP.fullmatch(statement_text)
+            if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
-            op = Op('store', Store(slot(assign[1], symbols), expression(assign[2], symbols)), at)
+            if step:
+                dest, operator, rhs = slot(step[1], symbols), step[2][0] + '=', 1
+            elif assign:
+                dest, operator, rhs = slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
+            else:
+                raise Invalid('assignment')
+            if operator != '=' and any(isinstance(i, str) for i in dest.indices):
+                raise Unsupported('update-index')
+            op = Op('store', Store(dest, rhs, operator), at)
         if not errors:
             ops.append(op)
 
@@ -290,6 +372,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if name or errors or skip:
                 finish()
             header = at
+            method = None
             params = ()
             label = (line[3:] if author else line[1:]).strip(' \t')
             match = NAME.match(label)

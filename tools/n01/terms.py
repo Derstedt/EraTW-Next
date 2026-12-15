@@ -17,7 +17,7 @@ class Invalid(ValueError):
 
 
 # VariableCode + VariableParser: LOCAL and ARG are function-relative arrays,
-# not fresh call-frame temporaries. Character slots require an explicit owner here.
+# not fresh call-frame temporaries. An omitted character owner requires explicit dialect evidence.
 ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT DAY TIME MONEY '
                    'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP'.split())
@@ -45,12 +45,29 @@ class Expr:
     args: tuple[Operand, ...]
 
 
-Operand = int | Slot | Expr
+@dataclass(frozen=True, slots=True)
+class Draw:
+    # Preserve exactly one draw at this position; do not sample or fold it.
+    bound: int
+    modulo: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Method:
+    name: str
+    args: tuple[Operand, ...]
+
+
+Operand = int | Slot | Expr | Draw | Method
 
 
 def render(value: Operand) -> str:
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, Draw):
+        return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
+    if isinstance(value, Method):
+        return value.name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
         return value.render()
     if len(value.args) == 1:
@@ -70,8 +87,13 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     bank = base.upper()
     if bank == 'RAND':
         raise Unsupported('random-policy')
-    if bank in CHAR_ARRAYS and len(parts) < 2:
-        raise Unsupported('implicit-target')
+    # VariableParser inserts TARGET only under the verified permissive policy.
+    if (bank in CHAR_ARRAYS and len(parts) < 2) or (bank in NAMES | {'NO'} and not parts):
+        if symbols is None or symbols.system_no_target is None:
+            raise Unsupported('implicit-target')
+        if symbols.system_no_target:
+            raise Invalid('target-forbidden')
+        parts = ['TARGET', *(parts or ['0'])] if bank in CHAR_ARRAYS else ['TARGET']
     ordinary = STRINGS if string else ARRAYS
     indices: list[int | str] = []
     for i, part in enumerate(parts):
@@ -87,6 +109,13 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
             indices.append(symbols.names[bank, part].number)
         else:
             raise Unsupported('index')
+    if not string and symbols and bank in symbols.private:
+        if not indices:
+            indices.append(0)
+        if len(indices) != 1 or not isinstance(indices[0], int) or indices[0] >= symbols.private[bank]:
+            raise Invalid('private-index')
+        # Identity is relative to the owning Unit, never to the caller.
+        return Slot(bank, tuple(indices))
     if bank in ordinary:
         if not indices:
             indices.append(0)
@@ -140,8 +169,31 @@ def expression(text: str, symbols: Symbols | None = None) -> Operand:
                 pos += 2
             key = token.upper()
             if tokens[pos] == '(':
-                raise Unsupported('function')
-            if (symbols and symbols.headers_known and key in symbols.macros
+                if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
+                    raise Unsupported('function')
+                pos += 1
+                actual = []
+                if tokens[pos] != ')':
+                    while True:
+                        actual.append(parse(1))
+                        if tokens[pos] != ',':
+                            break
+                        pos += 1
+                if tokens[pos] != ')':
+                    raise Invalid('method-arguments')
+                pos += 1
+                left = Method(token.casefold(), tuple(actual))
+            elif key == 'RAND' or key.startswith('RAND:'):
+                if symbols is None or symbols.compati_rand is None:
+                    raise Unsupported('random-policy')
+                bound = unsigned(key.partition(':')[2] or '0')
+                if symbols.compati_rand:
+                    left = Draw(32768, bound) if bound else 0
+                elif not bound:
+                    raise Invalid('random-bound')
+                else:
+                    left = Draw(bound)
+            elif (symbols and symbols.headers_known and key in symbols.macros
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | {'NO', 'RAND'}):
                 left = symbols.macros[key].number
             else:
@@ -203,9 +255,18 @@ class Call(NamedTuple):
 class Store(NamedTuple):
     dest: Slot
     value: Operand
+    operator: str = '='
 
     def render(self) -> str:
-        return f'{self.dest.render()} = {render(self.value)}'
+        return f'{self.dest.render()} {self.operator} {render(self.value)}'
+
+
+class Fill(NamedTuple):
+    bank: str
+    value: Operand
+
+    def render(self) -> str:
+        return f'{self.bank}, {render(self.value)}'
 
 
 class Format(NamedTuple):
@@ -219,6 +280,20 @@ class Format(NamedTuple):
                 return '%' + item.render() + '%'
             return '{' + render(item) + '}'
         return ''.join(map(part, self.fragments))
+
+
+def calls(value):
+    """Find calls even inside short-circuited terms without evaluating either arm."""
+    if isinstance(value, (Method, Call)):
+        yield value
+    if isinstance(value, (Expr, Method, Call)):
+        for child in value.args:
+            yield from calls(child)
+    elif isinstance(value, (Store, Fill)):
+        yield from calls(value.value)
+    elif isinstance(value, Format):
+        for part in value.fragments:
+            yield from calls(part)
 
 
 def formatted(text: str, symbols: Symbols | None = None) -> Format | str:

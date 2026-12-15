@@ -20,6 +20,11 @@ TABLES = frozenset('ABL EXP TALENT PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG
 
 @dataclass
 class Symbols:
+    # Set only by a caller with an explicit profile. The CLI never reads game configuration.
+    system_no_target: bool | None = None
+    compati_rand: bool | None = None
+    methods: tuple[str, ...] = ()
+    private: dict[str, int] = field(default_factory=dict)
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
     macros: dict[str, Definition] = field(default_factory=dict)
     reserved: set[str] = field(default_factory=set)
