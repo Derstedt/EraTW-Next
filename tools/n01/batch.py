@@ -8,14 +8,14 @@ from bisect import bisect_left
 import stat
 from codecs import BOM_UTF8
 from collections import Counter, defaultdict, deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
+from .terms import (Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
                     Store, TextStore, calls, is_text, render)
 
 
@@ -246,6 +246,26 @@ def _candidates(template: tuple[str, ...], index: list[tuple[str, str]]):
             yield name
 
 
+def _explicit_methods(value, tails: dict[int, tuple]):
+    """Rewrite only linked IR. Walk children first so outer calls keep completed inner arguments."""
+    if isinstance(value, tuple):
+        items = tuple(_explicit_methods(item, tails) for item in value)
+        if all(a is b for a, b in zip(items, value)):
+            return value
+        return type(value)(*items) if hasattr(value, '_fields') else items
+    if not is_dataclass(value):
+        return value
+    changes = {}
+    for field in fields(value):
+        original = getattr(value, field.name)
+        child = _explicit_methods(original, tails)
+        if child is not original:
+            changes[field.name] = child
+    if isinstance(value, Method) and id(value) in tails:
+        changes['args'] = changes.get('args', value.args) + tails[id(value)]
+    return replace(value, **changes) if changes else value
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     names = defaultdict(list)
@@ -304,6 +324,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             loc = (path, slot)
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
+            tails = {}
             for op in unit.ops:
                 if op.kind in ('try-form', 'try-catch-form'):
                     link_form(loc, op)
@@ -320,15 +341,21 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif call.name in EVENTS or isinstance(call, Method) != bool(target.method):
                             fail(loc, Issue('dispatch', op.at))
                         elif not target.issues:
-                            # Methods retain exact arity. Only ordinary by-value calls
-                            # and jumps can use this subset's trailing defaults.
                             try:
-                                if isinstance(call, Method) and len(call.args) != len(target.params):
+                                method = isinstance(call, Method)
+                                if method and package is None and len(call.args) != len(target.params):
                                     raise Invalid('arity')
-                                Call(call.name, call.args).values_for(target.params)
+                                # Reuse the by-value signature check, never change dispatch kind.
+                                values = Call(call.name, call.args).values_for(target.params)
+                                if method and len(values) > len(call.args):
+                                    # Negative source literals lower as unary minus in a draft.
+                                    tails[id(call)] = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
+                                                            for v in values[len(call.args):])
                             except Invalid as exc:
                                 fail(loc, Issue(str(exc), op.at, via=(dest, index)))
                         callers[targets[0]].append((loc, op.at))
+            if tails and not linked[path][slot].issues:
+                linked[path][slot] = replace(unit, ops=_explicit_methods(unit.ops, tails))
     while pending:
         path, slot = pending.popleft()
         for caller, at in callers.get((path, slot), ()):

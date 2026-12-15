@@ -22,7 +22,7 @@ class LaunchTests(unittest.TestCase):
         self.base = self.game / 'CSV/GAMEBASE.CSV'
         self.base.parent.mkdir(parents=True)
         self.base.write_bytes(b'original')
-        self.envelope = dict(format='n01-native-1', ir=14, compiler='n01.20', shared=[],
+        self.envelope = dict(format='n01-native-1', ir=14, compiler='n01.21', shared=[],
                              sources=[{'path': 'garden.story', 'digest': '0' * 64, 'encoding': 'utf-8'}],
                              units=[{'name': 'SYSTEM_TITLE'}])
         self.pack.write_text(json.dumps(self.envelope), encoding='utf-8')
@@ -126,7 +126,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b'not a managed slot')
 
     def test_bad_version_or_ambiguous_title(self):
-        for changes in ({'ir': 13}, {'ir': 14.0}, {'compiler': 'n01.19'}, {'shared': None}, {'format': 'unknown'},
+        for changes in ({'ir': 13}, {'ir': 14.0}, {'compiler': 'n01.20'}, {'shared': None}, {'format': 'unknown'},
                         {'units': []}, {'units': self.envelope['units'] * 2}):
             self.pack.write_text(json.dumps(self.envelope | changes), encoding='utf-8')
             with self.subTest(changes=changes), self.assertRaises(ValueError), self.select():

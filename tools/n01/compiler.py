@@ -14,7 +14,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 14
-COMPILER = 'n01.20'
+COMPILER = 'n01.21'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
