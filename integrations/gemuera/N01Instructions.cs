@@ -6,6 +6,7 @@ using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
 using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc.Function;
+using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
 
 namespace MinorShift.Emuera.GameProc;
@@ -35,7 +36,7 @@ internal sealed partial class ErbLoader
             { IsConst = true, ConstStr = label.LabelName };
     }
 
-    private SpCallArgment TryForm(J value)
+    private StrFormTerm DynamicName(J value)
     {
         // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
@@ -47,7 +48,36 @@ internal sealed partial class ErbLoader
         };
         var name = Form(value);
         Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
-        return new SpCallArgment(name, Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+        return (StrFormTerm)name;
+    }
+
+    private SpCallArgment TryForm(J value) =>
+        new SpCallArgment(DynamicName(value), Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+
+    // CALLFORMF normally folds case, may convert integers to strings and can ignore extra
+    // arguments. Check identity and signature before that lookup, without evaluating actuals.
+    private sealed class PackageMethodName(StrFormTerm form, IOperandTerm[] args,
+        IReadOnlyDictionary<string, FunctionLabelLine> methods) : IOperandTerm(EraType.String)
+    {
+        public override string GetStrValue(ExpressionMediator exm)
+        {
+            string name = form.GetStrValue(exm);
+            if (!methods.TryGetValue(name, out var target) || GlobalStatic.LabelDictionary.GetNonEventLabel(target.LabelName) != target)
+                throw new CodeEE("N01 CALLFORMF: unknown package method");
+            if (args.Length > target.Arg.Length) throw new CodeEE("N01 CALLFORMF: too many arguments");
+            for (int i = 0; i < args.Length; i++)
+                if (args[i].GetEraType() != target.Arg[i].GetEraType())
+                    throw new CodeEE("N01 CALLFORMF: argument type mismatch");
+            return target.LabelName;
+        }
+    }
+
+    private SpCallFArgment FormMethod(J value)
+    {
+        Typed(value, "FormMethod", "form", "args");
+        var form = DynamicName(value.GetProperty("form"));
+        var args = Items(value.GetProperty("args"), 256).Select(Operand).ToArray();
+        return new SpCallFArgment(new PackageMethodName(form, args, packageMethods), Array.Empty<IOperandTerm>(), args);
     }
 
     private SpSetArgument TextStore(J value, string kind)
@@ -130,10 +160,11 @@ internal sealed partial class ErbLoader
         return new SpForNextArgment(counter, start, limit, new SingleTerm(step));
     }
 
-    private static CaseExpression Test(J v, bool numeric)
+    private CaseExpression Test(J v, bool numeric)
     {
         if (!numeric) return new CaseExpression { LeftTerm = Literal(v) };
         if (v.ValueKind == JsonValueKind.Number) return new CaseExpression { LeftTerm = new SingleTerm(v.GetInt64()) };
+        if (v.GetProperty("type").ValueEquals("GetNum")) return new CaseExpression { LeftTerm = GetNum(v) };
         if (Text(v.GetProperty("type")) == "Inclusive")
         {
             Typed(v, "Inclusive", "low", "high");
@@ -265,6 +296,7 @@ internal sealed partial class ErbLoader
                     Emit("GOTO", new VoidArgument { IsConst = true, ConstStr = Anchor(target) }); break;
                 case "call": case "jump": case "trycall": case "tryjump":
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
+                case "call-form-method": Emit("CALLFORMF", FormMethod(v)); break;
                 case "call-method":
                     var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
                     Emit("CALLF", new SpCallFArgment(new SingleTerm(method.LabelName), Array.Empty<IOperandTerm>(), actuals)
@@ -299,11 +331,17 @@ internal sealed partial class ErbLoader
                     var column = Variable(local, new IOperandTerm[] { new SingleTerm(0) }, false);
                     Require(column.Identifier is { IsString: true, IsArray1D: true, IsLocal: true, IsConst: false, IsCalc: false }, "clear column");
                     Emit("VARSET", new SpVarSetArgument(column, new SingleTerm(""), null, null)); break;
+                case "remove-array":
+                    Typed(v, "RemoveArray", "bank", "start", "count");
+                    var head = ArrayHead(Id(v.GetProperty("bank")), true);
+                    Require(head.Identifier.IsArray1D, "remove dimension");
+                    Emit("ARRAYREMOVE", new SpArrayControlArgument(head, Integer(v.GetProperty("start")), Integer(v.GetProperty("count")))); break;
                 case "fill":
                     Typed(v, "Fill", "bank", "value");
-                    var bank = Variable(Id(v.GetProperty("bank")), new IOperandTerm[] { new SingleTerm(0) }, true);
-                    Require(bank.Identifier.IsArray1D && !bank.Identifier.IsCharacterData);
-                    Emit("VARSET", new SpVarSetArgument(bank, Integer(v.GetProperty("value")), null, null)); break;
+                    var bank = ArrayHead(Id(v.GetProperty("bank")), true);
+                    var fill = Operand(v.GetProperty("value"));
+                    Require(bank.Identifier.IsArray1D && bank.GetEraType() == fill.GetEraType(), "fill target");
+                    Emit("VARSET", new SpVarSetArgument(bank, fill, null, null)); break;
                 case "setbit": case "clearbit": case "invertbit":
                     Typed(v, "BitWrite", "dest", "bits");
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),

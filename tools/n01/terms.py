@@ -412,11 +412,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 raise Invalid('unary-type')
             left = Expr(token, (child,))
         elif token == '@' and symbols and symbols.native and QUOTED.fullmatch(tokens[pos]):
-            # A quoted form made of text and string slots has the same left-to-right
-            # value as concatenation. No padding, numeric formatting or implicit casts.
             body = tokens[pos][1:-1]
             pos += 1
-            if not re.fullmatch(r'(?:[^%{}]|%\w+(?::\w+)*%)*', body):
+            # Parse computed slots and nested text calls with the normal form
+            # parser. Only direct string operands can be concatenated exactly.
+            if '{' in body or '}' in body:
                 raise Unsupported('string-form')
             form = formatted(body, symbols)
             parts = form.fragments if isinstance(form, Format) else (form,)
@@ -735,6 +735,17 @@ class SplitText(NamedTuple):
         return ', '.join(fields)
 
 
+class RemoveArray(NamedTuple):
+    bank: str
+    start: Operand
+    count: Operand
+
+
+class FormMethod(NamedTuple):
+    form: Format
+    args: tuple[Operand, ...]
+
+
 class CopyArray(NamedTuple):
     source: str
     dest: str
@@ -816,6 +827,12 @@ def calls(value):
         yield from calls(value.key)
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)
+    elif isinstance(value, FormMethod):
+        yield from calls(value.form)
+        yield from calls(value.args)
+    elif isinstance(value, RemoveArray):
+        yield from calls(value.start)
+        yield from calls(value.count)
     elif isinstance(value, SplitText):
         yield from calls(value.text)
         yield from calls(value.delimiter)

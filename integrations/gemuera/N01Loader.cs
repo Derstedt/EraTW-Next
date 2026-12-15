@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir19", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir20", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -125,6 +125,7 @@ namespace MinorShift.Emuera.GameProc
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
+        private Dictionary<string, FunctionLabelLine> packageMethods;
         private J[] nativeUnits;
         private HashSet<string> nativeBuiltins;
         private HashSet<string> sharedNames;
@@ -185,8 +186,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.27"
-                        && root.GetProperty("ir").GetInt32() == 19, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.28"
+                        && root.GetProperty("ir").GetInt32() == 20, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -215,6 +216,7 @@ namespace MinorShift.Emuera.GameProc
                 names.Clear();
                 int previous = -1, lastOffset = -1, cells = 0;
                 DeclareShared(root.GetProperty("shared"), sources, builtins, ref cells);
+                packageMethods = new Dictionary<string, FunctionLabelLine>(StringComparer.Ordinal);
                 var headers = new HashSet<(int, int)>();
                 for (int i = 0; i < units.Length; ++i)
                 {
@@ -238,9 +240,11 @@ namespace MinorShift.Emuera.GameProc
                     else
                     {
                         Position(src, method);
-                        Require(!label.IsSystem && !builtins.Contains(key) && GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null,
-                                "method conflict");
+                        // A null-argument lookup checks reference methods only; these take precedence in CALLFORMF.
+                        Require(!label.IsSystem && !builtins.Contains(key) && GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null
+                                && GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, key, null, true) == null, "method conflict");
                         label.IsMethod = true;
+                        packageMethods.Add(name, label);
                         label.MethodType = Text(returns) switch {
                             "int" => EraType.Integer, "str" => EraType.String, _ => throw Reject("method type")
                         };
@@ -265,7 +269,7 @@ namespace MinorShift.Emuera.GameProc
                     Assemble(units[i], label);
                 }
                 stage = "link";
-                bool hasTryForm = false;
+                bool hasDynamicCall = false;
                 foreach (var label in labels)
                 {
                     nestCheck(label);
@@ -294,7 +298,13 @@ namespace MinorShift.Emuera.GameProc
                             Require(op.Argument is SpCallArgment form && !form.IsConst && form.FuncnameTerm is StrFormTerm
                                     && form.RowArgs.Length == 0 && form.SubNames.Length == 0 && form.CallFunc == null
                                     && form.UDFArgument == null && op.JumpTo == null, "dynamic call");
-                            hasTryForm = true;
+                            hasDynamicCall = true;
+                        }
+                        else if (op.FunctionCode == FunctionCode.CALLFORMF)
+                        {
+                            Require(op.Argument is SpCallFArgment { IsConst: false, FuncnameTerm: PackageMethodName,
+                                    FuncTerm: null, SubNames.Length: 0 } && op.JumpTo == null, "dynamic method link");
+                            hasDynamicCall = true;
                         }
                         else if (op.FunctionCode == FunctionCode.CALLF)
                             Require(op.Argument is SpCallFArgment { IsConst: true } callf
@@ -305,7 +315,7 @@ namespace MinorShift.Emuera.GameProc
                                     && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
                     }
                 }
-                Require(useCallForm == hasTryForm, "unexpected dynamic link");
+                Require(useCallForm == hasDynamicCall, "unexpected dynamic link");
                 Require(noError && !ParserMediator.HasWarning, "native validation");
                 labelDic.Initialized = true;
                 Console.WriteLine("N01: verified native package");
@@ -322,7 +332,7 @@ namespace MinorShift.Emuera.GameProc
             finally
             {
                 parentProcess.scaningLine = null;
-                nativeUnits = null; nativeLabels = null; nativeBuiltins = null;
+                nativeUnits = null; nativeLabels = null; nativeBuiltins = null; packageMethods = null;
                 sharedNames = null; privateNames = null;
             }
         }

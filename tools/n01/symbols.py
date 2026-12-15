@@ -360,6 +360,7 @@ class Symbols:
     powers: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
     seen_tables: set[str] = field(default_factory=set)
+    numeric_renames: dict[str, str] = field(default_factory=dict)
     headers_known: bool = True
 
     def constant(self, token: str) -> int | None:
@@ -441,9 +442,37 @@ class Symbols:
                     self.reserved.add(token)
                     self.macros.pop(token, None)
 
+    def _rename_table(self, lines: list[str] | None) -> None:
+        # ParserMediator.LoadEraExRenameFile: left is the replacement, right
+        # the exact name. Never depend on replacement order or a last writer.
+        self.numeric_renames.clear()
+        if '_RENAME' in self.seen_tables:
+            return
+        self.seen_tables.add('_RENAME')
+        if lines is None:
+            return
+        seen = set()
+        values = {}
+        for line in lines:
+            line = line.removesuffix('\r')
+            if not line or line.startswith(';'):
+                continue
+            if (line.count(',') != 1 or any(x in line for x in ('\\', '[', ']', '\x00', '\r'))):
+                return
+            value, name = (s.strip() for s in line.split(','))
+            if name in seen or not name:
+                return
+            seen.add(name)
+            if re.fullmatch(r'0|[1-9][0-9]{0,9}', value) and int(value) <= 2147483647:
+                values[name] = value
+        self.numeric_renames.update(values)
+
     def table(self, path: str, raw: bytes, *, strict: bool = False) -> None:
         folder, _, filename = path.upper().rpartition('/')
         bank = filename.removesuffix('.CSV')
+        if self.native and folder == 'CSV' and filename == '_RENAME.CSV':
+            self._rename_table(_dependency_lines(path, raw, strict))
+            return
         known = folder == 'CSV' and bank in TABLES
         if not known and not strict:
             return

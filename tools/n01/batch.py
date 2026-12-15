@@ -15,8 +15,8 @@ from pathlib import Path
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Builtin, Call, CopyArray, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
-                    SplitText, Store, TextMethod, TextStore, calls, is_text, render)
+from .terms import (Builtin, Call, CopyArray, Counted, Expr, Fill, Format, FormMethod, GetNum, Invalid, Literal, Method,
+                    NAME, PaddedLiteral, RemoveArray, SplitText, Store, TextMethod, TextStore, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -160,6 +160,11 @@ class Build:
                 elif op.kind in ('try-form', 'try-catch-form'):
                     word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
                     lines.append(word + ' ' + value.render())
+                elif isinstance(value, FormMethod):
+                    args = ', '.join(map(render, value.args))
+                    lines.append(f'插值执行方法 {value.form.render()}({args})')
+                elif isinstance(value, RemoveArray):
+                    lines.append(f'移除数组段 {value.bank}, {render(value.start)}, {render(value.count)}')
                 elif op.kind == 'throw':
                     form = value if isinstance(value, Format) else Format((value,))
                     lines.append('抛错 ' + form.render() if value else '抛错')
@@ -208,7 +213,7 @@ class Build:
                     word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
                     lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
                 elif op.kind == 'case':
-                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, Literal) else str(v) for v in value))
+                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, (Literal, GetNum)) else str(v) for v in value))
                 elif op.kind in terms:
                     lines.append(f'{terms[op.kind]} {render(value)}')
                 elif op.kind != 'newline':
@@ -250,10 +255,10 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
 
-def _template(form: Format) -> tuple[str, ...]:
+def _template(form: Format, *, exact: bool = False) -> tuple[str, ...]:
     # Only literal identifier runs are fixed. Integer holes are decimal; a text
     # hole may be empty or consume any run, including separators in the name.
-    return tuple(part.casefold().upper() if isinstance(part, str) else
+    return tuple((part if exact else part.casefold().upper()) if isinstance(part, str) else
                  '*' if isinstance(part, PaddedLiteral) or is_text(part) else '#'
                  for part in form.fragments)
 
@@ -392,22 +397,43 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # declarations lower() could not materialize, never just successful units.
     index_names = sorted((k.upper(), k) for k in names.keys() | package.labels.keys()) if package else []
     templates = {}
+    exact_templates = {}
 
     def link_form(loc, op):
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
-        template = _template(op.value)
+        method = isinstance(op.value, FormMethod)
+        template = _template(op.value.form if method else op.value)
         if template not in templates:
             templates[template] = tuple(_candidates(template, index_names))
-        for name in templates[template]:
+        candidates = templates[template]
+        if method:
+            # PackageMethodName uses ordinal matching. Keep the entire folded
+            # envelope for ambiguity checks, then match original spellings.
+            exact = _template(op.value.form, exact=True)
+            if exact not in exact_templates:
+                original = []
+                for name in candidates:
+                    locations = names.get(name, ())
+                    if package.labels[name] != 1 or len(locations) != 1:
+                        fail(loc, Issue('dynamic-coverage', op.at))
+                        return
+                    path, slot = locations[0]
+                    original.append((files[path][slot].source_name, name))
+                exact_templates[exact] = tuple(_candidates(exact, sorted(original)))
+            candidates = exact_templates[exact]
+            if not candidates:
+                fail(loc, Issue('unresolved-call', op.at))
+                return
+        for name in candidates:
             targets = names.get(name, ())
             if (package.labels[name] != 1 and name not in equivalent) or len(targets) != 1:
                 fail(loc, Issue('dynamic-coverage', op.at))
                 return
             dest, i = targets[0]
             target = files[dest][i]
-            if name in EVENTS or target.method:
+            if name in EVENTS or bool(target.method) != method:
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
                 return
             # All accepted parameters are fixed by-value and have defaults.
@@ -415,7 +441,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # as ordinary calls. Do not turn a blocked match into a TRY miss.
             if not target.issues:
                 try:
-                    Call(name, ()).values_for(target.params)
+                    Call(name, op.value.args if method else ()).values_for(target.params)
                 except Invalid as exc:
                     fail(loc, Issue(str(exc), op.at, via=(dest, i)))
                     return
@@ -430,7 +456,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 fail(loc, Issue('invalid-placeholder', unit.header))
             tails = {}
             for op in unit.ops:
-                if op.kind in ('try-form', 'try-catch-form'):
+                if op.kind in ('try-form', 'try-catch-form', 'call-form-method'):
                     link_form(loc, op)
                 for call in calls(op.value):
                     targets = names.get(call.name, [])

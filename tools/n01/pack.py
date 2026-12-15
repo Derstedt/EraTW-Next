@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from .batch import Profile, Session, same_body
 from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, Span
-from .terms import Call, Method, Slot
+from .terms import Call, FormMethod, Method, Slot
 
 
 def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: int = 3):
@@ -27,7 +27,7 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
         raise ValueError(f'{location}: reversed CASE bounds')
     if isinstance(value, BitWrite) and not 1 <= len(value.bits) <= 64:
         raise ValueError(f'{location}: expected 1 to 64 bit positions')
-    if isinstance(value, (Call, Method)) and any(a is None for a in value.args):
+    if isinstance(value, (Call, FormMethod, Method)) and any(a is None for a in value.args):
         raise ValueError(f'{location}: unbound argument')
     if is_dataclass(value):
         members = (f.name for f in fields(value))

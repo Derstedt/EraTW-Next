@@ -9,13 +9,14 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    CopyArray, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, SharedTextSlot, Slot, SplitText, Store,
+                    CopyArray, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 19
-COMPILER = 'n01.27'
+IR_VERSION = 20
+COMPILER = 'n01.28'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -148,7 +149,8 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
         AUTHOR[word] = command + suffix
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
-AUTHOR.update({'抛错': 'THROW', '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
+AUTHOR.update({'插值执行方法': 'CALLFORMF', '移除数组段': 'ARRAYREMOVE', '抛错': 'THROW',
+               '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
                '捕获插值调用': 'TRYCCALLFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
@@ -214,14 +216,23 @@ class Block:
     text_selector: bool = False
 
 
-def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal, ...]:
-    values: list[int | Inclusive | CaseTest | Literal] = []
+def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum, ...]:
+    values: list[int | Inclusive | CaseTest | Literal | GetNum] = []
+    # ReduceCaseExpressions stops at EOL after consuming the last separator.
+    if symbols.native:
+        arg = arg.removesuffix(',')
     for item in arguments(',' + arg):
         if text:
             # Exact equality only. Ordered string comparison depends on SCExpression.
             if not QUOTED.fullmatch(item):
                 raise Unsupported('case-value')
             values.append(Literal(item[1:-1]))
+            continue
+        if symbols.native and re.match(r'GETNUM[ \t]*\(', item):
+            term = expression(item, symbols)
+            if not isinstance(term, GetNum):
+                raise Unsupported('case-value')
+            values.append(term)
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
         bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
@@ -244,6 +255,30 @@ def call_value(item: str, symbols: Symbols) -> Operand:
             formatted(body, symbols)  # Reuse the triple-symbol policy; QUOTED already excludes escapes.
             return Literal(body)
     return expression(item, symbols, actual=True)
+
+
+def _form_method(arg: str, symbols: Symbols) -> FormMethod:
+    # Only an unquoted delimiter outside an interpolation begins the arguments.
+    pos = 0
+    while pos < len(arg) and arg[pos] not in '(,':
+        ch = arg[pos]
+        if ch in '%{':
+            closing = '%' if ch == '%' else '}'
+            end = arg.find(closing, pos + 1)
+            if end < 0:
+                raise Invalid('method-form')
+            pos = end + 1
+        elif ch.isalnum() or ch == '_' or ch in ' \t':
+            pos += 1
+        else:
+            raise Unsupported('method-form')
+    form = formatted(arg[:pos].rstrip(' \t'), symbols)
+    if not dynamic_name(form):
+        raise Unsupported('method-form')
+    args = tuple(call_value(item, symbols) for item in arguments(arg[pos:]))
+    if len(args) > 256:
+        raise Invalid('arity')
+    return FormMethod(form, args)
 
 
 def counted(key: str, arg: str, symbols: Symbols) -> Counted:
@@ -466,6 +501,26 @@ def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, st
         if bank in ARRAYS:
             return bank, 'int'
     raise Unsupported('array-name')
+
+
+def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
+    name, kind = _array(token, symbols, write=True)
+    if name in symbols.shared and symbols.shared[name].second is not None:
+        raise Invalid('array-dimension')
+    return name, kind
+
+
+# A verified CSV substitution is an explicit native rule, not a guess about
+# UseRenameFile. Never splice names or rewrite headers, text or comments.
+_NUMERIC_REF = re.compile(r'(?<=[ \t(=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t)=<>!&|+*/%:-])')
+
+
+def _numeric_condition(line: str, symbols: Symbols) -> str:
+    if (not symbols.native or not symbols.numeric_renames or not symbols.headers_known
+            or not re.match(r'(?:IF|ELSEIF|SIF)[ \t]', line, re.ASCII | re.I)
+            or any(c in line for c in (';', '"', '\\'))):
+        return line
+    return _NUMERIC_REF.sub(lambda m: symbols.numeric_renames.get(m[1], m[0]), line)
 
 
 def _returns_on_all_branches(ops: list[Op]) -> bool:
@@ -1051,6 +1106,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     not src or not dst or (src.size, src.second) != (dst.size, dst.second)):
                 raise Invalid('copy-shape')
             op = Op('copy-array', CopyArray(source, dest), at)
+        elif symbols.native and key == 'CALLFORMF':
+            op = Op('call-form-method', _form_method(arg, symbols), at)
+        elif symbols.native and key == 'ARRAYREMOVE':
+            items = arguments(',' + arg)
+            if len(items) != 3:
+                raise Invalid('remove-arity')
+            bank, _ = _writable_vector(items[0], symbols)
+            start, count = (expression(v, symbols) for v in items[1:])
+            op = Op('remove-array', RemoveArray(bank, start, count), at)
         elif symbols.native and key == 'CALLF':
             if not re.fullmatch(r'[^\W\d]\w*[ \t]*\(.*\)', arg):
                 raise Unsupported('call-method')
@@ -1066,6 +1130,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
               and (arg in symbols.shared or arg.upper() in symbols.private)):
             dest, _ = _array(arg, symbols, write=True)
             op = Op('clear-array', dest, at)
+        elif symbols.native and key == 'VARSET' and ',' in arg:
+            items = arguments(',' + arg)
+            if len(items) != 2:
+                raise Unsupported('fill-range')
+            bank, kind = _writable_vector(items[0], symbols)
+            rhs = call_value(items[1], symbols)
+            if is_text(rhs) != (kind == 'str'):
+                raise Invalid('fill-type')
+            op = Op('fill', Fill(bank, rhs), at)
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
             bank = bank_name(bank.strip(' \t'), symbols.private_parameters)
@@ -1075,6 +1148,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'RETURNF':
             if not method:
                 raise Invalid('not-method')
+            if symbols.native and not arg:
+                arg = '""' if returns == 'str' else '0'
             if returns == 'str':
                 result = call_value(arg, symbols)
                 if not is_text(result):
@@ -1165,8 +1240,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not author:
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
-                reject('rename', at)
-                continue
+                line = _numeric_condition(line, symbols)
+                if '[[' in line or ']]' in line:
+                    reject('rename', at)
+                    continue
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None

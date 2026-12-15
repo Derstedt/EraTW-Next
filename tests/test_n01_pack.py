@@ -18,6 +18,62 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir20_dynamic_methods_case_and_vectors(self):
+        profile = Profile.native_rules()
+        root, draft = self.root / 'source', self.root / 'draft'
+        root.mkdir()
+        draft.mkdir()
+        (root / 'CSV').mkdir()
+        mapping = root / 'CSV' / '_Rename.csv'
+        mapping.write_bytes(b'2,Dawn\n')
+        (root / 'vars.erh').write_bytes(b'#DIM Markers, 5\n#DIMS Notes, 5\n#DIM Matrix, 2, 3')
+        main = root / 'a.erb'
+        other = root / 'b.erb'
+        main.write_bytes(b'''@SYSTEM_TITLE
+VARSET Markers, -1
+VARSET Notes, "wind"
+ARRAYREMOVE Notes, Offset(), ARG
+IF ABL:TARGET:[[Dawn]]
+SELECTCASE LOCAL
+CASE GETNUM(TALENT, KeyName()), 6,
+CALLFORMF Breeze{LOCAL}(Offset(), @"%CALLNAME:(TARGET)%:%LOCALS%")
+ENDSELECT
+ENDIF
+RETURN 0''')
+        method = '@Breeze1(ARG, ARGS)\n#FUNCTION\nRETURNF'
+        other.write_text(method + '\n@Offset\n#FUNCTION\nRETURNF\n@KeyName\n#FUNCTIONS\nRETURNF', encoding='utf-8')
+        packet = json.loads(compile_pack(root, profile=profile))
+        ops = packet['units'][0]['ops']
+        self.assertEqual(ops[1]['value']['value']['text'], 'wind')
+        self.assertEqual(ops[2]['value']['type'], 'RemoveArray')
+        self.assertEqual(ops[3]['value']['indices'], ['TARGET', 2])
+        self.assertEqual(ops[5]['value'][0]['type'], 'GetNum')
+        self.assertEqual(ops[6]['kind'], 'call-form-method')
+        self.assertEqual(ops[6]['value']['type'], 'FormMethod')
+        self.assertEqual(ops[6]['value']['args'][1]['op'], '+')
+        self.assertEqual(packet['units'][1]['ops'][0]['value'], 0)
+        self.assertEqual(packet['units'][-1]['ops'][0]['value']['text'], '')
+        session = Session()
+        build = session.build(root, profile)
+        for path in (main, other):
+            (draft / path.with_suffix('.story').name).write_text(build.draft(path.name), encoding='utf-8')
+        (draft / 'vars.erh').write_text(build.shared_header(), encoding='utf-8')
+        self.assertEqual(ops[6]['value'], json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops'][6]['value'])
+        mapping.write_bytes(b'1,Dawn\n2,Dawn')
+        self.assertTrue(session.build(root, profile).files[main.name][0].issues)
+        main.write_bytes(b'@SYSTEM_TITLE\nCALLFORMF Breeze{LOCAL}(1, "x")')
+        for target in (method + '\n' + method, method.replace('Breeze1', 'breeze1'), '@Breeze1\nWAIT',
+                       method.replace('ARGS', 'ARG:1'), method.replace('RETURNF', 'UNSUPPORTED'), '@Missing\nWAIT'):
+            other.write_text(target, encoding='utf-8')
+            self.assertTrue(session.build(root, profile).files[main.name][0].issues, target)
+        other.write_text(method, encoding='utf-8')
+        for bad in ('ARRAYREMOVE Matrix, 0, 1', 'VARSET Notes, 1', 'VARSET Matrix, 2',
+                    'ARRAYREMOVE Notes, "a", 1', 'CALLFORMF Breeze1(1, "a")', 'SIF [[Missing]]\nWAIT',
+                    'SELECTCASE ARG\nCASE 1,,\nWAIT\nENDSELECT'):
+            main.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(root, profile=profile)
+
     def test_ir19_parameters_lookup_and_throw(self):
         profile = Profile.native_rules()
         root = self.root / 'source'
@@ -469,7 +525,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.27', 19))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.28', 20))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])
