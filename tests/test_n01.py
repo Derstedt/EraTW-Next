@@ -199,6 +199,58 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(one.state, State.GENERATED)
         self.assertEqual([two.issues[0].code, three.issues[0].code], ['dispatch', 'dispatch'])
 
+    def test_loops_transfer_and_output_round_trip(self):
+        from tools.n01.terms import Counted, Slot
+
+        raw = ('\ufeff@demo\r\nFOR LOCAL, 3, 0, -1\r\nWHILE ARG\r\nSIF LINECOUNT\r\nBREAK\r\n'
+               'WEND\r\nCONTINUE\r\nNEXT\r\nDO\r\nDRAWLINE\r\nLOOP ARG\r\n'
+               'REPEAT 2\r\nBREAK\r\nREND\r\nSETCOLOR 1, 2, 3\r\nSETBGCOLOR 0xA0B0C0\r\n'
+               'CLEARLINE 1\r\nRESETBGCOLOR\r\nJUMP quiet\r\n@quiet\r\n; no output').encode()
+        self.write('loop.erb', raw)
+        result = self.session.build(self.root)
+        demo, quiet = result.files['loop.erb']
+        self.assertEqual(demo.state, State.GENERATED)
+        self.assertEqual(demo.ops[0].value, Counted(Slot('LOCAL', (0,)), 3, 0, -1))
+        self.assertEqual([op.value for op in demo.ops if op.kind in ('break', 'continue')],
+                         ['while', 'for', 'repeat'])
+        self.assertEqual([op.value for op in demo.ops if op.kind in ('foreground', 'background')],
+                         [0x010203, 0xA0B0C0])
+        self.assertEqual(demo.ops[-1].kind, 'jump')
+        self.assertEqual(quiet.ops[0][:2], ('fallthrough', 0))
+        for op, expected in ((demo.ops[0], b'FOR LOCAL, 3, 0, -1'), (quiet.ops[0], b'@quiet')):
+            self.assertEqual(raw[op.at.start:op.at.stop], expected)
+        draft = result.draft('loop.erb')
+        self.assertIn('转入 quiet()', draft)
+        self.write('copy/loop.story', draft)
+        self.assertEqual(self.session.build(self.root / 'copy', drafts=True).draft('loop.story'), draft)
+
+    def test_bad_loops_and_cached_bound_dependency(self):
+        profile = Profile(config='synthetic', verified_methods=('limit',))
+        self.write('entry.erb', '@entry\nFOR I, 0, limit()\nNEXT\nJUMP quiet')
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF CHARANUM')
+        self.write('quiet.erb', '@quiet')
+        first = self.session.build(self.root, profile)
+        self.assertEqual(first.summary()['inventory']['files']['GENERATED'], 3)
+        self.assertEqual(first.files['entry.erb'][0].ops[0].value.step, 1)
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF TALENT:1')
+        changed = self.session.build(self.root, profile)
+        self.assertEqual(changed.reused, 2)
+        self.assertEqual(changed.files, Session().build(self.root, profile).files)
+        self.assertEqual(changed.files['entry.erb'][0].issues[0].via, ('limit.erb', 0))
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF 1')
+        self.write('quiet.erb', '@quiet\nMISSING')
+        self.assertEqual(self.session.build(self.root, profile).files['entry.erb'][0].issues[0].via,
+                         ('quiet.erb', 0))
+        for i, body in enumerate(('BREAK', 'WHILE 1\nNEXT', 'DO\nLOOP', 'SIF 1\nREPEAT 2\nREND',
+                                  'FOR I, 0, 1, 0\nNEXT', 'FOR I,,2\nNEXT', 'REPEAT 1\nFOR COUNT,0,2\nNEXT\nREND',
+                                  'SETCOLOR 256,0,1', 'SETBGCOLOR 1,2', 'CHARANUM = 1', 'JUMP absent')):
+            self.write(f'bad/{i}.erb', f'@probe{i}\n{body}')
+        self.write('bad/f.story', '场景 不可续写\n自然结束\n等候')
+        failed = self.session.build(self.root / 'bad', drafts=True)
+        for group in failed.files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+            self.assertFalse(group[0].ops)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

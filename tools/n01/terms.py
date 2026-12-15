@@ -22,7 +22,8 @@ ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT 
                    'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP'.split())
 NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
-STRINGS = frozenset('LOCALS ARGS RESULTS'.split())
+STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS'.split())
+READONLY = frozenset('CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO'.split())
 NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
 NAME = re.compile(r'[^\W\d]\w*')
 # From OperatorCode's priority mask; equal priority reduces left-to-right.
@@ -183,6 +184,10 @@ def expression(text: str, symbols: Symbols | None = None) -> Operand:
                     raise Invalid('method-arguments')
                 pos += 1
                 left = Method(token.casefold(), tuple(actual))
+            elif key in READONLY:
+                if symbols and (not symbols.headers_known or key in symbols.reserved):
+                    raise Unsupported('scalar-binding')
+                left = Slot(key, ())  # Runtime read only; never legal as a destination.
             elif key == 'RAND' or key.startswith('RAND:'):
                 if symbols is None or symbols.compati_rand is None:
                     raise Unsupported('random-policy')
@@ -244,6 +249,16 @@ def parameters(text: str) -> tuple[Slot, ...]:
     return tuple(params)
 
 
+class Counted(NamedTuple):
+    counter: Slot
+    start: Operand
+    limit: Operand
+    step: int
+
+    def render(self) -> str:
+        return ', '.join((self.counter.render(), render(self.start), render(self.limit), str(self.step)))
+
+
 class Call(NamedTuple):
     name: str
     args: tuple[Operand, ...]
@@ -289,6 +304,9 @@ def calls(value):
     if isinstance(value, (Expr, Method, Call)):
         for child in value.args:
             yield from calls(child)
+    elif isinstance(value, Counted):
+        yield from calls(value.start)
+        yield from calls(value.limit)
     elif isinstance(value, (Store, Fill)):
         yield from calls(value.value)
     elif isinstance(value, Format):

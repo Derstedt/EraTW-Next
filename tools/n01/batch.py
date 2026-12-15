@@ -12,13 +12,13 @@ from pathlib import Path
 
 from .compiler import COMPILER, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
 from .symbols import Symbols
-from .terms import Call, Fill, Format, Method, NAME, Store, calls, render
+from .terms import Call, Counted, Fill, Format, Method, NAME, Store, calls, render
 
 
 @dataclass(frozen=True)
 class Profile:
     baseline: str = 'unknown'
-    dialect: str = 'structured-v3'
+    dialect: str = 'structured-v4'
     config: str = 'unknown'
     load_order: str = 'unknown'
     overlay: str = 'unknown'
@@ -97,9 +97,12 @@ class Build:
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
-                  'reset-foreground': '恢复字色'}
+                  'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
+                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
+                  'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
         terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
-                 'return-method': '方法返回'}
+                 'return-method': '方法返回', 'while': '当', 'loop': '循环若',
+                 'clear-lines': '清行', 'foreground': '字色', 'background': '底色'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)
@@ -123,8 +126,10 @@ class Build:
                     lines.append(f'若 {aliases[value]}')
                 elif isinstance(value, Fill):
                     lines.append('整列 ' + value.render())
+                elif isinstance(value, Counted):
+                    lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, (Call, Store)):
-                    lines.append(('调用 ' if op.kind == 'call' else '赋值 ') + value.render())
+                    lines.append({'call': '调用 ', 'jump': '转入 ', 'store': '赋值 '}[op.kind] + value.render())
                 elif op.kind == 'case':
                     lines.append('取值 ' + ', '.join(map(str, value)))
                 elif op.kind in terms:

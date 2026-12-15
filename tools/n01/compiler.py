@@ -8,12 +8,12 @@ from enum import IntEnum
 from typing import NamedTuple
 
 from .symbols import Symbols
-from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, STRINGS, Call, Fill, Format, Invalid,
+from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
                     NAME, Operand, Slot, Store, Unsupported,
                     arguments, expression, formatted, parameters, slot)
 
-IR_VERSION = 3
-COMPILER = 'n01.3'
+IR_VERSION = 4
+COMPILER = 'n01.4'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -62,7 +62,7 @@ class Private(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | Fill | Call | Format | tuple[int | Inclusive, ...] | None
+    value: str | Operand | Store | Fill | Counted | Call | Format | tuple[int | Inclusive, ...] | None
     at: Span
 
 
@@ -87,15 +87,22 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '赋值': 'SET', '若式': 'IF',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
-          '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR'}
+          '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
+          '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
+          '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
+          '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
+          '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
+          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE'}
 TEXT = {'PRINT': 'text', 'PRINTL': 'line', 'PRINTW': 'pause-line',
         'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line'}
 DYNAMIC = {'CALLFORM', 'TRYCALLFORM', 'JUMPFORM', 'TRYJUMPFORM'}
-FLOW = {'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
+LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
+LOOPS = frozenset(LOOP_END.values())
+FLOW = {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
 STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
-RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | FLOW | TEXT.keys() | {
+RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
     'RAND', 'NO', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
     'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
 INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
@@ -107,6 +114,40 @@ class Block:
     at: Span
     fallback: bool = False
     has_case: bool = False
+    counter: Slot | None = None
+
+
+def counted(key: str, arg: str, symbols: Symbols) -> Counted:
+    if key == 'REPEAT':
+        count = expression(arg, symbols)
+        if not isinstance(count, int) or count <= 0:
+            raise Unsupported('repeat-bound')
+        return Counted(Slot('COUNT', (0,)), 0, count, 1)
+    fields = arguments(',' + arg)
+    if len(fields) not in (3, 4):
+        raise Invalid('for-arity')
+    dest = slot(fields[0], symbols)
+    if (dest.bank not in ARRAYS and dest.bank not in symbols.private) or not isinstance(dest.indices[0], int):
+        raise Unsupported('for-counter')
+    step = fields[3] if len(fields) == 4 else '1'
+    if not INTEGER.fullmatch(step) or not 0 < abs(int(step)) < 2**63:
+        raise Unsupported('for-step')
+    return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), int(step))
+
+
+def color(arg: str) -> int:
+    parts = arguments(',' + arg)
+    if len(parts) not in (1, 3):
+        raise Invalid('color-arity')
+    if len(parts) == 1 and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', parts[0]):
+        return int(parts[0], 16)
+    if not all(INTEGER.fullmatch(v) for v in parts):
+        raise Unsupported('color-value')
+    values = tuple(map(int, parts))
+    limit = 0xffffff if len(values) == 1 else 255
+    if any(not 0 <= n <= limit for n in values):
+        raise Unsupported('color-range')
+    return values[0] if len(values) == 1 else (values[0] << 16) | (values[1] << 8) | values[2]
 
 
 def classify(line: str) -> str:
@@ -162,7 +203,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if blocks:
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
         if not ops and not errors:
-            reject('empty', header)
+            # Process.ScriptProc ends an ordinary function at the next label or EOF.
+            if name and not author and not method and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name):
+                ops.append(Op('fallthrough', 0, header))
+            else:
+                reject('empty', header)
+        if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
+            reject('invalid-fallthrough', ops[0].at)
         if method and not errors and (ops[-1].kind != 'return-method' or blocks):
             reject('method-fallthrough', method)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method))
@@ -200,7 +247,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             symbols.private[bank] = size
             private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
             return
-        if method and key in ('CALL', 'RETURN', 'WAIT', 'PRINTW', 'PRINTFORMW'):
+        if method and key in ('CALL', 'JUMP', 'RETURN', 'WAIT', 'PRINTW', 'PRINTFORMW'):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
         if top and top.kind == 'select' and not top.has_case and key != 'CASE':
@@ -274,6 +321,38 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Unsupported('case-value')
                 cases.append(int(bounds[0]) if len(bounds) == 1 else Inclusive(int(bounds[0]), int(bounds[1])))
             op = Op('case', tuple(cases), at)
+        elif author and key == 'FALLTHROUGH':
+            if arg or method or ops or blocks or single or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                raise Invalid('invalid-fallthrough')
+            op = Op('fallthrough', 0, at)
+        elif key in ('FOR', 'REPEAT'):
+            loop = counted(key, arg, symbols)
+            if any(b.counter == loop.counter for b in blocks):
+                raise Invalid('nested-counter')
+            blocks.append(Block(key.lower(), at, counter=loop.counter))
+            op = Op(key.lower(), loop, at)
+        elif key == 'WHILE' or (key == 'DO' and not arg):
+            blocks.append(Block(key.lower(), at))
+            op = Op(key.lower(), expression(arg, symbols) if key == 'WHILE' else None, at)
+        elif key in LOOP_END:
+            if not top or top.kind != LOOP_END[key] or (key != 'LOOP' and arg):
+                raise Invalid('loop-boundary')
+            blocks.pop()
+            op = Op(key.lower(), expression(arg, symbols) if key == 'LOOP' else None, at)
+        elif key in ('BREAK', 'CONTINUE') and not arg:
+            enclosing = next((b for b in reversed(blocks) if b.kind in LOOPS), None)
+            if not enclosing:
+                raise Invalid('outside-loop')
+            # Even BREAK advances a counted loop. Keep the nearest loop kind explicit.
+            op = Op(key.lower(), enclosing.kind, at)
+        elif key in ('SETCOLOR', 'SETBGCOLOR'):
+            op = Op('foreground' if key == 'SETCOLOR' else 'background', color(arg), at)
+        elif key == 'CLEARLINE':
+            op = Op('clear-lines', expression(arg, symbols), at)
+        elif key == 'DRAWLINE' and not arg:
+            op = Op('separator-line', None, at)
+        elif key == 'RESETBGCOLOR' and not arg:
+            op = Op('reset-background', None, at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
@@ -288,7 +367,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not method:
                 raise Invalid('not-method')
             op = Op('return-method', expression(arg, symbols), at)
-        elif key in ('RETURN', 'CALL'):
+        elif key in ('RETURN', 'CALL', 'JUMP'):
             try:
                 if key == 'RETURN':
                     if not arg or (INTEGER.fullmatch(arg) and -(2**63) <= int(arg) < 2**63):
@@ -300,9 +379,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if not match:
                         raise Invalid('call-name')
                     args = tuple(expression(item, symbols) for item in arguments(arg[match.end():]))
-                    op = Op('call', Call(match[0].casefold(), args), at)
+                    op = Op(key.lower(), Call(match[0].casefold(), args), at)
             except Unsupported as exc:
-                reject('operands-' + str(exc), at, State.BLOCKED if author else State.LEGACY)
+                reject('operands-' + str(exc), at, State.BLOCKED if author or key == 'JUMP' else State.LEGACY)
                 return
         elif not author and key in DYNAMIC and arg:
             reject('dynamic', at, State.LEGACY)
