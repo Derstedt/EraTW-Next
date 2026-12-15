@@ -12,8 +12,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     NAME, Operand, Parameter, Slot, Store, Unsupported,
                     arguments, expression, formatted, parameters, slot, strip_comment)
 
-IR_VERSION = 5
-COMPILER = 'n01.6'
+IR_VERSION = 6
+COMPILER = 'n01.7'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -93,8 +93,18 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
           '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
           '分隔线': 'DRAWLINE', '清行': 'CLEARLINE'}
+# Keep D output atomic: skip/style scope includes interpolation, newline and wait.
+DEFAULT_OUTPUT = {
+    'default-text': ('原色接写', '原色插值'),
+    'default-line': ('原色说', '原色插值说'),
+    'default-pause-line': ('原色说等候', '原色插值说等候'),
+}
 TEXT = {'PRINT': 'text', 'PRINTL': 'line', 'PRINTW': 'pause-line',
         'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line'}
+for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default-pause-line')):
+    for command, word in zip(('PRINTD', 'PRINTFORMD'), DEFAULT_OUTPUT[mode]):
+        TEXT[command + suffix] = mode
+        AUTHOR[word] = command + suffix
 DYNAMIC = {'CALLFORM', 'TRYCALLFORM', 'JUMPFORM', 'TRYJUMPFORM'}
 LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
@@ -247,27 +257,33 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             symbols.private[bank] = size
             private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
             return
-        if method and key in ('CALL', 'JUMP', 'RETURN', 'WAIT', 'PRINTW', 'PRINTFORMW'):
+        output = TEXT.get(key)
+        if method and (key in ('CALL', 'JUMP', 'RETURN', 'WAIT') or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
         if top and top.kind == 'select' and not top.has_case and key != 'CASE':
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
-        if key in TEXT:
+        if output:
             if 'FORM' in key:
                 try:
                     value = formatted(arg, symbols)
                 except Unsupported:
+                    if output in DEFAULT_OUTPUT:
+                        raise Unsupported('unsupported-output')
                     reject('format', at, State.BLOCKED if author else State.LEGACY)
                     return
             else:
                 value = arg
             if not errors:
+                if output in DEFAULT_OUTPUT:
+                    ops.append(Op(output, value, at))
+                    return
                 ops.append(Op('format' if isinstance(value, Format) else 'text', value, at))
-                if TEXT[key] != 'text':
+                if output != 'text':
                     ops.append(Op('newline', None, at))
-                if TEXT[key] == 'pause-line':
+                if output == 'pause-line':
                     ops.append(Op('wait', None, at))
             return
 
@@ -402,7 +418,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 raise Invalid('assignment')
             if operator != '=' and any(isinstance(i, str) for i in dest.indices):
-                raise Unsupported('update-index')
+                # AddConst uses PlusValue with one index evaluation. Other compound
+                # updates can read the index again after evaluating a dynamic RHS.
+                if operator not in ('+=', '-=') or not isinstance(rhs, int) or rhs < 0:
+                    raise Unsupported('update-index')
             op = Op('store', Store(dest, rhs, operator), at)
         if not errors:
             ops.append(op)

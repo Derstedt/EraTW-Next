@@ -341,6 +341,63 @@ class NarrativeTests(unittest.TestCase):
             self.assertFalse(group[0].ops)
             self.assertNotEqual(group[0].state, State.GENERATED)
 
+    def test_default_output_and_shared_indexed_add(self):
+        from tools.n01.terms import Slot, Store
+
+        self.write('caller.erb', '@visit(ARGS)\nCALL note(2, ARGS)\n@again\nCALL note(1, "青")')
+        raw = ('@note(ARG, ARGS)\r\nSETCOLOR 1, 2, 3\r\nPRINTD  原文;%ARGS%\r\n'
+               'SIF ARG\r\nPRINTFORMDW %ARGS%;{ARG}\r\nPRINTDL 尾\r\n'
+               'JUEL:ARG:1 += 2\r\nFLAG:LOCAL--\r\nPRINTL 后').encode('utf-8-sig')
+        self.write('shared.erb', raw)
+        build = self.session.build(self.root)
+        self.assertEqual(build.summary()['inventory']['files']['GENERATED'], 2)
+        ops = build.files['shared.erb'][0].ops
+        self.assertEqual([o.kind for o in ops[1:]], ['default-text', 'if', 'default-pause-line', 'end',
+                         'default-line', 'store', 'store', 'text', 'newline'])
+        self.assertEqual(ops[1].value, ' 原文;%ARGS%')
+        self.assertEqual(ops[3].value.fragments[0], Slot('ARGS', (0,)))
+        self.assertEqual(raw[ops[3].at.start:ops[3].at.stop], raw.split(b'\r\n')[4])
+        self.assertEqual(ops[6].value, Store(Slot('JUEL', ('ARG', 1)), 2, '+='))
+        self.assertEqual(ops[7].value, Store(Slot('FLAG', ('LOCAL',)), 1, '-='))
+        draft = build.draft('shared.erb')
+        self.assertIn('原色插值说等候 ', draft)
+        self.write('copy/scene.story', draft)
+        self.assertEqual(Session().build(self.root / 'copy', drafts=True).draft('scene.story'), draft)
+        # A generated helper is necessary but not sufficient: numeric-to-string
+        # coercion depends on CompatiFuncArgAutoConvert, unknown by default.
+        self.write('wrong.erb', '@wrong\nCALL note(1, 2)')
+        wrong = self.session.build(self.root).files['wrong.erb'][0]
+        self.assertEqual((wrong.issues[0].code, wrong.issues[0].via), ('argument-type', ('shared.erb', 0)))
+        self.assertFalse(wrong.ops)
+        self.write('shared.erb', '@note(ARG, ARGS)\nFLAG:ARG += LOCAL')
+        broken = self.session.build(self.root)
+        self.assertEqual(broken.reused, 2)
+        self.assertEqual(broken.files, Session().build(self.root).files)
+        self.assertEqual(broken.files['shared.erb'][0].issues[0].code, 'update-index')
+        for caller in broken.files['caller.erb']:
+            self.assertEqual(caller.issues[0].via, ('shared.erb', 0))
+            self.assertFalse(caller.ops)
+
+    def test_default_output_refusals_and_guarded_draw(self):
+        from tools.n01.terms import Draw
+
+        self.write('sample.erb', '@guard(ARG)\nIF ARG && RAND:7\nPRINTFORMDL {ARG}\nENDIF')
+        unknown = self.session.build(self.root)
+        self.assertEqual(unknown.files['sample.erb'][0].issues[0].code, 'expression-random-policy')
+        self.assertFalse(unknown.files['sample.erb'][0].ops)
+        known = self.session.build(self.root, Profile(config='synthetic', compati_rand=False))
+        condition = known.files['sample.erb'][0].ops[0].value
+        self.assertEqual((condition.op, condition.args[1]), ('&&', Draw(7)))
+        for i, line in enumerate(('PRINTFORMDW %CALLNAME%', 'PRINTFORMD {RAND:7}', 'PRINTFORMDW %ARGS',
+                                  'FLAG:ARG *= 3', 'FLAG:ARG += RAND:7', 'PRINTFORMKD test')):
+            self.write(f'bad/{i}.erb', f'@bad{i}\n{line}')
+        self.write('bad/m.erb', '@unsafe\n#FUNCTION\nPRINTDW stop\nRETURNF 1')
+        bad = self.session.build(self.root / 'bad', Profile(config='synthetic', verified_methods=('unsafe',)))
+        self.assertEqual(bad.files['m.erb'][0].issues[0].code, 'unsafe-method')
+        for group in bad.files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+            self.assertFalse(group[0].ops)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

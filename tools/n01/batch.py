@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .compiler import COMPILER, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
+from .compiler import COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
 from .symbols import Symbols
 from .terms import Call, Counted, Fill, Format, Invalid, Method, NAME, Store, calls, render
 
@@ -114,7 +114,13 @@ class Build:
                 lines.append(f'私有 {mode} {decl.name}, {decl.size}')
             for i, op in enumerate(unit.ops):
                 value = op.value
-                if op.kind in ('text', 'format'):
+                if op.kind in DEFAULT_OUTPUT:
+                    plain, formatted = DEFAULT_OUTPUT[op.kind]
+                    if isinstance(value, Format):
+                        lines.append(f'{formatted} {value.render()}')
+                    else:
+                        lines.append(f'{plain} {value}')
+                elif op.kind in ('text', 'format'):
                     newline = i + 1 < len(unit.ops) and unit.ops[i + 1].kind == 'newline'
                     if isinstance(value, Format):
                         lines.append(('插值说 ' if newline else '插值 ') + value.render())
