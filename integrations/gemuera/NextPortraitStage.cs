@@ -88,7 +88,13 @@ public partial class NextPortraitStage : Control
 
     private void LoadPackage()
     {
-        using var manifest = JsonDocument.Parse(ReadAsset("sprites.json", 256 * 1024));
+        // The W1 binding selects one reviewed #41 export, not arbitrary individually
+        // valid PNGs. Re-review the whole manifest when replacing this fixture.
+        const string manifestSha256 = "C9E7E9DD0AD737CF30CB2627EFD61054A98F9B0513E591089058F32400A8B982";
+        var export = ReadAsset("sprites.json", 256 * 1024);
+        if (Convert.ToHexString(SHA256.HashData(export)) != manifestSha256)
+            throw new InvalidDataException("Unexpected W1 portrait set revision.");
+        using var manifest = JsonDocument.Parse(export);
         var root = manifest.RootElement;
         if (root.GetProperty("format").GetString() != "eratw-local-sprites-experimental-1")
             throw new InvalidDataException("Unsupported sprite export.");
@@ -100,6 +106,13 @@ public partial class NextPortraitStage : Control
         {
             var definition = sprites.GetProperty(alias);
             bool animated = definition.GetProperty("animated").GetBoolean();
+            if (animated)
+            {
+                // Keep transparent margins stable across frames. Signed offsets may
+                // extend beyond this canvas, so union rather than clip the slices.
+                var canvas = new Rect2(Vector2.Zero, ReadPair(definition.GetProperty("canvas"), 1, 4096));
+                bounds = bounds is { } prior ? prior.Merge(canvas) : canvas;
+            }
             var frames = definition.GetProperty("frames");
             if (frames.GetArrayLength() is < 1 or > 8 || (!animated && frames.GetArrayLength() != 1))
                 throw new InvalidDataException("Unsupported frame count.");
