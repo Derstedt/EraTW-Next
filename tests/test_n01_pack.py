@@ -18,6 +18,71 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir19_parameters_lookup_and_throw(self):
+        profile = Profile.native_rules()
+        root = self.root / 'source'
+        root.mkdir()
+        (root / 'vars.erh').write_bytes(b'#DIM CONST PRINT_Dawn = 6')
+        entry = root / 'ir.erb'
+        entry.write_bytes(b'''@SYSTEM_TITLE
+CALL DrawSky(, "warm", , 3)
+LOCAL = FINDELEMENT(TARGET, 1) + FINDCHARA(TALENT:2, 1, LOCAL)
+LOCAL = CHKFONT("abc") + CSVEXP(TARGET, LOCAL) + LINEISEMPTY()
+RETURN DayRank(, "sun")
+@DrawSky(tone=-2, ARGS, noteText="sky", ARG)
+#DIM tone
+#DIMS DYNAMIC noteText
+PRINTS Pick(, noteText)
+RETURN GETPALAMLV(PALAM:0, 8)
+@DayRank(owner, partName="cloud")
+#FUNCTION
+#DIM owner
+#DIMS DYNAMIC partName
+{
+SIF EQUIP:owner:0
+ || EQUIP:owner:1
+}
+THROW bad %partName%
+RETURNF NOSAMES(PRINT_Dawn, GETNUM(TALENT, Pick(, partName)))
+@Pick(ARG, tagText="day")
+#FUNCTIONS
+#DIMS tagText
+SIF ARG
+THROW
+RETURNF EQUIPNAME:(ARG + 1) + tagText''')
+        packet = json.loads(compile_pack(root, profile=profile))
+        main, draw, rank, pick = packet['units']
+        self.assertEqual(main['ops'][0]['value']['args'][2]['text'], 'sky')
+        self.assertEqual(draw['params'][0]['default'], -2)
+        self.assertEqual(rank['params'][1]['default']['text'], 'cloud')
+        self.assertEqual(rank['ops'][0]['at'][0], 15)
+        self.assertEqual(rank['ops'][1]['kind'], 'throw')
+        self.assertEqual(pick['ops'][1]['value'], '')
+        args = rank['ops'][-1]['value']['args']
+        self.assertEqual((args[0], args[1]['type'], args[1]['bank']), (6, 'GetNum', 'TALENT'))
+        self.assertEqual(args[1]['key']['args'][0], 0)
+        build = Session().build(root, profile)
+        draft = self.root / 'draft'
+        draft.mkdir()
+        (draft / 'ir.story').write_text(build.draft(entry.name), encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))
+        for a, b in zip(packet['units'], other['units'], strict=True):
+            self.assertEqual(a['params'], b['params'])
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        many = ', '.join(f'ARG:{n}' for n in range(18))
+        entry.write_text(f'@SYSTEM_TITLE\nWAIT\n@Wide({many})\nTHROW', encoding='utf-8')
+        wide = json.loads(compile_pack(root, profile=profile))['units'][1]
+        self.assertEqual((len(wide['params']), wide['ops'][0]['kind']), (18, 'throw'))
+        for bad in (f'WAIT\n@Wide({many}, extra)\n#DIM extra\nWAIT', 'WAIT\n@Wide(ARG:65536)\nWAIT',
+                    'RETURN GETNUM(LOCAL, "sky")', 'RETURN GETNUM(TALENT, 1)', 'RETURN FINDCHARA(LOCAL, 1)',
+                    'RETURN NOSAMES(1, "x")', 'RETURN CSVEXP(2)', 'EQUIPNAME:0 = x', '{\nSIF 1\n@Lost\n}\nWAIT',
+                    'WAIT\n@Bad(sky)\n#DIMS sky = ""\nWAIT', 'WAIT\n@Bad(word=1)\n#DIMS word\nWAIT',
+                    'WAIT\n@Bad(word)\n#DIM DYNAMIC word\nWAIT', 'WAIT\n@Bad(word, word:0)\n#DIM word\nWAIT',
+                    'WAIT\n@Bad(ink)\n#DIMS INK\nWAIT', 'WAIT\n@PRINT_Dawn\nWAIT'):
+            entry.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(root, profile=profile)
+
     def test_ir18_shared_shapes_and_typed_holes(self):
         profile = Profile.native_rules()
         root, draft = self.root / 'source', self.root / 'draft'
@@ -67,7 +132,7 @@ RETURNF ARG''', encoding='utf-8')
         for a, b in zip(pack['units'], other['units'], strict=True):
             self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
         for bad in ('GridOne:2:0 = 1', 'RETURN GridOne:1', 'RETURN MAX(,1)', '#LOCALSIZE 65537',
-                    'WAIT\n@Show, box, ARGS\n#DIMS DYNAMIC box\nWAIT',
+                    'WAIT\n@Show, box, ARGS\n#DIMS DYNAMIC box, 2\nWAIT',
                     'WAIT\n@Twin\n#LOCALSIZE 3\nWAIT\n@Twin\n#LOCALSIZE 4\nWAIT'):
             entry.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
             with self.assertRaises(ValueError, msg=bad):
@@ -404,7 +469,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.26', 18))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.27', 19))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

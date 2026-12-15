@@ -14,8 +14,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 18
-COMPILER = 'n01.26'
+IR_VERSION = 19
+COMPILER = 'n01.27'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -148,7 +148,7 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
         AUTHOR[word] = command + suffix
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
-AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
+AUTHOR.update({'抛错': 'THROW', '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
                '捕获插值调用': 'TRYCCALLFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
@@ -430,7 +430,7 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False) -> Slot:
         target = slot(text, symbols, string=string)
     if not isinstance(target, Slot) or is_text(target) != string or target.bank in READONLY:
         raise Invalid('destination')
-    if target.bank in symbols.const_text:
+    if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text:
         raise Invalid('const-write')
     for index in target.indices:
         if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
@@ -488,39 +488,45 @@ def _returns_on_all_branches(ops: list[Op]) -> bool:
     return returned and not branches
 
 
-def _text_parameters(tail: str, author: bool, symbols: Symbols) -> tuple[Parameter, ...]:
-    # Deferred until #DIMS confirms static, mutable, one-cell storage.
+def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[str, int, int | Literal | None], ...]:
+    """Keep the original order and spelling until the declaration block closes."""
     items = arguments(tail)
-    if not 2 <= len(items) <= 17 or 'ARGS' in symbols.reserved:
-        return ()
+    if not 1 <= len(items) <= 256:
+        raise Invalid('arity')
     slots = set()
     result = []
-    has_args = False
+    reserved = PRIVATE_RESERVED | BUILTINS | SYSTEM_VARIABLES
     for item in items:
-        target, sep, default = item.partition('=')
-        if (sep and default.strip() != '""') or (author and not sep):
-            return ()
+        target, sep, source = item.partition('=')
         match = re.fullmatch(r'([^\W\d]\w*)(?::([0-9]+))?', target.strip())
-        if not match or (author and match[2] is None):
-            return ()
+        if not match or (author and match[1] not in ('ARG', 'ARGS') and (not sep or match[2] is None)):
+            raise Unsupported('signature')
         if match[2] and (not NUMBER.fullmatch(match[2]) or int(match[2]) > 65535):
             raise Invalid('parameter-index')
         bank, index = match[1], int(match[2] or '0')
-        if bank == 'ARGS':
-            has_args = True
-            dest = Slot(bank, (index,))
-        else:
-            reserved = PRIVATE_RESERVED | BUILTINS | SYSTEM_VARIABLES
-            if (index or bank.upper() in reserved or bank.casefold().upper() in reserved
-                    or bank.casefold() in symbols.methods):
-                return ()
-            dest = SharedTextSlot(bank, (0,))
-        key = bank.casefold().upper(), index
-        if key in slots:
+        key = bank.casefold().upper()
+        if bank not in ('ARG', 'ARGS'):
+            if (index or len(items) > 17 or key in reserved or bank.upper() in reserved
+                    or bank.casefold() in symbols.methods or bank.casefold() != bank.lower()):
+                raise Unsupported('signature')
+        if key in symbols.reserved or bank.upper() in symbols.reserved:
+            raise Unsupported('signature')
+        if (key, index) in slots:
             raise Invalid('duplicate-parameter')
-        slots.add(key)
-        result.append(Parameter(dest, Literal('')))
-    return tuple(result) if has_args else ()
+        slots.add((key, index))
+        value = source.strip()
+        if not sep:
+            default = None
+        elif integer_literal(value):
+            default = int(value)
+        elif QUOTED.fullmatch(value):
+            default = Literal(value[1:-1])
+        else:
+            default = symbols.constant(value)
+            if default is None:
+                raise Invalid('parameter-default')
+        result.append((bank, index, default))
+    return tuple(result)
 
 
 def _private_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
@@ -573,8 +579,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     name = source_name = ''
     params: tuple[Parameter, ...] = ()
     pending: tuple[str, ...] = ()
-    tail = ''
-    text_params: tuple[Parameter, ...] = ()
+    signature: tuple[tuple[str, int, int | Literal | None], ...] = ()
     lengths: dict[str, int] = {}
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
@@ -591,25 +596,33 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             ops.clear()
 
     def bind_parameter() -> None:
-        nonlocal pending, params, text_params
-        if text_params:
-            static = {d.name for d in private if isinstance(d, PrivateText) and not d.const
-                      and d.size == 1 and not d.dynamic and d.initial in ((), ('',))}
-            required = {p.dest.bank for p in text_params if p.dest.bank != 'ARGS'}
-            if method or errors:
-                reject('signature', header, State.BLOCKED if author else State.LEGACY)
-            elif required <= static:
-                params = text_params
-            elif not author:
-                # ARGS followed by bare slots also describes the older integer
-                # signature. Only the declarations distinguish those two paths.
-                try:
-                    params, pending = _private_header(tail.strip(), False, symbols)
-                except (Invalid, Unsupported):
-                    reject('signature', header, State.LEGACY)
-            else:
-                reject('signature', header)
-            text_params = ()
+        nonlocal pending, params, signature
+        if signature:
+            specs, signature = signature, ()
+            names, pending = pending, ()
+            declared = {d.name: d for d in private}
+            bound = []
+            for bank, index, default in specs:
+                if bank in ('ARG', 'ARGS'):
+                    text = bank == 'ARGS'
+                    dest = Slot(bank, (index,))
+                else:
+                    decl = declared.get(bank)
+                    text = isinstance(decl, PrivateText)
+                    if (not decl or decl.size != 1 or (not text and decl.dynamic)
+                            or (text and (decl.const or decl.initial))):
+                        reject('signature', header, State.BLOCKED if author else State.LEGACY)
+                        return
+                    dest = (SharedTextSlot if text else Slot)(bank, (0,))
+                if default is None:
+                    default = Literal('') if text else 0
+                if isinstance(default, Literal) != text:
+                    reject('parameter-default', header)
+                    return
+                bound.append(Parameter(dest, default))
+            symbols.private_parameters = names
+            params = tuple(bound)
+            return
         if not pending:
             return
         # Close the header once, even if the first statement subsequently fails.
@@ -664,6 +677,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         adapted_return = False
         if method and not errors and (not ops or ops[-1].kind != return_kind):
             if symbols.native:
+                # The loader requires a typed structural tail even after THROW.
+                # Never replace THROW with a return or count it as a normal return.
                 # A native adaptation, not a claim about historical fallthrough.
                 adapted_return = not _returns_on_all_branches(ops)
                 ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at if ops else method))
@@ -754,8 +769,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 symbols.private[bank] = size
                 private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
-            candidates = pending or tuple(p.dest.bank for p in text_params if p.dest.bank != 'ARGS')
-            spelling = bank_name(dim[2], candidates)
+            spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size
             private.append(Private(spelling, size, dynamic, at))
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
@@ -1002,6 +1016,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
             op = Op('reset-foreground', None, at)
+        elif symbols.native and key == 'THROW':
+            op = Op('throw', formatted(arg, symbols) if arg else '', at)
         elif symbols.native and key in ('SETFONT', 'PRINTS', 'PRINTSL', 'PRINTSW'):
             if method and key == 'PRINTSW':
                 raise Invalid('unsafe-method')
@@ -1080,7 +1096,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     match = NAME.match(arg)
                     if not match:
                         raise Invalid('call-name')
-                    args = tuple(call_value(item, symbols) for item in arguments(arg[match.end():]))
+                    args = tuple(call_value(item, symbols) if item else None
+                                 for item in arguments(arg[match.end():], holes=symbols.native))
                     op = Op(key.lower(), Call(match[0].casefold(), args), at, exact_target)
             except Unsupported as exc:
                 reject('operands-' + str(exc), at, State.BLOCKED if author or key.endswith('JUMP') else State.LEGACY)
@@ -1109,6 +1126,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not errors:
             ops.append(op)
 
+    # EraStreamReader uses the opening brace's line number. Delay only a
+    # native SIF; a label must always start a new unit, even after a bad join.
+    joined: list[str] = []
+    opening: Span | None = None
     for number, physical in enumerate(text.split('\n'), 1):
         stop = offset + len(physical.encode('utf-8'))
         at = Span(number, offset, stop - int(physical.endswith('\r')))
@@ -1119,6 +1140,28 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             continue
         if not line:
             continue
+        if symbols.native and not author and not skip:
+            if opening is not None:
+                if line.startswith('@'):
+                    reject('join-boundary', opening)
+                    opening = None
+                    joined.clear()
+                elif line.rstrip(' \t') == '}':
+                    at = Span(opening.line, opening.start, at.stop)
+                    opening = None
+                    line = ' '.join(joined)
+                    joined.clear()
+                    if not re.match(r'SIF[ \t]', line, re.ASCII | re.I):
+                        reject('unsupported-join', at)
+                        continue
+                else:
+                    if line.startswith(('{', '}', '[', '#', '$')) or ';' in line or '[[' in line:
+                        reject('join-boundary', at)
+                    joined.append(line)
+                    continue
+            elif line.rstrip(' \t') == '{':
+                opening = at
+                continue
         if not author:
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
@@ -1127,7 +1170,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
-            if (command not in TEXT and command != 'DRAWLINEFORM' and not (data_block and command == 'DATAFORM')
+            if (command not in TEXT and command != 'DRAWLINEFORM' and not (symbols.native and command == 'THROW') and not (data_block and command == 'DATAFORM')
                     and not (text_set and text_set[3] == '=')):
                 if ';' in line and line.partition(';')[0].upper() in TEXT:
                     reject('print-separator', at)
@@ -1165,6 +1208,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if (line.startswith('场景 ') if author else line.startswith('@')):
             if name or errors:
                 finish()
+            signature = pending = ()
             header = at
             pure_body = True
             method = None
@@ -1181,14 +1225,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if name in EVENTS:
                         raise Invalid('event-signature')
                     tail = label[match.end():]
-                    try:
-                        params = parameters(tail)
-                    except Unsupported:
-                        if name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
-                            raise
-                        text_params = _text_parameters(tail, author, symbols) if symbols.native else ()
-                        if not text_params:
+                    if symbols.native and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name):
+                        try:
+                            params = parameters(tail)
+                        except (Invalid, Unsupported):
+                            signature = _native_header(tail, author, symbols)
+                            pending = tuple(bank for bank, _, _ in signature if bank not in ('ARG', 'ARGS'))
+                    else:
+                        try:
+                            params = parameters(tail)
+                        except Unsupported:
+                            if name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                                raise
                             params, pending = _private_header(tail.strip(' \t'), author, symbols)
+                    if symbols.native and (len(params) > 256 or any(p.dest.indices[0] > 65535 for p in params)):
+                        raise Invalid('parameter-limit')
                 except Invalid as exc:
                     reject(str(exc), at)
                 except Unsupported:
@@ -1209,5 +1260,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('end', None, closing))
             single = None
+    if opening is not None:
+        reject('unclosed-join', opening)
     finish()
     return tuple(units)

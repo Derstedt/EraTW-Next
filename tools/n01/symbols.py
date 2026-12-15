@@ -67,7 +67,7 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
             power = m[2][1:2] in ('p', 'P')
             if power and not native:
                 continue
-            if not power and name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
+            if not native and name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
                 continue
             if name.startswith('_') or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name):
                 continue
@@ -165,8 +165,9 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
-                          'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU'.split())
-BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
+                          'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
+                          'FINDCHARA NOSAMES LINEISEMPTY'.split())
+BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 # LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name
@@ -401,6 +402,12 @@ class Symbols:
                     self.macros.pop(name.upper(), None)
                     self.constants.pop(self.constant_keys.pop(name.casefold().upper(), ''), None)
                     continue
+            # A closed list of plain text literals declares just its left-hand
+            # side. The contents cannot shadow a CSV keyword or a builtin.
+            if self.native and shared_ok and not joined and re.fullmatch(
+                    r'#DIMS[ \t]+CONST[ \t]+[^\W\d]\w*(?:\s*,\s*[0-9]+)?\s*=\s*'
+                    r'"[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*', code):
+                code = code.partition('=')[0]
             # Any other header use of the same key defeats the single-definition
             # proof, even inside a continuation or an unsupported declaration.
             for token in re.findall(r'\w+', code):

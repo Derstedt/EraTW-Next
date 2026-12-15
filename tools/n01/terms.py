@@ -25,10 +25,10 @@ CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELA
                         'SOURCE EX JUEL STAIN GOTJUEL NOWEX DOWNBASE CUP CDOWN'.split())
 NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
 STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME '
-                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME'.split())
+                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME'.split())
 # ConstantData.GetKeywordDictionary reuses tables, not necessarily dimensions.
 KEYWORDS = {
-    'UP': 'PALAM', 'DOWN': 'PALAM', 'JUEL': 'PALAM', 'GOTJUEL': 'PALAM',
+    'EQUIPNAME': 'EQUIP', 'UP': 'PALAM', 'DOWN': 'PALAM', 'JUEL': 'PALAM', 'GOTJUEL': 'PALAM',
     'CUP': 'PALAM', 'CDOWN': 'PALAM', 'LOSEBASE': 'BASE', 'MAXBASE': 'BASE',
     'DOWNBASE': 'BASE', 'NOWEX': 'EX', 'ITEMSALES': 'ITEM', 'TRAINNAME': 'TRAIN',
 }
@@ -124,6 +124,12 @@ class CsvText:
 
 
 @dataclass(frozen=True, slots=True)
+class GetNum:
+    bank: str
+    key: Operand
+
+
+@dataclass(frozen=True, slots=True)
 class Builtin:
     name: str
     args: tuple[Operand, ...]
@@ -136,11 +142,12 @@ class Choice:
     no: Operand
 
 
-Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | Builtin | Choice
+Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
+    'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
     'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
@@ -148,7 +155,9 @@ _SIGNATURES = {
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
 # Verified non-character 1D heads only (VariableData and VariableCode).
-_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT'}
+_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
+_GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
+                          'SOURCE EX STAIN CSTR ITEM'.split())
 
 
 def is_text(value: Operand) -> bool:
@@ -162,7 +171,11 @@ def _builtin(name: str, args: tuple[Operand, ...]) -> Builtin:
     kinds = ''.join('s' if is_text(arg) else 'i' for arg in args)
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
-    elif name == 'GROUPMATCH':
+    elif name == 'FINDCHARA':
+        valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot)
+                 and args[0].bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}
+                 and kinds[0] == kinds[1] and 's' not in kinds[2:])
+    elif name in ('GROUPMATCH', 'NOSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
     elif name == 'FINDELEMENT':
         valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot)
@@ -196,6 +209,8 @@ def render(value: Operand) -> str:
         return 'RAND:(' + render(value.bound) + ')'
     if isinstance(value, Draw):
         return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
+    if isinstance(value, GetNum):
+        return f'GETNUM({value.bank}, {render(value.key)})'
     if isinstance(value, CsvText):
         return f'CSVCSTR({value.number}, {value.index})'
     if isinstance(value, StyleRead):
@@ -269,6 +284,9 @@ def stable_index(value) -> bool:
 
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
+    if bank == 'EQUIPNAME' and not (symbols and symbols.native and symbols.headers_known
+                                    and bank not in symbols.reserved):
+        raise Unsupported('symbol')
     if bank == 'RAND':
         raise Unsupported('random-policy')
     # VariableParser inserts TARGET only under the verified permissive policy.
@@ -456,6 +474,21 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')
                 left = RandomIndex(limit)
+            elif not subs and tokens[pos] == '(' and token == 'GETNUM':
+                # Variable identity, not an ordinary evaluated argument. Keep
+                # the key as an operand: missing names yield -1 at runtime.
+                if (not symbols or not symbols.native or not symbols.headers_known or token not in symbols.builtins
+                        or pos + 2 >= len(tokens) or tokens[pos + 1] not in _GETNUM_BANKS or tokens[pos + 2] != ','):
+                    raise Unsupported('getnum-bank')
+                table = tokens[pos + 1]
+                if table in symbols.reserved or table in symbols.private:
+                    raise Unsupported('getnum-shadow')
+                pos += 3
+                lookup = parse(1)
+                if tokens[pos] != ')' or not is_text(lookup):
+                    raise Invalid('getnum-key')
+                pos += 1
+                left = GetNum(table, lookup)
             elif not subs and tokens[pos] == '(' and token == 'CSVCSTR':
                 if (not symbols or token not in symbols.builtins or pos + 4 >= len(tokens)
                         or tokens[pos + 2] != ',' or tokens[pos + 4] != ')' or
@@ -569,7 +602,7 @@ def strip_comment(line: str) -> str:
     return line
 
 
-def arguments(text: str) -> tuple[str, ...]:
+def arguments(text: str, *, holes: bool = False) -> tuple[str, ...]:
     """CALL and label headers support both parenthesized and comma forms."""
     text = text.strip(' \t')
     if not text:
@@ -607,7 +640,7 @@ def arguments(text: str) -> tuple[str, ...]:
     if quoted or depth:
         raise Invalid('argument-boundary')
     items.append(text[start:].strip(' \t'))
-    if not all(items):
+    if not all(items) and (not holes or not items[-1]):
         raise Invalid('missing-argument')
     return tuple(items)
 
@@ -653,7 +686,7 @@ class Counted(NamedTuple):
 
 class Call(NamedTuple):
     name: str
-    args: tuple[Operand, ...]
+    args: tuple[Operand | None, ...]
 
     def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
         """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
@@ -779,6 +812,8 @@ def calls(value):
         for index in value.indices:
             if isinstance(index, (Index, KeywordIndex)):
                 yield from calls(index.value)
+    elif isinstance(value, GetNum):
+        yield from calls(value.key)
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)
     elif isinstance(value, SplitText):

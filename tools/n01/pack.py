@@ -27,6 +27,8 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
         raise ValueError(f'{location}: reversed CASE bounds')
     if isinstance(value, BitWrite) and not 1 <= len(value.bits) <= 64:
         raise ValueError(f'{location}: expected 1 to 64 bit positions')
+    if isinstance(value, (Call, Method)) and any(a is None for a in value.args):
+        raise ValueError(f'{location}: unbound argument')
     if is_dataclass(value):
         members = (f.name for f in fields(value))
     elif hasattr(value, '_fields'):

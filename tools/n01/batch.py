@@ -160,6 +160,9 @@ class Build:
                 elif op.kind in ('try-form', 'try-catch-form'):
                     word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
                     lines.append(word + ' ' + value.render())
+                elif op.kind == 'throw':
+                    form = value if isinstance(value, Format) else Format((value,))
+                    lines.append('抛错 ' + form.render() if value else '抛错')
                 elif op.kind == 'plain-format':
                     # Always re-escape literals: plain controls button parsing, not interpolation.
                     form = value if isinstance(value, Format) else Format((value,))
@@ -274,6 +277,10 @@ def _candidates(template: tuple[str, ...], index: list[tuple[str, str]]):
 
 def _explicit_methods(value, tails: dict[int, tuple]):
     """Rewrite only linked IR. Walk children first so outer calls keep completed inner arguments."""
+    if isinstance(value, Call) and id(value) in tails:
+        _, _, holes = tails[id(value)]
+        return Call(value.name, tuple(holes[i] if arg is None else _explicit_methods(arg, tails)
+                                      for i, arg in enumerate(value.args)))
     if isinstance(value, tuple):
         items = tuple(_explicit_methods(item, tails) for item in value)
         if all(a is b for a, b in zip(items, value)):
@@ -448,7 +455,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 # rewritten children (not to stale pre-link operands).
                                 args = call.args
                                 holes = {}
-                                if method and any(a is None for a in args):
+                                if any(a is None for a in args):
                                     if not package or package.opaque or len(args) > len(target.params):
                                         raise Invalid('arity')
                                     for i, arg in enumerate(args):
@@ -464,7 +471,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         args = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                                      for i, arg in enumerate(args))
                                 values = Call(call.name, args).values_for(target.params)
-                                if method and (holes or text_positions or len(values) > len(args)):
+                                if holes or (method and (text_positions or len(values) > len(args))):
                                     defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                                      for v in values[len(args):])
                                     tails[id(call)] = text_positions, defaults, holes
@@ -548,11 +555,13 @@ class Session:
             package.builtins = symbols.builtins
             forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
             label_keys = {key.upper() for key in package.labels}
-            for name in symbols.powers:
+            for name in tuple(symbols.constants):
                 key = name.casefold().upper()
-                if (package.opaque or key in forbidden or key in label_keys or package.declarations[key] != 1):
+                if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
+                        or key in label_keys or package.declarations[key] != 1):
                     if native:
-                        raise ValueError('ambiguous binary constant')
+                        definition = symbols.constants[name]
+                        raise ValueError(f'{definition.path}:{definition.line}: constant name conflict')
                     symbols.constants.pop(name, None)
             for name, decl in list(symbols.shared.items()):
                 key = name.casefold().upper()

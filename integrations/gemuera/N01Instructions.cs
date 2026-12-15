@@ -88,7 +88,6 @@ internal sealed partial class ErbLoader
         var head = Variable(name, indices, false, shared: shared);
         var token = head.Identifier;
         Require((token.IsArray1D || matrix) && !token.IsCharacterData && !token.IsCalc && (!write || !token.IsConst), "array capability");
-        if (token.IsPrivate && token.IsString) Require(privateTextNames.Contains(name), "private array spelling");
         if (!shared && !token.IsPrivate)
             Require(!declaredOnly && (token.IsInteger || name is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"),
                     "array bank");
@@ -162,7 +161,7 @@ internal sealed partial class ErbLoader
         var blocks = new Stack<Scope>();
         LogicalLine last = label;
         parentProcess.scaningLine = label;
-        privateTextNames = unit.GetProperty("private").EnumerateArray().Where(d => d.GetProperty("type").ValueEquals("PrivateText"))
+        privateNames = unit.GetProperty("private").EnumerateArray()
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
         HashSet<int> targets = null;
@@ -279,6 +278,7 @@ internal sealed partial class ErbLoader
                 case "end-catch":
                     Require(top?.Kind == "try-catch-form" && top.Fallback, "missing catch");
                     blocks.Pop(); Emit("ENDCATCH"); break;
+                case "throw": Emit("THROW", new ExpressionArgument(Form(v))); break;
                 case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
                 case "return-method": case "return-text-method":
                     var result = Operand(v);

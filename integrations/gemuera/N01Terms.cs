@@ -34,7 +34,7 @@ namespace MinorShift.Emuera.GameProc
             "NEXTCOM ASSIPLAY ITEM GLOBAL UP DOWN PALAMLV EXPLV EJAC NOITEM LOSEBASE ITEMSALES PBAND BOUGHT " +
             "BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP SOURCE EX JUEL STAIN " +
             "GOTJUEL NOWEX DOWNBASE CUP CDOWN NAME CALLNAME NICKNAME MASTERNAME CSTR NO LOCALS ARGS RESULTS " +
-            "STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME " +
+            "STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME " +
             "CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO A B C D E F G H I J K L M N O P Q R S T U V W X Y Z").Split(' '));
 
         private static SingleTerm Literal(J x)
@@ -43,12 +43,13 @@ namespace MinorShift.Emuera.GameProc
             return new SingleTerm(Text(x.GetProperty("text")));
         }
 
-        private static VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false, bool shared = false)
+        private VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false, bool shared = false)
         {
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, !shared);
             if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }, "shared bank");
             Require(token != null && (shared || Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
                     && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
+            if (token.IsPrivate) Require(privateNames.Contains(bank), "private spelling");
             if (token.IsArray2D)
             {
                 Require(shared && token.IsInteger && !token.IsSavedata && indices.Length == 2, "matrix dimension");
@@ -117,8 +118,6 @@ namespace MinorShift.Emuera.GameProc
                 Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false }
                         && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
             }
-            if (term.Identifier.IsPrivate && term.Identifier.IsString)
-                Require(privateTextNames?.Contains(bank) == true, "private text spelling");
             return term;
         }
 
@@ -153,18 +152,43 @@ namespace MinorShift.Emuera.GameProc
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
-            "GETDEFCOLOR", "GETFONT", "TOUPPER", "CHARATU", "STRLENSU"
+            "GETDEFCOLOR", "GETFONT", "TOUPPER", "CHARATU", "STRLENSU",
+            "GETPALAMLV", "CHKFONT", "CSVEXP", "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
         };
+
+        private IOperandTerm GetNum(J x)
+        {
+            Typed(x, "GetNum", "bank", "key");
+            string bank = Id(x.GetProperty("bank"));
+            Require(nativeBuiltins.Contains("GETNUM") && bank is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK"
+                    or "BASE" or "EQUIP" or "TEQUIP" or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE"
+                    or "EX" or "STAIN" or "CSTR" or "ITEM", "getnum table");
+            // GETNUM inspects only the table identity. No character or array element is read.
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            var key = Operand(x.GetProperty("key"));
+            Require(token is { IsArray1D: true, IsPrivate: false } && token.Code.ToString() == bank && key.IsString, "getnum arguments");
+            var table = new VariableTerm(token, Array.Empty<IOperandTerm>());
+            var result = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "GETNUM", new IOperandTerm[] { table, key }, false);
+            Require(result is FunctionMethodTerm && result.IsInteger, "getnum builtin");
+            return result;
+        }
 
         private IOperandTerm Builtin(J x)
         {
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
-            Require(nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            var args = Items(x.GetProperty("args"), 256, name is "GETDEFCOLOR" or "GETFONT" ? 0 : 1).Select(Operand).ToArray();
+            Require(name != "GETNUM" && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
+            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "LINEISEMPTY";
+            var args = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1).Select(Operand).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
+                "GETPALAMLV" => args.Length == 2 && args.All(a => a.IsInteger),
+                "CHKFONT" => args.Length == 1 && args[0].IsString,
+                "CSVEXP" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
+                "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true }
+                               && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
                 "TOINT" => args.Length == 1 && args[0].GetEraType() == EraType.String,
                 "REPLACE" => args.Length == 3 && args.All(a => a.GetEraType() == EraType.String),
                 _ => true
@@ -183,6 +207,7 @@ namespace MinorShift.Emuera.GameProc
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
                 case "Builtin": return Builtin(x);
+                case "GetNum": return GetNum(x);
                 case "Choice":
                     Typed(x, "Choice", "test", "yes", "no");
                     return OperatorMethodManager.ReduceTernaryTerm(Integer(x.GetProperty("test")),
