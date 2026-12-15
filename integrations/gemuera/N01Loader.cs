@@ -98,7 +98,7 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.15"
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.16"
                         && root.GetProperty("ir").GetInt32() == 10, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -34,6 +34,46 @@ def _dependency_lines(path: str, raw: bytes, strict: bool) -> list[str] | None:
     return lines
 
 
+# UserDefinedVariableData.Create: one literal initializer, no explicit size,
+# implies a one-element immutable integer array. Never evaluate ERH expressions.
+_CONSTANT = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*'
+                       r'(0|[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16})')
+# Keep ASCII constants in a separate namespace from the pinned instruction
+# surface (BuiltInFunctionCode, ff3ce7e). No dependency on a host checkout.
+_COMMAND_PREFIXES = frozenset('BITMAP CLEARIMAGELAYER DT FORCE HTML PRINT QUIT RESET SET STRICT TEXT TOOLTIP'.split())
+
+
+def _header_code(line: str) -> str:
+    # LexicalAnalyzer continues past ;!; and, in debug mode, ;#;. Keep these
+    # tails visible so neither literal recognizer can match just the prefix.
+    code, _, tail = line.partition(';')
+    return line if tail.startswith(('!;', '#;')) else code
+
+
+def _constant_rows(lines: list[str]) -> dict[int, tuple[str, int]]:
+    rows = {}
+    joined = False
+    for row, line in enumerate(lines, 1):
+        text = line.strip(' \t\r')
+        if ('[[' in text or '\x00' in line or '\r' in line.removesuffix('\r')
+                or text.startswith(('[', ';!;', ';#;'))):
+            return {}
+        if text.startswith(('{', '}')):
+            if text != ('}' if joined else '{'):
+                return {}
+            joined = not joined
+        elif not joined and (m := _CONSTANT.fullmatch(_header_code(text).rstrip(' \t'))):
+            name = m[1]
+            if name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
+                continue
+            if name.startswith('_') or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name):
+                continue
+            value = int(m[2], 0)
+            if value < 2**63:
+                rows[row] = (name, value)
+    return {} if joined else rows
+
+
 @dataclass
 class Symbols:
     # Set only by a caller with an explicit profile. The CLI never reads game configuration.
@@ -44,24 +84,46 @@ class Symbols:
     private_parameter: str | None = None  # Exact spelling, scoped to one Unit.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
     macros: dict[str, Definition] = field(default_factory=dict)
+    constants: dict[str, Definition] = field(default_factory=dict)  # exact spelling
+    constant_keys: dict[str, str] = field(default_factory=dict)
     reserved: set[str] = field(default_factory=set)
     seen_tables: set[str] = field(default_factory=set)
     headers_known: bool = True
+
+    def constant(self, token: str) -> int | None:
+        if self.headers_known and token in self.constants and token.upper() not in self.private:
+            return self.constants[token].number
+        return None
 
     def header(self, path: str, raw: bytes, *, strict: bool = False) -> None:
         lines = _dependency_lines(path, raw, strict)
         if lines is None:
             self.headers_known = False
             return
-        # Do not guess conditional visibility, overrides, parameter macros or user variables.
+        literals = _constant_rows(lines)
+        # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
         for row, line in enumerate(lines, 1):
-            code = line.partition(';')[0].strip()
+            code = _header_code(line).strip()
             if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
                 raise ValueError(f'{path}:{row}: unsupported header')
+            # Any other header use of the same key defeats the single-definition
+            # proof, even inside a continuation or an unsupported declaration.
+            for token in re.findall(r'\w+', code):
+                key = token.casefold().upper()
+                previous = self.constant_keys.pop(key, None)
+                if previous is not None:
+                    del self.constants[previous]
+                if row in literals and literals[row][0] == token and key not in self.reserved:
+                    if token.casefold() not in self.methods:
+                        self.constants[token] = Definition(path, row, literals[row][1])
+                        self.constant_keys[key] = token
             if not code.startswith('#'):
                 continue
             match = re.fullmatch(r'#DEFINE[ \t]+([^\W\d]\w*)[ \t]+(0|[1-9][0-9]{0,17})', code, re.I)
+            if strict and row in literals and literals[row][0] in self.constants:
+                self.reserved.add(literals[row][0].upper())
+                continue
             if strict and (not match or match[1].upper() in self.reserved):
                 raise ValueError(f'{path}:{row}: unsupported or duplicate definition')
             if simple and match:

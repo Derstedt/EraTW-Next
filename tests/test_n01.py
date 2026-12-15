@@ -143,6 +143,41 @@ class NarrativeTests(unittest.TestCase):
         self.write('shared.erh', '#DEFINE LIMIT_VALUE 4\n#DEFINE LIMIT_VALUE 5')
         self.assertEqual(self.session.build(self.root).files['main.erb'][0].state, State.BLOCKED)
 
+    def test_scalar_header_constants(self):
+        self.write('relay.erb', '@relay(ARG)\nSELECTCASE ARG\nCASE 起点 TO Peak_Level, IS > Peak_Level\n'
+                   'CALL echo(Peak_Level)\nENDSELECT\n@echo(ARG)\nRETURN ARG')
+        self.write('limits.erh', '#DIM CONST 起点 = 0\n#DIM CONST Peak_Level = 0x24')
+        result = self.session.build(self.root)
+        self.assertIn('取值 0 TO 36, IS > 36\n调用 echo(36)', result.draft('relay.erb'))
+        self.assertEqual(result.symbols.constants['Peak_Level'].line, 2)
+        for bad in ('#DIM CONST PEAK_LEVEL = 36', '#DIMS CONST Peak_Level = "36"',
+                    '#DIM CONST Peak_Level = 1, 2', '#DIM CONST Peak_Level = 0x8000000000000000',
+                    '#DIM CONST Peak_Level = 9223372036854775808', '#DIM Peak_Level = 36',
+                    '[SKIPSTART]\n#DIM CONST Peak_Level = 36\n[SKIPEND]', '{\n#DIM CONST Peak_Level = 36\n}'):
+            self.write('limits.erh', '#DIM CONST 起点 = 0\n' + bad)
+            self.assertFalse(self.session.build(self.root).files['relay.erb'][0].ops)
+        self.write('limits.erh', '#DIM CONST 起点 = 0\n#DIM CONST Peak_Level = 36')
+        self.write('other.erh', '#DEFINE peak_level 1')
+        self.assertFalse(self.session.build(self.root).files['relay.erb'][0].ops)
+
+    def test_scalar_header_inline_comments(self):
+        self.write('title.erb', '@SYSTEM_TITLE\nRETURN Sea_Level')
+        for marker in (';!;', ';#;', '; ordinary'):
+            with self.subTest(marker=marker):
+                self.write('limits.erh', f'#DIM CONST Sea_Level = 1{marker} + 2\r\n'
+                                         f'#DEFINE MAX_LEVEL 7 {marker} + 2\r\n')
+                result = self.session.build(self.root)
+                unit, = result.files['title.erb']
+                if marker == '; ordinary':
+                    self.assertEqual(unit.ops[0].value, 1)
+                    self.assertEqual(result.symbols.macros['MAX_LEVEL'].number, 7)
+                else:
+                    self.assertIsNone(result.symbols.constant('Sea_Level'))
+                    self.assertNotIn('MAX_LEVEL', result.symbols.macros)
+                    self.assertFalse(unit.ops)
+                    with self.assertRaisesRegex(ValueError, 'limits.erh:1: unsupported header'):
+                        self.session.build(self.root, native=True)
+
     def test_dialect_unknown_forbidden_and_explicit(self):
         from tools.n01.terms import Draw, Slot
 
@@ -225,6 +260,41 @@ class NarrativeTests(unittest.TestCase):
         self.assertIn('转入 quiet()', draft)
         self.write('copy/loop.story', draft)
         self.assertEqual(self.session.build(self.root / 'copy', drafts=True).draft('loop.story'), draft)
+
+    def test_local_retries_and_disabled_braces(self):
+        raw = (b'@entry\r\nSELECTCASE ARG\r\nCASE 1\r\n$Again\r\nINPUT\r\n'
+               b'SIF RESULT == 0\r\nGOTO Again\r\nCASEELSE\r\nRETURN 2\r\nENDSELECT\r\n'
+               b'[SKIPSTART]\r\n{\r\n@entry\r\n}\r\n[SKIPEND]\r\nRETURN 3')
+        self.write('retry.erb', raw)
+        build = self.session.build(self.root)
+        unit, = build.files['retry.erb']
+        self.assertEqual([o.kind for o in unit.ops], ['select', 'case', 'do', 'input-int', 'if',
+                         'continue', 'end', 'break', 'loop', 'default', 'return', 'end-select', 'return'])
+        for i, expected in ((2, b'$Again'), (5, b'GOTO Again')):
+            at = unit.ops[i].at
+            self.assertEqual(raw[at.start:at.stop], expected)
+        self.assertEqual([unit.ops[i].value for i in (5, 7, 8)], ['do', 'do', 1])
+        self.assertIn('继续循环\n结束\n跳出\n循环若 1', build.draft('retry.erb'))
+        self.write('nested.erb', '@nested\n$Outer\n$Inner\nSIF ARG\nGOTO Inner\nSIF FLAG:2\nGOTO Outer\nRETURN 1')
+        self.write('arms.erb', '@arms\n$Retry\nIF ARG\nGOTO Retry\nELSE\nRETURN 1\nENDIF\n'
+                   '$Choice\nSELECTCASE ARG\nCASE 1\nGOTO Choice\nCASEELSE\nRETURN 2\nENDSELECT')
+        revised = self.session.build(self.root)
+        self.assertEqual(revised.draft('nested.erb').count('循环若 1'), 2)
+        self.assertEqual(revised.draft('arms.erb').count('循环若 1'), 2)
+
+    def test_unsafe_local_edges_do_not_bind(self):
+        bodies = ('$One\nGOTO one', '$One\n$ONE\nGOTO ONE', 'GOTO One\n$One', '$One',
+                  'SIF ARG\n$One\nGOTO One', 'IF ARG\n$One\nELSE\nGOTO One\nENDIF',
+                  '$One\nWHILE 1\nGOTO One\nWEND', '$One\nGOTOFORM One', '$One\nGOTO One, 1',
+                  '$One\n$Two\nSIF ARG\nGOTO One\nSIF LOCAL\nGOTO Two',
+                  '$One\n[SKIPSTART]\n{\n[IF_DEBUG]\n}\n[SKIPEND]\nGOTO One',
+                  '[SKIPSTART]\n$One\n[SKIPEND]\nGOTO One')
+        for n, body in enumerate(bodies):
+            self.write(f'{n}.erb', f'@example{n}\n{body}\nRETURN 0')
+        self.write('caller.erb', '@caller\nCALL example0')
+        result = self.session.build(self.root)
+        self.assertEqual(result.summary()['inventory']['files']['BLOCKED'], len(bodies) + 1)
+        self.assertEqual(result.files['caller.erb'][0].issues[0].code, 'callee')
 
     def test_bad_loops_and_cached_bound_dependency(self):
         profile = Profile(config='synthetic', verified_methods=('limit',))

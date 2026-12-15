@@ -13,7 +13,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 10
-COMPILER = 'n01.15'
+COMPILER = 'n01.16'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -183,7 +183,7 @@ class Block:
     text_selector: bool = False
 
 
-def case_values(arg: str, text: bool) -> tuple[int | Inclusive | CaseTest | Literal, ...]:
+def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal, ...]:
     values: list[int | Inclusive | CaseTest | Literal] = []
     for item in arguments(',' + arg):
         if text:
@@ -194,6 +194,7 @@ def case_values(arg: str, text: bool) -> tuple[int | Inclusive | CaseTest | Lite
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
         bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
+        bounds = [str(n) if (n := symbols.constant(token)) is not None else token for token in bounds]
         if len(bounds) > 2 or not all(map(integer_literal, bounds)):
             raise Unsupported('case-value')
         first = int(bounds[0])
@@ -261,6 +262,71 @@ def classify(line: str) -> str:
     return 'unknown'
 
 
+def _structure_retries(ops: list[Op]) -> list[Op] | None:
+    """Turn local, backwards-only GOTOs into counter-free retry loops.
+
+    ErbLoader registers $ labels per function. CONTINUE to DO evaluates LOOP's
+    constant 1; normal fallthrough exits by BREAK without touching COUNT.
+    Reject any edge that would enter a branch or bypass a nearer loop.
+    """
+    # A distinct arm identity (not just nesting depth) for every IF/CASE branch.
+    openings: list[int] = []
+    arms: list[int] = []
+    ends: dict[int, int] = {}
+    labels: dict[str, tuple[int, int]] = {}
+    folded = set()
+    jumps: dict[int, int] = {}
+    for i, op in enumerate(ops):
+        kind = op.kind
+        if kind in LOOPS or kind in ('break', 'continue'):
+            return None  # never capture an existing loop transfer
+        if kind in ('if', 'if-flag', 'select'):
+            openings.append(i)
+            arms.append(i)
+        elif kind in ('elseif', 'else', 'case', 'default'):
+            arms[-1] = i
+        elif kind in ('end', 'end-select'):
+            arms.pop()
+            ends[openings.pop()] = i
+        elif kind == 'local-label':
+            if op.value.upper() in folded:
+                return None
+            folded.add(op.value.upper())
+            labels[op.value] = (i, arms[-1] if arms else -1)
+        elif kind == 'local-goto':
+            target = labels.get(op.value)
+            if target is None:
+                return None
+            start, arm = target
+            if arm != -1 and arm not in arms:
+                return None
+            # Close after the outermost conditional enclosing this jump but
+            # not its destination, so both normal and retry paths stay nested.
+            depth = 0 if arm == -1 else arms.index(arm) + 1
+            jumps[start] = openings[depth] if depth < len(arms) else i
+    if len(jumps) != len(labels):
+        return None
+    result = []
+    active = []
+    for i, op in enumerate(ops):
+        if op.kind == 'local-label':
+            end = ends.get(jumps[i], jumps[i])
+            if active and end > active[-1][1]:
+                return None
+            active.append((op.value, end))
+            result.append(Op('do', None, op.at))
+        elif op.kind == 'local-goto':
+            if not active or active[-1][0] != op.value:
+                return None
+            result.append(Op('continue', 'do', op.at))
+        else:
+            result.append(op)
+        while active and active[-1][1] == i:
+            active.pop()
+            result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
+    return None if active else result
+
+
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
           symbols: Symbols | None = None) -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
@@ -286,6 +352,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     blocks: list[Block] = []
     skip: Span | None = None
     single: Span | None = None
+    transfer: Span | None = None
 
     def reject(code: str, at: Span, state: State = State.BLOCKED) -> None:
         if code not in errors or state > errors[code].state:
@@ -307,7 +374,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('signature', header, State.BLOCKED if author else State.LEGACY)
 
     def finish() -> None:
-        nonlocal single
+        nonlocal single, transfer
         bind_parameter()
         if single:
             reject('dangling-sif', single)
@@ -315,6 +382,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('skip-boundary', skip)
         if blocks:
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
+        if transfer:
+            structured = None if errors else _structure_retries(ops)
+            if structured is None:
+                reject('unsupported-transfer', transfer)
+            else:
+                ops[:] = structured
+            transfer = None
         if not ops and not errors:
             # Process.ScriptProc ends an ordinary function at the next label or EOF.
             if name and not author and not method and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name):
@@ -335,7 +409,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         errors.clear()
 
     def statement(line: str, at: Span) -> None:
-        nonlocal single, method
+        nonlocal single, method, transfer
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
@@ -406,7 +480,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             exact_target, rest = fixed
             key = FORM_TRANSFERS[key]
             arg = exact_target + rest
-        if key in ('IF', 'SIF', 'ELSEIF'):
+        if not author and (key == 'GOTO' or line.startswith('$')):
+            label = line.startswith('$')
+            target = line[1:] if label else arg
+            if (method or (label and single) or not symbols.headers_known
+                    or not re.fullmatch(r'[A-Za-z_]\w*', target, re.ASCII)
+                    or target.upper() in symbols.reserved or target.upper() in symbols.private):
+                raise Invalid('unsupported-transfer')
+            transfer = transfer or at
+            op = Op('local-label' if label else 'local-goto', target, at)
+        elif key in ('IF', 'SIF', 'ELSEIF'):
             if key == 'ELSEIF':
                 if not top or top.kind != 'if' or top.fallback:
                     raise Invalid('branch')
@@ -451,7 +534,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not top or top.kind != 'select' or top.fallback:
                 raise Invalid('branch')
             top.has_case = True
-            op = Op('case', case_values(arg, top.text_selector), at)
+            op = Op('case', case_values(arg, top.text_selector, symbols), at)
         elif author and key == 'FALLTHROUGH':
             if arg or method or ops or blocks or single or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                 raise Invalid('invalid-fallthrough')
@@ -617,7 +700,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # ErbLoader evaluates disabled regions before ParseLabelLine. Inert
             # headers cannot terminate an active function or shadow a real label.
             if skip:
-                if marker or line.startswith(('{', '}')):
+                # ErbLoader passes Disabled to EraStreamReader.ReadEnabledLine:
+                # braces do not join lines here, but directives still run.
+                if marker:
                     reject('complex-skip', at)
                 continue
         if not line or line.startswith(';'):

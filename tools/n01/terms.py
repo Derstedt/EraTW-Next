@@ -276,6 +276,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Invalid('random-bound')
                 else:
                     left = Draw(bound)
+            elif symbols and (constant := symbols.constant(token)) is not None:
+                left = constant
             elif (symbols and symbols.headers_known and key in symbols.macros
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number

@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .compiler import BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
+from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
+                       SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
 from .symbols import Symbols
 from .terms import Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, Store, calls, render
 
@@ -128,9 +129,7 @@ class Build:
                     else:
                         lines.append(('说 ' if newline else '接写 ') + str(value))
                 elif op.kind == 'if-flag':
-                    if value not in aliases:
-                        raise ValueError('missing author alias')
-                    lines.append(f'若 {aliases[value]}')
+                    lines.append(f'若 {aliases[value]}' if value in aliases else f'若式 FLAG:{value}')
                 elif isinstance(value, Fill):
                     lines.append('整列 ' + value.render())
                 elif isinstance(value, Counted):
@@ -294,6 +293,11 @@ class Session:
                 symbols.table(name, raw, strict=native)
             src = Source(name, sha256(raw).hexdigest(), encoding)
             snapshot[src] = None if dependency else raw
+        for token in list(symbols.constants):
+            if token.upper() in SYSTEM_VARIABLES or token.upper() in PRIVATE_RESERVED:
+                definition = symbols.constants.pop(token)
+                if native:
+                    raise ValueError(f'{definition.path}:{definition.line}: reserved constant')
         dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
         context = (COMPILER, IR_VERSION, profile, dependencies)
         previous = self._cache if context == self._context else {}

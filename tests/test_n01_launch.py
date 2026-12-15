@@ -22,7 +22,7 @@ class LaunchTests(unittest.TestCase):
         self.base = self.game / 'CSV/GAMEBASE.CSV'
         self.base.parent.mkdir(parents=True)
         self.base.write_bytes(b'original')
-        self.envelope = dict(format='n01-native-1', ir=10, compiler='n01.15',
+        self.envelope = dict(format='n01-native-1', ir=10, compiler='n01.16',
                              sources=[{'path': 'garden.story', 'digest': '0' * 64, 'encoding': 'utf-8'}],
                              units=[{'name': 'SYSTEM_TITLE'}])
         self.pack.write_text(json.dumps(self.envelope), encoding='utf-8')
