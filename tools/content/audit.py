@@ -13,22 +13,35 @@ IMAGES = {".png", ".webp", ".jpg", ".jpeg", ".gif", ".bmp"}
 AUDIO = {".ogg", ".wav", ".mp3", ".flac", ".mid", ".midi", ".opus"}
 
 
+def _is_raster(path: str) -> bool:
+    return path.lower().startswith("resources/") and Path(path).suffix.lower() in IMAGES
+
+
 def audit(catalog: Catalog, *, decode_images: bool = False) -> tuple[dict, dict]:
     started = time.perf_counter()
     images = {}
+    live_rasters = {path for path in catalog.bundle.names if _is_raster(path)}
+    revisions = {}
     if decode_images:
         try:
             from PIL import Image, __version__ as pillow_version
         except ImportError as exc:
             raise AuthoringError("dependency", "Full raster decoding requires Pillow; not a passed decode test.") from exc
-    for path in catalog.bundle.names:
-        if not path.lower().startswith("resources/") or Path(path).suffix.lower() not in IMAGES:
-            continue
+        revisions = {path: revision for path, revision in
+                     catalog.db.execute("SELECT path,revision FROM files WHERE lower(path) LIKE 'resources/%'")
+                     if _is_raster(path)}
+    # With decoding requested, explain both sides of membership drift;
+    # an index-only file must not silently disappear from the audit.
+    for path in sorted(live_rasters | revisions.keys()):
         info = {"stage": "not-run"}
         if decode_images:
             try:
+                if path not in revisions:
+                    raise AuthoringError("conflict", "Image is not in the catalog; refresh the catalog before decoding.")
+                if path not in live_rasters:
+                    raise AuthoringError("conflict", "Catalog image is missing from the bundle.")
                 data = catalog.bundle.read(path)
-                revision = catalog.db.execute("SELECT revision FROM files WHERE path=?", (path,)).fetchone()[0]
+                revision = revisions[path]
                 if hashlib.sha256(data).hexdigest() != revision:
                     raise AuthoringError("conflict", "Image changed since catalog build.")
                 with Image.open(io.BytesIO(data)) as image:
