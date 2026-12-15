@@ -148,6 +148,18 @@ internal sealed class BackdropWorkingSet
                 return new(work.Generation, null, null, false, work.Prediction);
             string digest = Convert.ToHexString(SHA256.HashData(bytes));
             token.ThrowIfCancellationRequested();
+            // #32 names the selected export by content. Check before either cache:
+            // a valid PNG from the last scene is not necessarily the requested one.
+            var name = Path.GetFileName(work.Path).AsSpan();
+            if (name.Length == 3 + digest.Length + 4 && name.StartsWith("bg-", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            {
+                var expected = name[3..^4];
+                // Ordinary user filenames remain replaceable, including non-hex labels.
+                if (!expected.ContainsAnyExcept("0123456789abcdefABCDEF") &&
+                    !expected.Equals(digest, StringComparison.OrdinalIgnoreCase))
+                    return new(work.Generation, null, null, false, work.Prediction);
+            }
             if (hotDigests.Contains(digest))
                 return new(work.Generation, digest, null, false, work.Prediction);
             if (_warm.TryGet(digest, out var cached))
