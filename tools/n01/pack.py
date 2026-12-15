@@ -10,29 +10,41 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from .batch import Profile, Session
-from .compiler import SYSTEM_VARIABLES, Span
+from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, Span
 from .terms import Call, Method
 
 
-def _encode(value, targets: dict[str, int]):
+def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: int = 3):
+    # JsonDocument.Parse counts open objects and arrays, not tokens or IR nodes.
+    # Unit fields start inside packet / units[] / unit; operations add ops[] / op.
+    if value is None or type(value) in (str, int, bool):
+        return value
+    if depth >= 64:
+        raise ValueError(f'{location}: JSON depth exceeds 64')
     if isinstance(value, Span):
         return list(value)
+    if isinstance(value, Inclusive) and value.low > value.high:
+        raise ValueError(f'{location}: reversed CASE bounds')
+    if isinstance(value, BitWrite) and not 1 <= len(value.bits) <= 64:
+        raise ValueError(f'{location}: expected 1 to 64 bit positions')
     if is_dataclass(value):
         members = (f.name for f in fields(value))
     elif hasattr(value, '_fields'):
         members = value._fields
     elif isinstance(value, tuple):
-        return [_encode(v, targets) for v in value]
-    elif value is None or type(value) in (str, int, bool):
-        return value
+        return [_encode(v, targets, location, depth + 1) for v in value]
     else:
-        raise ValueError('unsupported IR operand')
+        raise ValueError(f'{location}: unsupported IR operand')
     result = {'type': type(value).__name__}
     for key in members:
-        result[key] = _encode(getattr(value, key), targets)
+        result[key] = _encode(getattr(value, key), targets, location, depth + 1)
     if isinstance(value, (Call, Method)):
-        # Session.bind already checked dispatch, spelling, arity and uniqueness.
-        result['target'] = targets[value.name]
+        # N01Instructions.Bind compares the bound name to the declaration's
+        # invariant lowercase. Reject expansions and folds unlike simple casing.
+        index, spelling = targets[value.name]
+        if len(spelling) != len(value.name) or any(c.lower() != k for c, k in zip(spelling, value.name)):
+            raise ValueError(f'{location}: incompatible native call spelling')
+        result['target'] = index
     return result
 
 
@@ -61,17 +73,19 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
             for decl in unit.private:
                 if decl.name.upper() in SYSTEM_VARIABLES or decl.name.casefold().upper() in SYSTEM_VARIABLES:
                     raise ValueError(f'{source.path}:{decl.at.line}: system variable collision')
-            targets[unit.name] = len(ordered)
+            targets[unit.name] = (len(ordered), unit.source_name)
             ordered.append((index, unit))
     if 'system_title' not in targets:
         raise ValueError('one SYSTEM_TITLE is required for a native pack')
     units = []
     for index, unit in ordered:
-        ops = [dict(kind=op.kind, value=_encode(op.value, targets), at=list(op.at),
-                    exact_target=op.exact_target) for op in unit.ops]
+        path = build.manifest[index].path
+        header = f'{path}:{unit.header.line}'
+        ops = [dict(kind=op.kind, value=_encode(op.value, targets, f'{path}:{op.at.line}', depth=5),
+                    at=list(op.at), exact_target=op.exact_target) for op in unit.ops]
         units.append(dict(source=index, name=unit.source_name, header=list(unit.header),
-                          params=_encode(unit.params, targets), private=_encode(unit.private, targets),
-                          method=_encode(unit.method, targets), ops=ops))
+                          params=_encode(unit.params, targets, header), private=_encode(unit.private, targets, header),
+                          method=_encode(unit.method, targets, header), ops=ops))
     packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
                   sources=[asdict(s) for s in build.manifest], units=units)
     return json.dumps(packet, ensure_ascii=False, separators=(',', ':')).encode('utf-8')

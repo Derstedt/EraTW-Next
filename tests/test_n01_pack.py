@@ -84,6 +84,29 @@ class NativePackTests(unittest.TestCase):
         (self.root / 'CSV/flag.csv').write_bytes(b'7,GardenSeed\n')
         self.assertTrue(compile_pack(self.root))
 
+    def test_native_wire_boundaries_before_publication(self):
+        source, output = self.root / 'limits.erb', self.root / 'out.json'
+        total = ' + '.join(['1'] * 30)
+        bits = 'INVERTBIT FLAG:7' + ', 1' * 64
+        cases = 'SELECTCASE 2\nCASE 0, 2 TO 2\nRETURN 1\nENDSELECT'
+        # The same expression reaches depth 63 in RETURN and 64 under Store.
+        source.write_bytes((f'@SYSTEM_TITLE\nCALL 雨棚\n{bits}\nFLAG:7 = {total}\n{cases}\n'
+                            f'RETURN {total}\n@雨棚\nRETURN 0').encode())
+        ops = json.loads(compile_pack(self.root))['units'][0]['ops']
+        self.assertEqual(ops[0]['value']['name'], '雨棚')
+        self.assertEqual(ops[1]['value']['bits'], [1] * 64)
+        for body, line, message in (
+                ('RETURN ' + total + ' + 1', 2, 'JSON depth'),
+                ('CALL Straße\n@Straße\nRETURN 0', 2, 'incompatible native call spelling'),
+                (cases.replace('2 TO 2', '2 TO 1'), 3, 'reversed CASE'),
+                (bits + ', 1', 2, 'expected 1 to 64')):
+            source.write_bytes(('@SYSTEM_TITLE\n' + body).encode())
+            with self.subTest(message=message), patch('sys.argv', ['pack', str(self.root), str(output)]), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(), 2)
+                self.assertIn(f'limits.erb:{line}: {message}', err.getvalue())
+                self.assertFalse(output.exists())
+
     def test_fail_closed_and_no_clobber(self):
         source = self.root / 'unit.erb'
         output = self.root / 'out.json'
