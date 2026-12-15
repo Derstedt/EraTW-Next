@@ -40,12 +40,22 @@ internal sealed partial class ErbLoader
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
         {
             "Slot" or "Method" or "Draw" or "StyleRead" or "CsvText" => true,
-            "Expr" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
+            "Expr" or "Builtin" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
             _ => false
         };
         var name = Form(value);
         Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
         return new SpCallArgment(name, Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+    }
+
+    private SpSetArgument TextStore(J value, bool formatted)
+    {
+        Typed(value, "TextStore", "dest", "value");
+        var dest = Slot(value.GetProperty("dest"), textDestination: true);
+        J source = value.GetProperty("value");
+        var rhs = formatted ? Form(source) : Operand(source);
+        Require(rhs.GetEraType() == EraType.String, "string assignment");
+        return new SpSetArgument(dest, rhs);
     }
 
     private SpSetArgument Store(J value)
@@ -183,6 +193,7 @@ internal sealed partial class ErbLoader
                 case "return-method": Require(label.IsMethod); Emit("RETURNF", new ExpressionArgument(Integer(v))); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
                 case "store": Emit("SET", Store(v)); break;
+                case "text-store": case "string-store": Emit("SET", TextStore(v, kind == "text-store")); break;
                 case "fill":
                     Typed(v, "Fill", "bank", "value");
                     var bank = Variable(Id(v.GetProperty("bank")), new IOperandTerm[] { new SingleTerm(0) }, true);

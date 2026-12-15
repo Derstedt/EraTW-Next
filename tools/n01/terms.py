@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .symbols import BUILTINS, Symbols
+from .symbols import BUILTINS, PURE_BUILTINS, Symbols
 
 
 class Unsupported(ValueError):
@@ -93,11 +93,47 @@ class CsvText:
     index: int
 
 
-Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText
+@dataclass(frozen=True, slots=True)
+class Builtin:
+    name: str
+    args: tuple[Operand, ...]
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText | Builtin
+TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
+_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE'})
+# ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
+_SIGNATURES = {
+    'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
+    'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
+    'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
+    'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
+}
+# Verified non-character 1D heads only (VariableData and VariableCode).
+_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT'}
 
 
 def is_text(value: Operand) -> bool:
-    return isinstance(value, (Literal, CsvText)) or (isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+    return (isinstance(value, (Literal, CsvText))
+            or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
+            or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+
+
+def _builtin(name: str, args: tuple[Operand, ...]) -> Builtin:
+    kinds = ''.join('s' if is_text(arg) else 'i' for arg in args)
+    if name in ('MAX', 'MIN'):
+        valid = 1 <= len(args) <= 256 and 's' not in kinds
+    elif name == 'FINDELEMENT':
+        valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot)
+                 and args[0].bank in _SEARCH_ARRAYS and args[0].indices == (0,)
+                 and kinds[0] == kinds[1] and 's' not in kinds[2:])
+    else:
+        valid = kinds in _SIGNATURES.get(name, ())
+    if not valid:
+        raise Invalid('builtin-arguments')
+    if name == 'GETBIT' and isinstance(args[1], int) and not 0 <= args[1] <= 63:
+        raise Invalid('bit-position')
+    return Builtin(name, args)
 
 
 class Parameter(NamedTuple):
@@ -120,7 +156,7 @@ def render(value: Operand) -> str:
         return f'CSVCSTR({value.number}, {value.index})'
     if isinstance(value, StyleRead):
         return value.name + '()'
-    if isinstance(value, Method):
+    if isinstance(value, (Method, Builtin)):
         return value.name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
         return value.render()
@@ -269,15 +305,19 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Unsupported('csv-text')
                 left = CsvText(int(tokens[pos + 1]), int(tokens[pos + 3]))
                 pos += 5
-            elif not subs and tokens[pos] == '(' and key in BUILTINS:
+            elif not subs and tokens[pos] == '(' and key in BUILTINS and key not in PURE_BUILTINS:
                 if (token not in ('GETCOLOR', 'GETSTYLE') or not symbols or token not in symbols.builtins
                         or tokens[pos + 1] != ')'):
                     raise Unsupported('function')
                 pos += 2
                 left = StyleRead(token)
             elif not subs and tokens[pos] == '(':
-                if (not symbols or token.casefold() not in symbols.methods or key in symbols.reserved
-                        or (symbols.native and key in symbols.private)):
+                if not symbols or key in symbols.reserved or (symbols.native and key in symbols.private):
+                    raise Unsupported('function')
+                pure = symbols.native and token in PURE_BUILTINS
+                if pure and token not in symbols.builtins:
+                    raise Unsupported('builtin-shadow')
+                if not pure and token.casefold() not in symbols.methods:
                     raise Unsupported('function')
                 pos += 1
                 actual = []
@@ -290,7 +330,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if tokens[pos] != ')':
                     raise Invalid('method-arguments')
                 pos += 1
-                left = Method(token.casefold(), tuple(actual))
+                left = _builtin(token, tuple(actual)) if pure else Method(token.casefold(), tuple(actual))
             elif key in READONLY:
                 if symbols and (not symbols.headers_known or key in symbols.reserved):
                     raise Unsupported('scalar-binding')
@@ -451,6 +491,17 @@ class Store(NamedTuple):
         return f'{self.dest.render()} {self.operator} {render(self.value)}'
 
 
+class TextStore(NamedTuple):
+    dest: Slot
+    value: Format | str | Operand
+
+    def render(self) -> str:
+        if isinstance(self.value, (str, Format)):
+            form = self.value if isinstance(self.value, Format) else Format((self.value,))
+            return self.dest.render() + ' = ' + form.render()
+        return self.dest.render() + " '= " + render(self.value)
+
+
 class Fill(NamedTuple):
     bank: str
     value: Operand
@@ -476,10 +527,8 @@ class Format(NamedTuple):
             if isinstance(item, PaddedLiteral):
                 suffix = ',' + item.align if item.align else ''
                 return f'%"{item.text}",{item.width}{suffix}%'
-            if isinstance(item, CsvText):
+            if is_text(item):
                 return '%' + render(item) + '%'
-            if isinstance(item, Slot) and item.bank in NAMES | STRINGS | {'CSTR'}:
-                return '%' + item.render() + '%'
             return '{' + render(item) + '}'
         return ''.join(map(part, self.fragments))
 
@@ -487,7 +536,7 @@ class Format(NamedTuple):
 def dynamic_name(form: Format | str) -> bool:
     # The host requires a genuinely dynamic name, not just a constant expression.
     def runtime(value):
-        if isinstance(value, Expr):
+        if isinstance(value, (Expr, Builtin)):
             return any(map(runtime, value.args))
         return isinstance(value, (Slot, Method, Draw, StyleRead, CsvText))
 
@@ -499,7 +548,7 @@ def calls(value):
     """Find calls even inside short-circuited terms without evaluating either arm."""
     if isinstance(value, (Method, Call)):
         yield value
-    if isinstance(value, (Expr, Method, Call)):
+    if isinstance(value, (Expr, Method, Call, Builtin)):
         for child in value.args:
             yield from calls(child)
     elif isinstance(value, Slot):
@@ -509,7 +558,7 @@ def calls(value):
     elif isinstance(value, Counted):
         yield from calls(value.start)
         yield from calls(value.limit)
-    elif isinstance(value, (Store, Fill)):
+    elif isinstance(value, (Store, Fill, TextStore)):
         yield from calls(value.value)
     elif isinstance(value, Format):
         for part in value.fragments:
@@ -540,13 +589,16 @@ def _unicode_text(match: re.Match, symbols: Symbols | None) -> str:
     return char * count
 
 
-def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
+def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
     if re.search(r'([*+=/$])\1\1', text):
         raise Unsupported('format-mode')
     if not any(c in text for c in '\\%{}'):
-        return text
+        return text.strip(' \t') if trim else text
+    # SP_SET trims only the outer literal buffers after decoding escapes,
+    # before interpolation. A folded UNICODE space is still interpolated.
+    protected = 0
     parts: list[str | Operand | PaddedLiteral] = []
     literal: list[str] = []
     pos = 0
@@ -558,7 +610,9 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                 raise Invalid('trailing-escape')
             if text[pos] not in ESCAPES:
                 raise Unsupported('format-mode')
-            literal.append(ESCAPES[text[pos]])
+            decoded = ESCAPES[text[pos]]
+            if not trim or parts or literal or decoded not in ' \t':
+                literal.append(decoded)
             pos += 1
         elif char == '}':
             raise Invalid('format-delimiter')
@@ -573,11 +627,13 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                 raise Unsupported('format-mode')
             if char == '%' and (match := _UNICODE.fullmatch(body)):
                 literal.append(_unicode_text(match, symbols))
+                protected = len(literal)
                 pos = end + 1
                 continue
             if literal:
                 parts.append(''.join(literal))
                 literal.clear()
+                protected = 0
             if char == '{':
                 parts.append(expression(body, symbols))
             elif body.startswith('"'):
@@ -586,10 +642,10 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
-            elif re.fullmatch(r'CSVCSTR[ \t]*\(.*\)', body):
+            elif re.fullmatch(r'\w+[ \t]*\(.*\)', body):
                 value = expression(body, symbols, actual=True)
-                if not isinstance(value, CsvText):
-                    raise Unsupported('csv-text')
+                if not isinstance(value, (Builtin, CsvText)) or not is_text(value):
+                    raise Unsupported('format-type')
                 parts.append(value)
             elif re.search(r':[ \t]*\(', body):
                 value = expression(body, symbols, actual=True)
@@ -599,8 +655,10 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
             else:
                 parts.append(slot(body, symbols, string=True))
             pos = end + 1
-        else:
+        elif not trim or parts or literal or char not in ' \t':
             literal.append(char)
+    while trim and len(literal) > protected and literal[-1] in (' ', '\t'):
+        literal.pop()
     if literal:
         parts.append(''.join(literal))
     if len(parts) == 1 and isinstance(parts[0], str) and '\n' not in parts[0]:

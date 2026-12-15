@@ -18,6 +18,35 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_native_text_stores_and_builtins(self):
+        profile = Profile.native_rules()
+        source = self.root / 'forms.erb'
+        source.write_text(
+            '@SYSTEM_TITLE\nRESULTS =  \\sraw; %TOSTR(Probe(2))%\\t  \nLOCALS =\n'
+            'ARGS \'= "literal;{1}" ; comment\nSTR \'= REPLACE(ARGS,"a","b")\n'
+            'SAVESTR \'= SUBSTRING(STR,1,2)\nTSTR \'= SUBSTRINGU(SAVESTR,0)\n'
+            'GLOBALS = %ARGS%\nCSTR:1 \'= GLOBALS\n'
+            'RETURN MAX(MIN(3,4),LIMIT(ABS(-2),0,9),GETBIT(3,1),INRANGE(2,1,4),'
+            'FINDELEMENT(FLAG,7),STRLENS(ARGS),STRFIND(ARGS,"l"),TOINT("2"),ISNUMERIC(ARGS))\n'
+            '@Probe(ARG)\n#FUNCTION\nRETURNF ARG', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            compile_pack(self.root)
+        ops = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops']
+        self.assertEqual((ops[0]['kind'], ops[0]['value']['type']), ('text-store', 'TextStore'))
+        fragments = ops[0]['value']['value']['fragments']
+        self.assertEqual(fragments[0], 'raw; ')
+        self.assertEqual(fragments[1]['args'][0]['target'], 1)
+        self.assertEqual(ops[1]['value']['value'], '')
+        self.assertEqual(ops[2]['value']['value'], dict(type='Literal', text='literal;{1}'))
+        self.assertEqual(ops[3]['kind'], 'string-store')
+        self.assertEqual(ops[7]['value']['dest']['indices'], ['TARGET', 1])
+        self.assertEqual(ops[8]['value']['type'], 'Builtin')
+        copy = self.root / 'copy'
+        copy.mkdir()
+        (copy / 'forms.story').write_text(Session().build(self.root, profile).draft(source.name), encoding='utf-8')
+        other = json.loads(compile_pack(copy, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+
     def test_native_rules_package_and_draft(self):
         profile = Profile.native_rules()
         source = self.root / 'scene.erb'
@@ -88,7 +117,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.18', 12))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.19', 13))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

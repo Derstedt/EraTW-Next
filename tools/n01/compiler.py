@@ -9,12 +9,12 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
-                    Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
+                    Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 12
-COMPILER = 'n01.18'
+IR_VERSION = 13
+COMPILER = 'n01.19'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -76,7 +76,7 @@ class BitWrite(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    value: str | Operand | Store | TextStore | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -153,6 +153,7 @@ LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
 FLOW = {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
+TEXT_ASSIGN = re.compile(r"(" + '|'.join(sorted(TEXT_BANKS)) + r")((?::\w+)*)[ \t]*('=|=(?!=))(.*)", re.I)
 STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
@@ -532,6 +533,29 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     ops.append(Op('wait', None, at))
             return
 
+        if symbols.native and (not author or key == 'SET'):
+            text_set = TEXT_ASSIGN.fullmatch(arg if author else line)
+            if text_set:
+                bank, indices, operator, rhs = text_set.groups()
+                if not bank.isascii() or bank.upper() in symbols.reserved or not symbols.headers_known:
+                    raise Unsupported('text-destination')
+                target = slot(bank + indices, symbols, string=True)
+                if any(isinstance(i, int) and i > 2147483647 for i in target.indices):
+                    raise Invalid('text-index')
+                if operator == '=':
+                    # ERB treats the rest of the physical line as a form (even ';').
+                    # Drafts consume one separator; all other spaces are significant.
+                    value = formatted(rhs.removeprefix(' ') if author else rhs, symbols, trim=not author)
+                    kind = 'text-store'
+                else:
+                    value = call_value(rhs.strip(' \t'), symbols)
+                    if not is_text(value):
+                        raise Invalid('expected-string')
+                    kind = 'string-store'
+                if not errors:
+                    ops.append(Op(kind, TextStore(target, value), at))
+                return
+
         arg = arg.strip(' \t')
         exact_target = None
         if key in FORM_TRANSFERS:
@@ -750,7 +774,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 continue
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
-            if command not in TEXT and command != 'DRAWLINEFORM':
+            text_set = TEXT_ASSIGN.fullmatch(line) if symbols.native else None
+            if command not in TEXT and command != 'DRAWLINEFORM' and not (text_set and text_set[3] == '='):
                 if ';' in line and line.partition(';')[0].upper() in TEXT:
                     reject('print-separator', at)
                     continue

@@ -16,7 +16,7 @@ from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, P
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
 from .symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
-                    Store, calls, is_text, render)
+                    Store, TextStore, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -156,6 +156,8 @@ class Build:
                     lines.append('整列 ' + value.render())
                 elif isinstance(value, Counted):
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
+                elif isinstance(value, TextStore):
+                    lines.append('赋值 ' + value.render())
                 elif isinstance(value, (Call, Store)):
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
                             'tryjump': '尝试转入', 'store': '赋值'}[op.kind]

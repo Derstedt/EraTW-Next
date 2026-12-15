@@ -158,7 +158,9 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 
 
 # Only Session may grant these names, after inspecting *all* frozen inputs.
-BUILTINS = frozenset({'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'})
+PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
+                          'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT'.split())
+BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|方法$|场景[ \t]|私有[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 # LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name

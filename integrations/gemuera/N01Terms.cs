@@ -52,7 +52,7 @@ namespace MinorShift.Emuera.GameProc
             return new VariableTerm(token, indices);
         }
 
-        private VariableTerm Slot(J value, bool write = false, bool parameter = false)
+        private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false)
         {
             Typed(value, "Slot", "bank", "indices");
             string bank = Id(value.GetProperty("bank"));
@@ -66,10 +66,17 @@ namespace MinorShift.Emuera.GameProc
                     return index;
                 }
                 Typed(i, "Index", "value");
-                Require(!write, "computed destination");
+                Require(!write && !textDestination, "computed destination");
                 return Integer(i.GetProperty("value"));
             }).ToArray();
             var term = Variable(bank, args, write, parameter);
+            if (textDestination)
+            {
+                Require(bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
+                        "string destination");
+                Require(term.Identifier is { IsString: true, IsArray1D: true, IsPrivate: false, IsConst: false, IsCalc: false }
+                        && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
+            }
             if (term.Identifier.IsPrivate)
                 Require(args.Length == 1 && args[0] is SingleTerm idx && idx.Int < term.Identifier.GetLength(), "private index");
             return term;
@@ -96,6 +103,30 @@ namespace MinorShift.Emuera.GameProc
             _ => throw Reject("operator")
         };
 
+        private static readonly string[] PureBuiltins = {
+            "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
+            "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT"
+        };
+
+        private IOperandTerm Builtin(J x)
+        {
+            Typed(x, "Builtin", "name", "args");
+            string name = Text(x.GetProperty("name"));
+            Require(nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
+            var args = Items(x.GetProperty("args"), 256, 1).Select(Operand).ToArray();
+            // Some dialect projections check only arity or also advertise non-scalar overloads.
+            Require(name switch {
+                "ABS" or "LIMIT" => args.All(a => a.IsInteger),
+                "TOINT" => args.Length == 1 && args[0].GetEraType() == EraType.String,
+                "REPLACE" => args.Length == 3 && args.All(a => a.GetEraType() == EraType.String),
+                _ => true
+            }, "builtin arguments");
+            // The active registry also checks arity, types and array arguments. Do not fold or evaluate here.
+            var term = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, args, false);
+            Require(term is FunctionMethodTerm && term.GetEraType() is EraType.Integer or EraType.String, "builtin contract");
+            return term;
+        }
+
         private IOperandTerm Operand(J x)
         {
             if (x.ValueKind == JsonValueKind.Number) return new SingleTerm(x.GetInt64());
@@ -103,6 +134,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
+                case "Builtin": return Builtin(x);
                 case "CsvText":
                     Typed(x, "CsvText", "number", "index");
                     // Template lookup is not CSTR on a live character. Let the host handle absent data and bounds.

@@ -84,6 +84,24 @@ class NarrativeTests(unittest.TestCase):
         self.write('duplicate.erb', '@NEXT\nWAIT')
         self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
 
+    def test_text_store_limits_and_nested_dependencies(self):
+        profile = Profile.native_rules()
+        for n, statement in enumerate(("RESULTS '= 1", "ARGS '= 1,2", 'CALLNAME:TARGET = x',
+                                       'CSTR:(ARG:1):0 = x', 'STR:2147483648 = x', 'LOCALS += ARGS',
+                                       'RETURN STRLEN(ARGS)', 'RETURN STRLENS(2)', 'RETURN GETBIT(1,64)',
+                                       'RETURN FINDELEMENT(FLAG,"x")', 'RETURN FINDELEMENT(CHARANUM,1)',
+                                       'RETURN FINDELEMENT(FLAG:1,2)', 'RETURN FINDCHAR(FLAG,2)')):
+            self.write(f'bad/{n}.erb', f'@Bad{n}\n{statement}')
+        for group in self.session.build(self.root / 'bad', profile).files.values():
+            self.assertFalse(group[0].ops)
+        self.write('a.erb', "@Root\nLOCALS '= TOSTR(ABS(Probe()))")
+        self.write('b.erb', '@Probe\n#FUNCTION\nRETURNF 1')
+        self.assertTrue(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('b.erb', '@Probe\n#FUNCTION\nRETURNF MISSING')
+        self.assertEqual(self.session.build(self.root, profile).files['a.erb'][0].issues[0].code, 'callee')
+        self.write('b.erb', '@Probe\n#FUNCTION\nRETURNF 1\n@Abs\nWAIT')
+        self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+
     def test_native_rules_relink_and_refusals(self):
         native = Profile.native_rules()
         self.write('a.erb', '@Parent\nTRYCALLFORM Child{ARG}')

@@ -75,12 +75,13 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir12", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir13", Number(span[0], int.MaxValue, 1));
         }
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
         private J[] nativeUnits;
+        private HashSet<string> nativeBuiltins;
 
         internal bool LoadN01(LabelDictionary dictionary)
         {
@@ -98,8 +99,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.18"
-                        && root.GetProperty("ir").GetInt32() == 12, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.19"
+                        && root.GetProperty("ir").GetInt32() == 13, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -124,6 +125,7 @@ namespace MinorShift.Emuera.GameProc
                 var labels = nativeLabels = new FunctionLabelLine[units.Length];
                 var builtins = new HashSet<string>(GlobalStatic.IdentifierDictionary.GetLegacyFunctionNames(), StringComparer.OrdinalIgnoreCase)
                     { "GETCOLOR", "GETSTYLE", "CSVCSTR" }; // Reserved even if hidden by the selected dialect.
+                builtins.UnionWith(PureBuiltins);
                 names.Clear();
                 int previous = -1, lastOffset = -1, cells = 0;
                 for (int i = 0; i < units.Length; ++i)
@@ -161,6 +163,8 @@ namespace MinorShift.Emuera.GameProc
                 labelDic.SortLabels();
                 Require(labelDic.GetNonEventLabel("SYSTEM_TITLE") != null, "title spelling");
                 stage = "instructions";
+                // Check conflicts across the whole package, including later declarations.
+                nativeBuiltins = new HashSet<string>(PureBuiltins.Where(name => !names.Contains(name)), StringComparer.Ordinal);
                 for (int i = 0; i < units.Length; ++i)
                 {
                     var label = labels[i];
@@ -204,7 +208,7 @@ namespace MinorShift.Emuera.GameProc
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;
             }
-            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; }
+            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; nativeBuiltins = null; }
         }
 
         private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
