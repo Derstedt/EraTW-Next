@@ -18,6 +18,29 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_native_method_string_conversion(self):
+        profile = Profile.native_rules()
+        session = Session()
+        entry, methods = self.root / 'a.erb', self.root / 'b.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nTRYCALLFORM Leaf{ARG}\nRETURN ReadTag(ReadTag(RAND:8), 5)')
+        raw = b'@ReadTag(ARGS, ARG)\n#FUNCTION\nRETURNF ARG\n'
+        methods.write_bytes(raw + b'[SKIPSTART]\n@Leaf1\nBAD\n@Leaf1\nBAD\n[SKIPEND]')
+        first = session.build(self.root, profile)
+        draft = first.draft(entry.name)
+        self.assertIn('readtag(TOSTR(readtag(TOSTR(RAND:8), 0)), 5)', draft)
+        wire = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops'][1]['value']
+        outer, inner = wire['args'][0], wire['args'][0]['args'][0]
+        self.assertEqual((wire['type'], outer['name'], inner['type']), ('Method', 'TOSTR', 'Method'))
+        self.assertEqual(inner['args'][0]['name'], 'TOSTR')
+        self.assertEqual(json.dumps(wire).count('"Draw"'), 1)
+        methods.write_bytes(raw + b'@ToStr\nWAIT')
+        self.assertEqual(session.build(self.root, profile).files[entry.name][0].issues[0].code, 'argument-type')
+        methods.write_bytes(raw + b'[SKIPSTART]\n@Leaf1\n[IF_DEBUG]\n[ENDIF]\n[SKIPEND]')
+        self.assertEqual(session.build(self.root, profile).files[entry.name][0].issues[0].code, 'dynamic-coverage')
+        methods.write_bytes(raw + b'@Leaf1\nWAIT\n@Leaf1\nWAIT')
+        with self.assertRaises(ValueError):  # IR14 has a single source/header for each label.
+            compile_pack(self.root, profile=profile)
+
     def test_native_method_tail_defaults(self):
         profile = Profile.native_rules()
         session = Session()
@@ -39,7 +62,7 @@ class NativePackTests(unittest.TestCase):
         self.assertEqual(changed.reused, 1)
         self.assertIn('inner("", 7)', changed.draft(entry.name))
         self.assertEqual(first.draft(entry.name), draft)
-        for call, code in ((b'Inner(1)', 'argument-type'), (b'Inner("x",2,3)', 'arity')):
+        for call, code in ((b'Outer("x")', 'argument-type'), (b'Inner("x",2,3)', 'arity')):
             entry.write_bytes(b'@SYSTEM_TITLE\nRETURN ' + call)
             self.assertEqual(session.build(self.root, profile).files[entry.name][0].issues[0].code, code)
 
@@ -173,7 +196,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.21', 14))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.22', 14))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

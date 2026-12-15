@@ -15,7 +15,7 @@ from pathlib import Path
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
+from .terms import (Builtin, Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
                     Store, TextStore, calls, is_text, render)
 
 
@@ -262,7 +262,10 @@ def _explicit_methods(value, tails: dict[int, tuple]):
         if child is not original:
             changes[field.name] = child
     if isinstance(value, Method) and id(value) in tails:
-        changes['args'] = changes.get('args', value.args) + tails[id(value)]
+        text_positions, defaults = tails[id(value)]
+        args = changes.get('args', value.args)
+        changes['args'] = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
+                                for i, arg in enumerate(args)) + defaults
     return replace(value, **changes) if changes else value
 
 
@@ -345,12 +348,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 method = isinstance(call, Method)
                                 if method and package is None and len(call.args) != len(target.params):
                                     raise Invalid('arity')
-                                # Reuse the by-value signature check, never change dispatch kind.
-                                values = Call(call.name, call.args).values_for(target.params)
-                                if method and len(values) > len(call.args):
-                                    # Negative source literals lower as unary minus in a draft.
-                                    tails[id(call)] = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
-                                                            for v in values[len(call.args):])
+                                # Only native integer methods can opt into integer -> string.
+                                # Validate a temporary signature, then apply conversions to the
+                                # rewritten children (not to stale pre-link operands).
+                                args = call.args
+                                text_positions = set()
+                                if method and package and 'TOSTR' in package.builtins and not package.opaque:
+                                    text_positions = {i for i, (arg, param) in enumerate(zip(args, target.params))
+                                                      if is_text(param.dest) and not is_text(arg)}
+                                    if text_positions:
+                                        args = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
+                                                     for i, arg in enumerate(args))
+                                values = Call(call.name, args).values_for(target.params)
+                                if method and (text_positions or len(values) > len(args)):
+                                    defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
+                                                     for v in values[len(args):])
+                                    tails[id(call)] = text_positions, defaults
                             except Invalid as exc:
                                 fail(loc, Issue(str(exc), op.at, via=(dest, index)))
                         callers[targets[0]].append((loc, op.at))
@@ -410,7 +423,7 @@ class Session:
                     package.opaque = True
                 continue
             if path.suffix.lower() != '.csv':
-                conflicts.update(builtin_conflicts(raw, package))
+                conflicts.update(builtin_conflicts(raw, package, erb=path.suffix.lower() == '.erb'))
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
             if path.suffix.lower() == '.erh':
@@ -428,6 +441,7 @@ class Session:
         # An unrelated source may add/remove a shadow, even when its own lowering fails.
         symbols.builtins = BUILTINS - conflicts - symbols.reserved
         if package is not None:
+            package.builtins = symbols.builtins
             forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
             label_keys = {key.upper() for key in package.labels}
             for name, decl in list(symbols.shared.items()):

@@ -193,6 +193,7 @@ class PackageNames:
     integer: set[str] = field(default_factory=set)
     declarations: Counter[str] = field(default_factory=Counter)
     opaque: bool = False
+    builtins: frozenset[str] = frozenset()  # granted only after the complete manifest scan
 
     def methods(self, reserved: set[str]) -> frozenset[str]:
         if self.opaque:
@@ -201,7 +202,45 @@ class PackageNames:
                          and k.upper() not in HOST_FUNCTIONS and k.upper() not in reserved)
 
 
-def builtin_conflicts(raw: bytes, package: PackageNames | None = None) -> set[str] | frozenset[str]:
+def _without_disabled(lines: list[str]) -> list[str]:
+    """Only erase balanced, unconditional ERB skip blocks from the declaration scan."""
+    active = []
+    skip = joined = False
+    conditional = 0
+    for raw in lines:
+        line = raw.strip(' \t')
+        if line.startswith(('[[', ';!;', ';#;')) or (line != line.lstrip() and line.lstrip().startswith(('[', '{', '}'))):
+            return lines
+        if line.startswith('['):
+            marker = _header_code(line).rstrip(' \t')
+            if joined:
+                return lines
+            if skip:
+                if marker != '[SKIPEND]':
+                    return lines  # nested or conditional directive inside a disabled block
+                skip = False
+                continue
+            if not conditional and marker == '[SKIPSTART]':
+                skip = True
+                continue
+            # Never infer which arm is active. Only a closed, unrelated
+            # conditional allows a later top-level SKIP to be considered.
+            if marker in ('[IF_DEBUG]', '[IF_NDEBUG]') or re.fullmatch(r'\[IF[ \t]+\w+\]', marker):
+                conditional += 1
+            elif conditional and marker == '[ENDIF]':
+                conditional -= 1
+            elif not conditional or marker != '[ELSE]':
+                return lines
+        if not skip:
+            if line in ('{', '}'):
+                if line != ('}' if joined else '{'):
+                    return lines
+                joined = not joined
+            active.append(raw)
+    return lines if skip or joined or conditional else active
+
+
+def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: bool = False) -> set[str] | frozenset[str]:
     """Detect shadows before lowering, including declarations in rejected units."""
     def unknown():
         if package is not None:
@@ -219,7 +258,10 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None) -> set[st
     joined: list[str] | None = None
     # EraStreamReader.ReadEnabledLine: ReadLine handles CR, LF and CRLF. A
     # brace-only block joins physical lines with spaces, not identifier splices.
-    for physical in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    if package is not None and erb and '[SKIPSTART]' in text:
+        lines = _without_disabled(lines)
+    for physical in lines:
         line = physical.strip()
         if not line:
             continue
