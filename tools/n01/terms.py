@@ -1086,6 +1086,42 @@ def _conditional_parts(text: str, start: int, level: int = 0) -> tuple[list[str]
     raise Invalid('conditional-boundary')
 
 
+_CONDITIONAL_STORE = re.compile(r'([^\W\d]\w*)(?::\w+)*[ \t]*=(?!=)[ \t]*(%?)\\@')
+_CONDITIONAL_NUMBER = re.compile(r'(?<![^ \t(,=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
+
+
+def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
+    """Substitute proven decimal operands in a single conditional store, at import only.
+
+    Return the entire original line on uncertainty. The compiler's unresolved
+    marker guard must still reject it, never treating it as plain display text.
+    """
+    if not (symbols.native and symbols.headers_known and symbols.numeric_renames and '[[' in line):
+        return line
+    match = _CONDITIONAL_STORE.match(line)
+    if not match:
+        return line
+    name, wrapper = match.groups()
+    if not (name.upper() in TEXT_BANKS or name in symbols.private_text.values()
+            or name in symbols.shared and symbols.shared[name].kind == 'str'):
+        return line
+    start = match.end()
+    try:
+        parts, end = _conditional_parts(line, start)
+    except (Invalid, Unsupported):
+        return line
+    test = parts[0]
+    if (line[end:].rstrip(' \t') != wrapper or any(ch in test for ch in ('"', ';', '\\'))
+            or any('[[' in arm or ']]' in arm for arm in parts[1:])):
+        return line
+    # _rename_table admits only unique, canonical nonnegative decimal values.
+    # Never search a replacement again or alter the separator, arms or suffix.
+    resolved = _CONDITIONAL_NUMBER.sub(lambda m: symbols.numeric_renames.get(m[1], m[0]), test)
+    if '[' in resolved or ']' in resolved:
+        return line
+    return line[:start] + resolved + line[start + len(test):]
+
+
 def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:
     parts, end = _conditional_parts(text, start)
     test = expression(parts[0], symbols)

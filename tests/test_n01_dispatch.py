@@ -1,7 +1,7 @@
-"""Original CALLFORMF name domains, without running the host."""
+"""Original name-domain and method binding checks, without running the host."""
 import unittest
 
-from tools.n01.batch import bind
+from tools.n01.batch import Build, Profile, bind
 from tools.n01.compiler import _form_method, lower
 from tools.n01.dispatch import may_name
 from tools.n01.symbols import PackageNames, Symbols, builtin_conflicts
@@ -57,3 +57,29 @@ class DispatchTests(unittest.TestCase):
         # evidence that both original spellings are outside the site's domain.
         partial = bind({'buds.erb': units[:-1]}, package=package)['buds.erb']
         self.assertEqual(partial[0].issues[0].code, 'dynamic-coverage')
+
+    def test_method_defaults_and_edges_in_ir26(self):
+        callers = (b'@PickNote\n#DIM STATIC NOTES, 3 = -1, 0, 4\nSELECTCASE ARG\n'
+                   b'CASE Pitch(), 9\nRETURN 1\nENDSELECT\n'
+                   b'@ScaleNote\nPOWER LOCAL:0, Pitch(2), Pitch()\n'
+                   b'@AddNote\nSOURCE:TARGET:2 += Pitch()\n')
+        method = b'@Pitch(ARG = -2, ARGS = "sun")\n#FUNCTION\n'
+        package = PackageNames()
+        builtin_conflicts(callers + method, package, erb=True)
+        symbols = Symbols(native=True, system_no_target=False, methods=package.methods(set()))
+        units = lower(callers + method + b'RETURNF ARG', author=False, aliases={}, symbols=symbols)
+        linked = bind({'song.erb': units}, package=package)
+        self.assertFalse([u.issues for u in linked['song.erb'] if u.issues])
+        self.assertEqual(linked['song.erb'][2].ops[0].kind, 'character-update')
+        # draft() re-lowers the generated text and checks semantic equality.
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('song.erb')
+        self.assertIn('私有 STATIC NOTES, 3 = -1, 0, 4\n', draft)
+        self.assertIn('取值 pitch((-2), "sun"), 9\n', draft)
+        self.assertIn('求幂写入 LOCAL:0, pitch(2, "sun"), pitch((-2), "sun")\n', draft)
+        self.assertIn('赋值 SOURCE:TARGET:2 += pitch((-2), "sun")\n', draft)
+
+        # Rebind the unchanged caller units against a failed implementation.
+        broken = lower(method + b'UNKNOWN', author=False, aliases={}, symbols=symbols)
+        failed = bind({'song.erb': units[:-1] + broken}, package=package)['song.erb']
+        self.assertEqual([(u.issues[0].code, u.issues[0].via) for u in failed[:3]],
+                         [('callee', ('song.erb', 3))] * 3)

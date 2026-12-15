@@ -147,6 +147,44 @@ class NativeFormatTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             expression('2 * "x"', Symbols(), actual=True)
 
+    def test_conditional_numeric_rename_boundaries(self):
+        from tools.n01.terms import ConditionalText, resolve_conditional_renames
+
+        symbols = Symbols(native=True)
+        symbols.table('CSV/_Rename.csv', b'2,Seed\n3,Rain\n')
+        line = r'RESULTS:1 = %\@ARG == [[Seed]]?left,;{ARG}#right\@%'
+        changed = resolve_conditional_renames(line, symbols)
+        self.assertEqual(changed, line.replace('[[Seed]]', '2'))
+        value = formatted(changed.partition('=')[2].strip(), symbols)
+        self.assertIsInstance(value.fragments[0], ConditionalText)
+        self.assertEqual(value.fragments[0].test.args[1], 2)
+        self.assertEqual(value.fragments[0].yes.fragments[0], 'left,;')
+        self.assertEqual(formatted(value.render(), symbols), value)
+        other = r'LOCALS = \@[[Seed]] < [[Rain]]?yes#no\@'
+        self.assertEqual(resolve_conditional_renames(other, symbols), r'LOCALS = \@2 < 3?yes#no\@')
+        for bad in (line + ',1', line[:-1], line.replace('left', '[[Rain]]'), line.replace('Seed', 'seed'),
+                    line.replace('[[Seed]]', '"[[Seed]]"'), line.replace('[[Seed]]', 'x[[Seed]]'),
+                    line.replace('[[Seed]]', '[[Seed]]2'), line.replace('=', '+=', 1),
+                    line.replace('RESULTS:1 = ', 'PRINTFORM;'), other.replace('Rain', 'Unknown')):
+            self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
+        self.assertEqual(resolve_conditional_renames(line, Symbols()), line)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'CSV').mkdir()
+            (root / 'CSV/_Rename.csv').write_bytes(b'2,Seed\n')
+            source = root / 'test.erb'
+            source.write_bytes(('@SYSTEM_TITLE\n' + line).encode())
+            profile = Profile.native_rules()
+            op, = json.loads(compile_pack(root, profile=profile))['units'][0]['ops']
+            self.assertEqual(op['value']['value']['fragments'][0]['type'], 'ConditionalText')
+            self.assertEqual(op['at'][2], source.stat().st_size)
+            self.assertNotIn('[[', Session().build(root, profile).draft(source.name))
+            source.write_bytes(('@SYSTEM_TITLE\n' + line + ',1').encode())
+            with self.assertRaises(ValueError):
+                compile_pack(root, profile=profile)
+        symbols.table('CSV/_Rename.csv', b'8,Seed\n')
+        self.assertEqual(resolve_conditional_renames(line, symbols), line)
+
     def test_conditional_arguments_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

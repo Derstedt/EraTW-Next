@@ -118,16 +118,20 @@ internal sealed partial class ErbLoader
         return new SpCallFArgment(new PackageMethodName(form, args, packageMethods), Array.Empty<IOperandTerm>(), args);
     }
 
-    private SpSetArgument TextStore(J value, string kind)
+    private (FunctionIdentifier, SpSetArgument) TextStore(J value, string kind)
     {
         Typed(value, "TextStore", "dest", "value");
         var dest = Slot(value.GetProperty("dest"), textDestination: true);
         J source = value.GetProperty("value");
         var rhs = kind == "text-store" ? Form(source) : Operand(source);
         Require(rhs.GetEraType() == EraType.String, "string assignment");
-        // Slot validates the entire destination index tree before a read-modify-write.
-        if (kind == "append-text") rhs = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Plus, dest, rhs);
-        return new SpSetArgument(dest, rhs);
+        if (kind == "append-text")
+        {
+            // A pure index can still change during the RHS. Pass the suffix alone to the fixed update.
+            if (!dest.isAllConst) return (FunctionIdentifier.N01FixedUpdate(subtract: false), new SpSetArgument(dest, rhs));
+            rhs = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Plus, dest, rhs);
+        }
+        return (FunctionIdentifier.SETFunction, new SpSetArgument(dest, rhs));
     }
 
     private SpSetArgument Store(J value)
@@ -222,6 +226,7 @@ internal sealed partial class ErbLoader
         if (!numeric) return new CaseExpression { LeftTerm = Literal(v) };
         if (v.ValueKind == JsonValueKind.Number) return new CaseExpression { LeftTerm = new SingleTerm(v.GetInt64()) };
         if (v.GetProperty("type").ValueEquals("GetNum")) return new CaseExpression { LeftTerm = GetNum(v) };
+        if (v.GetProperty("type").ValueEquals("Method")) return new CaseExpression { LeftTerm = Integer(v) };
         if (v.GetProperty("type").ValueEquals("Slot"))
         {
             Require(sharedNames.Contains(Id(v.GetProperty("bank")))
@@ -305,13 +310,17 @@ internal sealed partial class ErbLoader
                 Require(labelDic.AddLabelDollar(anchor), "forward label");
                 last = addLine(anchor, last);
             }
+            void EmitBound(FunctionIdentifier instruction, Argument arg)
+            {
+                Require(instruction != null && (!label.IsMethod || instruction.IsMethodSafe()), "unsupported instruction");
+                var line = new InstructionLine(pos, instruction, null) { ParentLabelLine = label, Argument = arg };
+                last = addLine(line, last);
+            }
             void Emit(string name, Argument arg = null)
             {
                 if (arg == null) Require(Nil(v), "unexpected value");
                 var instruction = name == "SET" ? FunctionIdentifier.SETFunction : GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name);
-                Require(instruction != null && (!label.IsMethod || instruction.IsMethodSafe()), "unsupported instruction");
-                var line = new InstructionLine(pos, instruction, null) { ParentLabelLine = label, Argument = arg ?? new VoidArgument() };
-                last = addLine(line, last);
+                EmitBound(instruction, arg ?? new VoidArgument());
             }
             switch (kind)
             {
@@ -455,8 +464,23 @@ internal sealed partial class ErbLoader
                             && result.GetEraType() == label.MethodType, "method result");
                     Emit("RETURNF", new ExpressionArgument(result)); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
+                case "power":
+                    var power = Items(v, 3, 3);
+                    Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;
                 case "store": Emit("SET", Store(v)); break;
-                case "text-store": case "string-store": case "append-text": Emit("SET", TextStore(v, kind)); break;
+                case "character-update":
+                    Typed(v, "Store", "dest", "value", "operator");
+                    J targetSlot = v.GetProperty("dest");
+                    string update = Text(v.GetProperty("operator"));
+                    var cell = Slot(targetSlot, write: true); // Enforces purity throughout both index trees.
+                    Require(update is "+=" or "-=" && cell.Identifier.Code is VariableCode.SOURCE or VariableCode.BASE
+                            && !cell.isAllConst && targetSlot.GetProperty("indices").EnumerateArray().All(i =>
+                                i.ValueKind != JsonValueKind.Object || i.GetProperty("type").ValueEquals("Index")), "character update");
+                    EmitBound(FunctionIdentifier.N01FixedUpdate(update == "-="),
+                        new SpSetArgument(cell, Integer(v.GetProperty("value")))); break;
+                case "text-store": case "string-store": case "append-text":
+                    var (textInstruction, textArgument) = TextStore(v, kind);
+                    EmitBound(textInstruction, textArgument); break;
                 case "split-text": Emit("SPLIT", SplitText(v)); break;
                 case "copy-array": Emit("ARRAYCOPY", CopyArray(v)); break;
                 case "clear-array":

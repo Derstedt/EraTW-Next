@@ -13,10 +13,10 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
-                    interpolation_end, is_text, parameters, render, slot, strip_comment)
+                    interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 25
-COMPILER = 'n01.36'
+IR_VERSION = 26
+COMPILER = 'n01.37'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -61,6 +61,7 @@ class Private(NamedTuple):
     size: int
     dynamic: bool
     at: Span
+    initial: tuple[int, ...] = ()
 
 
 class PrivateText(NamedTuple):
@@ -85,9 +86,12 @@ class BitWrite(NamedTuple):
     bits: tuple[int, ...]
 
 
+CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
+
+
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal | GetNum | Slot, ...] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -162,7 +166,7 @@ OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUT
 OUTPUT_WORDS.update({'debug-format-line': '调试插值行', 'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
-AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW'})
+AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER'})
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
@@ -303,14 +307,14 @@ def _case_range(item: str) -> tuple[str, str] | None:
     return None
 
 
-def _case_integer(token: str, symbols: Symbols) -> int | None:
+def _static_integer(token: str, symbols: Symbols) -> int | None:
     if (fixed := symbols.constant(token)) is not None:
         token = str(fixed)
     return int(token) if integer_literal(token) else None
 
 
 def _case_bound(token: str, symbols: Symbols) -> Operand:
-    if (fixed := _case_integer(token, symbols)) is not None:
+    if (fixed := _static_integer(token, symbols)) is not None:
         return fixed
     if not symbols.native:
         raise Unsupported('case-value')
@@ -327,8 +331,8 @@ def _case_bound(token: str, symbols: Symbols) -> Operand:
     return value
 
 
-def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum | Slot, ...]:
-    values: list[int | Inclusive | CaseTest | Literal | GetNum | Slot] = []
+def case_values(arg: str, text: bool, symbols: Symbols, *, author: bool = False) -> tuple[CaseValue, ...]:
+    values: list[CaseValue] = []
     # ReduceCaseExpressions stops at EOL after consuming the last separator.
     if symbols.native:
         arg = arg.removesuffix(',')
@@ -352,14 +356,21 @@ def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive
                 raise Unsupported('case-value')
             values.append(cell)
             continue
-        if symbols.native and re.match(r'GETNUM[ \t]*\(', item):
+        if symbols.native and re.match(r'[^\W\d]\w*[ \t]*\(', item):
             term = expression(item, symbols)
-            if not isinstance(term, GetNum):
+            if type(term) is Method:
+                # ERB admits only empty calls. Drafts spell out the linked defaults,
+                # including unary minus; never accept live arguments or holes here.
+                if term.args and (not author or not all(
+                        isinstance(a, (int, Literal)) or (isinstance(a, Expr) and a.op == '-'
+                        and len(a.args) == 1 and type(a.args[0]) is int) for a in term.args)):
+                    raise Unsupported('case-value')
+            elif not isinstance(term, GetNum):
                 raise Unsupported('case-value')
             values.append(term)
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
-        fixed = _case_integer(match[2] if match else item, symbols)
+        fixed = _static_integer(match[2] if match else item, symbols)
         if fixed is None:
             raise Unsupported('case-value')
         values.append(CaseTest(match[1], fixed) if match else fixed)
@@ -623,9 +634,18 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
     stack = []  # (opening index, current arm index)
     label = stop = None
     jumps = []
+    has_for = False
+    for_depth = 0
     for i, op in enumerate(ops):
         kind = op.kind
-        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args', 'forward'):
+        if kind == 'for':
+            has_for = True
+            for_depth += 1
+        elif kind == 'next':
+            for_depth -= 1
+        elif for_depth and kind in ('local-goto', 'local-label'):
+            return None  # BREAK must always reach the synthetic DO, never a FOR.
+        elif kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args', 'forward'):
             return None  # never capture another transfer
         if kind in ('if', 'if-flag', 'select'):
             stack.append((i, i))
@@ -646,6 +666,8 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
             opening, arm = stack[-1] if stack else (-1, -1)
     if label is None:
         return None
+    if has_for and (arm < 0 or ops[arm].kind not in ('case', 'default') or jumps[0] <= arm):
+        return None  # Only wrap a single CASE arm, without duplicating any loop.
 
     if jumps[0] > arm:
         # Every source is within this arm (possibly nested). Fallthrough
@@ -673,11 +695,11 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
     result.extend(ops[stop:])
     depth = 0
     for op in result:
-        if op.kind in ('if', 'if-flag', 'select', 'do'):
+        if op.kind in ('if', 'if-flag', 'select', 'do', 'for'):
             depth += 1
             if depth > 256:
                 return None
-        elif op.kind in ('end', 'end-select', 'loop'):
+        elif op.kind in ('end', 'end-select', 'loop', 'next'):
             depth -= 1
     return result
 
@@ -901,8 +923,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 else:
                     decl = declared.get(bank)
                     text = isinstance(decl, PrivateText)
-                    if (not decl or decl.size != 1 or (not text and decl.dynamic)
-                            or (text and (decl.const or decl.initial))):
+                    if (not decl or decl.size != 1 or decl.initial or (not text and decl.dynamic)
+                            or (text and decl.const)):
                         reject('signature', header, State.BLOCKED if author else State.LEGACY)
                         return
                     dest = (SharedTextSlot if text else Slot)(bank, (0,))
@@ -919,7 +941,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         # Close the header once, even if the first statement subsequently fails.
         targets, pending = pending, ()
-        scalar = {d.name for d in private if isinstance(d, Private) and d.size == 1 and not d.dynamic}
+        scalar = {d.name for d in private if isinstance(d, Private) and d.size == 1 and not d.dynamic and not d.initial}
         folded = {target.casefold() for target in targets}
         allowed = not method or (symbols.native and returns == 'int' and not params and len(targets) == 1)
         if (allowed and not errors and scalar.issuperset(targets)
@@ -1025,7 +1047,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     reject('method-policy', at)
                 return
             text_decl = key == '#DIMS'
-            left, sep, initial = arg.partition('=') if text_decl else (arg, '', '')
+            left, sep, initial = arg.partition('=') if symbols.native else (arg, '', '')
             left = left.strip(' \t')
             const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
             if const:
@@ -1058,8 +1080,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
             spelling = bank_name(dim[2], pending)
+            numbers: list[int] = []
+            if sep:
+                if (dynamic or bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
+                        or dim[2].casefold() in symbols.methods or len(spelling) > 512):
+                    raise Invalid('private-declaration')
+                items = arguments(',' + initial)
+                size = size if dim[3] else len(items)
+                if not 1 <= len(items) <= size <= 1_000_000:
+                    raise Invalid('private-size')
+                for item in items:
+                    number = _static_integer(item, symbols)
+                    if number is None:
+                        raise Unsupported('private-initial')
+                    numbers.append(number)
             symbols.private[bank] = size
-            private.append(Private(spelling, size, dynamic, at))
+            private.append(Private(spelling, size, dynamic, at, tuple(numbers)))
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
                     and dim[2].casefold().upper() not in SYSTEM_VARIABLES | BUILTINS):
                 style_slots.add(dim[2])
@@ -1269,7 +1305,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not top or top.kind != 'select' or top.fallback:
                 raise Invalid('branch')
             top.has_case = True
-            op = Op('case', case_values(arg, top.text_selector, symbols), at)
+            op = Op('case', case_values(arg, top.text_selector, symbols, author=author), at)
         elif author and key == 'FALLTHROUGH':
             if arg or method or ops or blocks or single or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                 raise Invalid('invalid-fallthrough')
@@ -1345,6 +1381,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('INPUT', 'INPUTS') and not arg:
             # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
+        elif symbols.native and key == 'POWER':
+            fields = arguments(',' + arg)
+            if len(fields) != 3:
+                raise Invalid('arity')
+            dest = _write_slot(fields[0], symbols)
+            op = Op('power', (dest, expression(fields[1], symbols), expression(fields[2], symbols)), at)
         elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
             target, *fields = arguments(',' + arg)
             dest = _write_slot(target, symbols)
@@ -1484,13 +1526,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 dest, operator, rhs = _write_slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
             else:
                 raise Invalid('assignment')
+            kind = 'store'
             if operator != '=' and any(isinstance(i, (str, Index, KeywordIndex)) for i in dest.indices):
                 # ff3ce7e ArgumentBuilder:1001-1020. AddConst evaluates indices
                 # once; a binary update can read them again after the RHS.
                 add_const = operator in ('+=', '-=') and isinstance(rhs, int) and rhs >= 0
                 if not add_const and not (symbols.native and stable_index(dest) and stable_index(rhs)):
-                    raise Unsupported('update-index')
-            op = Op('store', Store(dest, rhs, operator), at)
+                    # Native adaptation: lock the character cell before the RHS.
+                    # _write_slot already proved stability; keyword lookup is not an integer index.
+                    if (not symbols.native or dest.bank not in ('SOURCE', 'BASE') or operator not in ('+=', '-=')
+                            or len(dest.indices) != 2 or any(isinstance(i, KeywordIndex) for i in dest.indices)):
+                        raise Unsupported('update-index')
+                    # The loader builds SingleTerm for Index(0), just like a bare 0.
+                    # Normalize only this new path so existing drafts keep their spelling.
+                    indices = tuple(i.value if isinstance(i, Index) and type(i.value) is int else i
+                                    for i in dest.indices)
+                    if any(type(i) is int and not 0 <= i <= 2147483647 for i in indices):
+                        raise Invalid('destination-index')
+                    dest = dest._replace(indices=indices)
+                    if not all(type(i) is int for i in indices):
+                        kind = 'character-update'
+            op = Op(kind, Store(dest, rhs, operator), at)
         if not errors:
             ops.append(op)
 
@@ -1538,7 +1594,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not author:
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
-                line = _numeric_condition(line, symbols)
+                line = resolve_conditional_renames(_numeric_condition(line, symbols), symbols)
                 if '[[' in line or ']]' in line:
                     reject('rename', at)
                     continue

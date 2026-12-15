@@ -207,7 +207,10 @@ class Build:
                     suffix = ' = ' + ', '.join(f'"{v}"' for v in decl.initial) if decl.initial else ''
                     lines.append(f'私有字符串 {mode} {decl.name}, {decl.size}{suffix}')
                 else:
-                    lines.append(f'私有 {mode} {decl.name}, {decl.size}')
+                    if decl.dynamic and decl.initial:
+                        raise ValueError('dynamic private initializer')
+                    suffix = ' = ' + ', '.join(map(str, decl.initial)) if decl.initial else ''
+                    lines.append(f'私有 {mode} {decl.name}, {decl.size}{suffix}')
             for i, op in enumerate(unit.ops):
                 value = op.value
                 if op.kind in DEFAULT_OUTPUT:
@@ -278,9 +281,12 @@ class Build:
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, TextStore):
                     lines.append('赋值 ' + value.render(append=op.kind == 'append-text'))
+                elif op.kind == 'power':
+                    dest, base, exponent = value
+                    lines.append(f'求幂写入 {dest.render()}, {render(base)}, {render(exponent)}')
                 elif isinstance(value, (Call, Store)):
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
-                            'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
+                            'tryjump': '尝试转入', 'store': '赋值', 'character-update': '赋值'}[op.kind]
                     lines.append(f'{word} {value.render()}')
                 elif op.kind == 'save':
                     number, note = value
@@ -291,7 +297,8 @@ class Build:
                     word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
                     lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
                 elif op.kind == 'case':
-                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, (Literal, GetNum, Slot)) else str(v) for v in value))
+                    items = (render(v) if isinstance(v, (Literal, GetNum, Slot, Method)) else str(v) for v in value)
+                    lines.append('取值 ' + ', '.join(items))
                 elif op.kind in terms:
                     text = render(value)
                     if (self.profile.adapted and op.kind in ('if', 'elseif') and isinstance(value, Expr)
@@ -589,6 +596,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 # Validate a temporary signature, then apply conversions to the
                                 # rewritten children (not to stale pre-link operands).
                                 args = call.args
+                                # Only direct CASE equality methods are imported as zero-argument
+                                # calls. A draft may spell out their defaults, not change them.
+                                if (op.kind == 'case' and args and method
+                                        and any(item is call for item in op.value)):
+                                    expected = tuple(Expr('-', (-p.default,)) if isinstance(p.default, int)
+                                                     and p.default < 0 else p.default for p in target.params)
+                                    if args != expected:
+                                        raise Invalid('case-defaults')
                                 holes = {}
                                 if any(a is None for a in args):
                                     if not package or package.opaque or len(args) > len(target.params):

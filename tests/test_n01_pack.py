@@ -18,6 +18,45 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0137_initialized_power_and_character_updates(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'scale.erb'
+        script = ('@SYSTEM_TITLE\n#DIM Factors = 2, -3\n#DIM STATIC ScratchPad, 3 = 0\n'
+                  'SELECTCASE ARG\nCASE ScaleStep()\nPOWER ScratchPad:1, Factors + 1, ScaleStep()\n'
+                  'SOURCE:TARGET:1 += ScaleStep()\nBASE:ARG:2 -= ScaleStep()\nSOURCE:(0):(1) += ScaleStep()\nENDSELECT\n'
+                  '@ScaleStep(ARG=-3,ARGS="north")\n#FUNCTION\nRETURNF ARG')
+        entry.write_bytes(script.encode())
+        unit = json.loads(compile_pack(source, profile=profile))['units'][0]
+        self.assertEqual([(d['size'], d['initial']) for d in unit['private']], [(2, [2, -3]), (3, [0])])
+        ops = unit['ops']
+        self.assertEqual([op['kind'] for op in ops[1:5]], ['case', 'power', 'character-update', 'character-update'])
+        self.assertEqual((ops[5]['kind'], ops[5]['value']['dest']['indices']), ('store', [0, 1]))
+        method, = ops[1]['value']
+        self.assertEqual((method['type'], method['target'], len(method['args'])), ('Method', 1, 2))
+        dest, base, exponent = ops[2]['value']
+        self.assertEqual((dest['indices'], base['op'], exponent), ([1], '+', method))
+        story = Session().build(source, profile).draft(entry.name)
+        (draft / 'scale.story').write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other['ops']])
+        self.assertEqual([d['initial'] for d in other['private']], [[2, -3], [0]])
+        altered = story.replace('取值 scalestep((-3),', '取值 scalestep((-4),')
+        (draft / 'scale.story').write_text(altered, encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'case-defaults'):
+            compile_pack(draft, drafts=True, profile=profile)
+        for old, bad in (('CASE ScaleStep()', 'CASE ScaleStep(1)'), ('#FUNCTION\nRETURNF ARG', '#FUNCTIONS\nRETURNF ARGS'),
+                         ('Factors = 2, -3', 'Factors, 1 = 2, -3'), ('Factors = 2, -3', 'Factors = ARG'),
+                         ('ScratchPad:1,', 'ScratchPad:3,'), ('Factors + 1', 'ARGS'),
+                         ('SOURCE:TARGET:1', 'FLAG:ARG'), ('BASE:ARG:2', 'BASE:ARG:ARGS'),
+                         ('BASE:ARG:2 -=', 'BASE:ARG:2 *='), ('@ScaleStep(ARG=-3,ARGS="north")',
+                         '@ScaleStep(SeedCell)\n#DIM SeedCell = 1')):
+            entry.write_bytes(script.replace(old, bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0136_live_range_and_same_arm_forward(self):
         from tools.n01.terms import calls
 
@@ -78,7 +117,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.36', 25))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.37', 26))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -311,7 +350,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.36', 25))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.37', 26))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -435,7 +474,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.36', 25))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.37', 26))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -479,7 +518,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.36', 25))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.37', 26))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1007,7 +1046,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.36', 25))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.37', 26))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])
