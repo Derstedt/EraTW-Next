@@ -398,6 +398,63 @@ class NarrativeTests(unittest.TestCase):
             self.assertEqual(group[0].state, State.BLOCKED)
             self.assertFalse(group[0].ops)
 
+    def test_static_form_closure(self):
+        raw = ('@entry(ARG)\r\nSIF ARG\r\nCALLFORM Day{2}, "a,b", ARG\r\n'
+               'TRYCALLFORM %"Day"%2("青", 1)\r\nTRYJUMPFORM Day2\r\nJUMPFORM Day2').encode('utf-8-sig')
+        self.write('entry.erb', raw)
+        self.write('target.erb', '@Day2(ARGS, ARG)\nRETURN ARG')
+        build = self.session.build(self.root)
+        ops = build.files['entry.erb'][0].ops
+        self.assertEqual([o.kind for o in ops], ['if', 'call', 'end', 'trycall', 'tryjump', 'jump'])
+        self.assertEqual(raw[ops[1].at.start:ops[1].at.stop], raw.split(b'\r\n')[2])
+        self.assertEqual(ops[1].exact_target, 'Day2')
+        for name in ('entry.erb', 'target.erb'):
+            self.write('draft/' + name + '.story', build.draft(name))
+        rebound = Session().build(self.root / 'draft', drafts=True)
+        self.assertEqual(rebound.draft('entry.erb.story'), build.draft('entry.erb'))
+        for target, code in (('@day2(ARGS, ARG)\nWAIT', 'target-spelling'),
+                             ('@Day2(ARGS, ARG)\nSIF RAND:2\nWAIT', 'callee'),
+                             ('@Day2(ARG, ARG:1)\nWAIT', 'argument-type'),
+                             ('@Day2\nWAIT\n@Day2\nWAIT', 'unresolved-call')):
+            self.write('target.erb', target)
+            changed = self.session.build(self.root)
+            self.assertEqual(changed.reused, 1)
+            self.assertEqual(changed.files, Session().build(self.root).files)
+            caller = changed.files['entry.erb'][0]
+            self.assertEqual(caller.issues[0].code, code)
+            self.assertFalse(caller.ops)
+
+    def test_index_expression_closure_and_refusals(self):
+        from tools.n01.terms import Index, Slot
+
+        self.write('a.erb', '@scene(ARG)\nPRINTFORML %CALLNAME:(ARG:1)% {FLAG:(LOCAL:2 + 3)}\n'
+                   'RETURN CFLAG:(ARG:1):(offset(ARG))')
+        self.write('b.erb', '@offset(ARG)\n#FUNCTION\nRETURNF ARG')
+        self.assertFalse(self.session.build(self.root).files['a.erb'][0].ops)
+        profile = Profile(config='synthetic', verified_methods=('offset',))
+        known = self.session.build(self.root, profile)
+        self.assertEqual(known.reused, 0)
+        self.assertIn('CALLNAME:(ARG:1)', known.draft('a.erb'))
+        value = known.files['a.erb'][0].ops[-1].value
+        self.assertEqual(value.indices[0], Index(Slot('ARG', (1,))))
+        self.write('b.erb', '@offset(ARG)\n#FUNCTION\nRETURNF RAND:1')
+        changed = self.session.build(self.root, profile)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files['a.erb'][0].issues[0].via, ('b.erb', 0))
+        lines = ('CALLFORM prefix{ARG}', 'TRYCALLFORM missing', 'JUMPFORM Day{1,3}',
+                 'CALLFORM Day{9223372036854775808}', 'TRYJUMPFORM Day%ARGS%',
+                 'CALLFORM Day2[1]', 'CALLFORM EVENTSHOP', 'RETURN CFLAG:(ARG)',
+                 'RETURN FLAG:(ARGS)', 'RETURN FLAG:(ARG:1', 'RETURN FLAG:(RAND:7)',
+                 'PRINTFORM %FLAG:(ARG)%', 'PRINTFORM %UNICODE(65)%')
+        self.write('bad/targets.erb', '@Day2\nWAIT\n@EVENTSHOP\nWAIT')
+        for i, line in enumerate(lines):
+            self.write(f'bad/{i}.erb', f'@sample{i}\n{line}')
+        refused = self.session.build(self.root / 'bad')
+        for i in range(len(lines)):
+            unit = refused.files[f'{i}.erb'][0]
+            self.assertFalse(unit.ops)
+            self.assertNotEqual(unit.state, State.GENERATED)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

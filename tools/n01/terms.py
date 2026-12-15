@@ -42,9 +42,17 @@ QUOTED = re.compile(r'"[^"\\\r\n]*"')
 TOKEN = re.compile(QUOTED.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
 
 
+class Index(NamedTuple):
+    # Parentheses give the index a new expression scope (including nested colons).
+    value: Operand
+
+    def __str__(self) -> str:
+        return '(' + render(self.value) + ')'
+
+
 class Slot(NamedTuple):
     bank: str
-    indices: tuple[int | str, ...]
+    indices: tuple[int | str | Index, ...]
 
     def render(self) -> str:
         return ':'.join((self.bank, *map(str, self.indices)))
@@ -115,7 +123,10 @@ def unsigned(token: str) -> int:
 
 def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> Slot:
     base, *parts = text.split(':')
-    bank = base.upper()
+    return _resolve_slot(base.upper(), parts, symbols, string)
+
+
+def _resolve_slot(bank: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
     if bank == 'RAND':
         raise Unsupported('random-policy')
     # VariableParser inserts TARGET only under the verified permissive policy.
@@ -128,8 +139,11 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
             raise Invalid('target-forbidden')
         parts = ['TARGET', *(parts or ['0'])] if character_array else ['TARGET']
     ordinary = STRINGS if string else ARRAYS
-    indices: list[int | str] = []
+    indices: list[int | str | Index] = []
     for i, part in enumerate(parts):
+        if isinstance(part, Index):
+            indices.append(part)
+            continue
         key = part.upper()
         if key in ARRAYS:
             indices.append(key)
@@ -202,13 +216,24 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         elif token.isascii() and token.isdigit():
             left = unsigned(token)
         elif NAME.fullmatch(token):
-            while tokens[pos] == ':':
-                if not tokens[pos + 1]:
-                    raise Invalid('index')
-                token += ':' + tokens[pos + 1]
-                pos += 2
             key = token.upper()
-            if tokens[pos] == '(':
+            subs: list[str | Index] = []
+            while tokens[pos] == ':':
+                pos += 1
+                if not tokens[pos]:
+                    raise Invalid('index')
+                if tokens[pos] == '(':
+                    pos += 1
+                    value = parse(1)
+                    if tokens[pos] != ')' or is_text(value):
+                        raise Invalid('index-expression')
+                    subs.append(Index(value))
+                else:
+                    subs.append(tokens[pos])
+                pos += 1
+            if subs and key != 'RAND':
+                left = _resolve_slot(key, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+            elif not subs and tokens[pos] == '(':
                 if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
                     raise Unsupported('function')
                 pos += 1
@@ -227,10 +252,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if symbols and (not symbols.headers_known or key in symbols.reserved):
                     raise Unsupported('scalar-binding')
                 left = Slot(key, ())  # Runtime read only; never legal as a destination.
-            elif key == 'RAND' or key.startswith('RAND:'):
+            elif key == 'RAND':
                 if symbols is None or symbols.compati_rand is None:
                     raise Unsupported('random-policy')
-                bound = unsigned(key.partition(':')[2] or '0')
+                if len(subs) > 1 or (subs and not isinstance(subs[0], str)):
+                    raise Unsupported('random-bound')
+                bound = unsigned(str(subs[0]) if subs else '0')
                 if symbols.compati_rand:
                     left = Draw(32768, bound) if bound else 0
                 elif not bound:
@@ -241,8 +268,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
             else:
-                bank = key.partition(':')[0]
-                left = slot(token, symbols, string=bank in STRINGS | NAMES | {'CSTR'})
+                left = _resolve_slot(key, [], symbols, key in STRINGS | NAMES | {'CSTR'})
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:
@@ -408,6 +434,10 @@ def calls(value):
     if isinstance(value, (Expr, Method, Call)):
         for child in value.args:
             yield from calls(child)
+    elif isinstance(value, Slot):
+        for index in value.indices:
+            if isinstance(index, Index):
+                yield from calls(index.value)
     elif isinstance(value, Counted):
         yield from calls(value.start)
         yield from calls(value.limit)
@@ -459,7 +489,15 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                 raise Invalid('format-delimiter')
             if '\\' in body:
                 raise Unsupported('format-mode')
-            parts.append(expression(body, symbols) if char == '{' else slot(body, symbols, string=True))
+            if char == '{':
+                parts.append(expression(body, symbols))
+            elif re.search(r':[ \t]*\(', body):
+                value = expression(body, symbols, actual=True)
+                if not isinstance(value, Slot) or not is_text(value):
+                    raise Invalid('format-type')
+                parts.append(value)
+            else:
+                parts.append(slot(body, symbols, string=True))
             pos = end + 1
         else:
             literal.append(char)

@@ -135,7 +135,9 @@ class Build:
                 elif isinstance(value, Counted):
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, (Call, Store)):
-                    lines.append({'call': '调用 ', 'jump': '转入 ', 'store': '赋值 '}[op.kind] + value.render())
+                    word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
+                            'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
+                    lines.append(f'{word} {value.render()}')
                 elif op.kind == 'case':
                     lines.append('取值 ' + ', '.join(map(str, value)))
                 elif op.kind in terms:
@@ -212,7 +214,10 @@ def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
                     else:
                         dest, index = targets[0]
                         target = files[dest][index]
-                        if call.name in EVENTS or isinstance(call, Method) != bool(target.method):
+                        if call is op.value and op.exact_target and op.exact_target != target.source_name:
+                            # No evidence that the host would fold case for this label.
+                            fail(loc, Issue('target-spelling', op.at, via=(dest, index)))
+                        elif call.name in EVENTS or isinstance(call, Method) != bool(target.method):
                             fail(loc, Issue('dispatch', op.at))
                         elif not target.issues:
                             # Methods retain exact arity. Only ordinary by-value calls

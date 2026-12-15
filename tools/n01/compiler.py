@@ -12,8 +12,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     NAME, Operand, Parameter, Slot, Store, Unsupported,
                     arguments, expression, formatted, parameters, slot, strip_comment)
 
-IR_VERSION = 6
-COMPILER = 'n01.7'
+IR_VERSION = 7
+COMPILER = 'n01.8'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -64,6 +64,8 @@ class Op(NamedTuple):
     kind: str
     value: str | Operand | Store | Fill | Counted | Call | Format | tuple[int | Inclusive, ...] | None
     at: Span
+    # Source binding constraint, not part of the canonical author operation.
+    exact_target: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,7 @@ class Unit:
 
     private: tuple[Private, ...] = ()
     method: Span | None = None
+    source_name: str = ''
 
     @property
     def state(self) -> State:
@@ -105,7 +108,28 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
     for command, word in zip(('PRINTD', 'PRINTFORMD'), DEFAULT_OUTPUT[mode]):
         TEXT[command + suffix] = mode
         AUTHOR[word] = command + suffix
-DYNAMIC = {'CALLFORM', 'TRYCALLFORM', 'JUMPFORM', 'TRYJUMPFORM'}
+FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
+                  'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
+AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP'})
+# Only a literal identifier with optional constant, unpadded interpolation.
+FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
+
+
+def fixed_target(arg: str) -> tuple[str, str] | None:
+    pos = 0
+    pieces = []
+    while match := FORM_PART.match(arg, pos):
+        if match[1] and int(match[1]) >= 2**63:
+            return None
+        pieces.append(match[1] or match[2] or match[0])
+        pos = match.end()
+    rest = arg[pos:].lstrip(' \t')
+    name = ''.join(pieces)
+    if not NAME.fullmatch(name) or (rest and rest[0] not in '(,'):
+        return None
+    return name, rest
+
+
 LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
 FLOW = {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
@@ -191,7 +215,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     method: Span | None = None
     units: list[Unit] = []
     header = Span(1, offset, offset)
-    name = ''
+    name = source_name = ''
     params: tuple[Parameter, ...] = ()
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
@@ -222,7 +246,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('invalid-fallthrough', ops[0].at)
         if method and not errors and (ops[-1].kind != 'return-method' or blocks):
             reject('method-fallthrough', method)
-        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method))
+        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
         symbols.private.clear()
         private.clear()
         single = None
@@ -258,7 +282,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
             return
         output = TEXT.get(key)
-        if method and (key in ('CALL', 'JUMP', 'RETURN', 'WAIT') or output in ('pause-line', 'default-pause-line')):
+        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT')
+                       or key in FORM_TRANSFERS or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
         if top and top.kind == 'select' and not top.has_case and key != 'CASE':
@@ -288,6 +313,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
 
         arg = arg.strip(' \t')
+        exact_target = None
+        if not author and key in FORM_TRANSFERS:
+            fixed = fixed_target(arg)
+            if not fixed:
+                reject('dynamic', at, State.LEGACY if arg else State.BLOCKED)
+                return
+            exact_target, rest = fixed
+            key = FORM_TRANSFERS[key]
+            arg = exact_target + rest
         if key in ('IF', 'SIF', 'ELSEIF'):
             if key == 'ELSEIF':
                 if not top or top.kind != 'if' or top.fallback:
@@ -383,7 +417,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not method:
                 raise Invalid('not-method')
             op = Op('return-method', expression(arg, symbols), at)
-        elif key in ('RETURN', 'CALL', 'JUMP'):
+        elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
             try:
                 if key == 'RETURN':
                     if not arg or (INTEGER.fullmatch(arg) and -(2**63) <= int(arg) < 2**63):
@@ -395,13 +429,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if not match:
                         raise Invalid('call-name')
                     args = tuple(expression(item, symbols, actual=True) for item in arguments(arg[match.end():]))
-                    op = Op(key.lower(), Call(match[0].casefold(), args), at)
+                    op = Op(key.lower(), Call(match[0].casefold(), args), at, exact_target)
             except Unsupported as exc:
-                reject('operands-' + str(exc), at, State.BLOCKED if author or key == 'JUMP' else State.LEGACY)
+                reject('operands-' + str(exc), at, State.BLOCKED if author or key.endswith('JUMP') else State.LEGACY)
                 return
-        elif not author and key in DYNAMIC and arg:
-            reject('dynamic', at, State.LEGACY)
-            return
         elif not author and line.startswith(('#', '[')):
             reject('directive', at, State.LEGACY)
             return
@@ -476,7 +507,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             params = ()
             label = (line[3:] if author else line[1:]).strip(' \t')
             match = NAME.match(label)
-            name = match[0].casefold() if match else ''
+            source_name = match[0] if match else ''
+            name = source_name.casefold()
             if not match:
                 reject('header', at)
             elif match.end() != len(label):
