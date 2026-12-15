@@ -18,6 +18,73 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0134_character_shared_and_exact_constant(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        header = source / 'garden.erh'
+        declarations = ('#DIMS CHARADATA SAVEDATA Petal, 3\n#DIM CHARADATA Dew, 2\n'
+                        '#DIM Plain, 2\n#DIM CONST 星×海 = 7\n')
+        header.write_text(declarations, encoding='utf-8')
+        entry = source / 'garden.erb'
+        entry.write_text('''@SYSTEM_TITLE
+#DIM Owner
+#DIM Leaf
+#DIMS Note
+Owner = ARG
+Leaf = 1
+Petal:Owner:Leaf = red;blue
+Note = %Petal:Owner:Leaf%
+SELECTCASE Petal:Owner:Leaf
+CASE "red;blue", "sun"
+PRINTFORML %Petal:Owner:Leaf%
+ENDSELECT
+Dew:Owner:Leaf = Choose(1)
+Petal:ARG:2 += "!"
+@Choose(ARG)
+#FUNCTION
+RETURNF 星×海 + ARG''', encoding='utf-8')
+        packet = json.loads(compile_pack(source, profile=profile))
+        self.assertEqual([(d['kind'], d['chara'], d['size'], d['save'], d['second']) for d in packet['shared']],
+                         [('str', True, 3, True, None), ('int', True, 2, False, None), ('int', False, 2, False, None)])
+        ops = packet['units'][0]['ops']
+        dest = ops[2]['value']['dest']
+        self.assertEqual((dest['type'], dest['bank']), ('Slot', 'Petal'))
+        self.assertEqual([i['value']['bank'].upper() for i in dest['indices']], ['OWNER', 'LEAF'])
+        self.assertEqual(ops[3]['value']['value']['fragments'], [dest])
+        self.assertEqual(ops[4]['value'], dest)
+        self.assertEqual(ops[6]['value']['fragments'], [dest])
+        self.assertEqual(packet['units'][1]['ops'][0]['value']['args'][0], 7)
+        build = Session().build(source, profile)
+        self.assertEqual(build.shared_header(), declarations.partition('#DIM CONST')[0])
+        (draft / header.name).write_text(build.shared_header(), encoding='utf-8')
+        (draft / 'garden.story').write_text(build.draft(entry.name), encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))
+        # The .story sorts after .erh, whereas .erb precedes it. Compare the
+        # referenced header, not the snapshot-relative source number.
+        def declarations_by_source(pack):
+            return [d | {'source': pack['sources'][d['source']]['path']} for d in pack['shared']]
+
+        self.assertEqual(declarations_by_source(other), declarations_by_source(packet))
+        for a, b in zip(packet['units'], other['units'], strict=True):
+            self.assertEqual([(v['kind'], v['value']) for v in a['ops']], [(v['kind'], v['value']) for v in b['ops']])
+        self.assertTrue(Session().build(source).files[entry.name][0].issues)
+        for bad in ('VARSET Dew', 'VARSET Petal, ""', 'ARRAYCOPY "Dew", "Plain"', 'SPLIT ARGS, ",", Petal',
+                    'ARRAYREMOVE Dew, 0, 1', 'RETURN Dew:0', 'RETURN Dew:0:0:1', 'RETURN Dew:1:2',
+                    'RETURN Petal:0:0', 'PRINTFORML %Petal:0%', 'PRINTFORML %petal:0:1%',
+                    'Petal:(RAND:2):1 = bad', 'FOR LOCAL, 0, 2, Dew:0:0\nNEXT',
+                    'RETURN 星×海岸', 'RETURN 星 × 海', 'RETURN 星×海(1)'):
+            entry.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+        entry.write_bytes(b'@SYSTEM_TITLE\nWAIT')
+        for conflict in ('#DIM CHARADATA Dew, 2', '#DIM CHARADATA ARG, 2', '#DIMS CHARADATA GETFONT, 2',
+                         '#DIM CHARADATA Other, 2, 2', '#DIM CONST 星×海 = 8'):
+            header.write_text(declarations + conflict, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=conflict):
+                compile_pack(source, profile=profile)
+
     def test_n0133_step_and_skip_display(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -138,7 +205,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.33', 22))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.34', 23))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -262,7 +329,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.33', 22))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.34', 23))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -306,7 +373,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.33', 22))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.34', 23))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -716,8 +783,8 @@ RETURNF ARG''', encoding='utf-8')
                            b'@Item5\nCSTR:(ARG:1):0 = %LastWord:1%\nCSTR:TARGET:0 += LOCALS\n'
                            b'RETURN STRCOUNT(LastWord:1,"!")')
         packet = json.loads(compile_pack(self.root, profile=profile))
-        self.assertEqual(packet['shared'], [dict(name='LastScore', kind='int', size=1, second=None, save=False, source=0, line=2),
-                                            dict(name='LastWord', kind='str', size=2, second=None, save=True, source=0, line=3)])
+        self.assertEqual(packet['shared'], [dict(name='LastScore', kind='int', size=1, second=None, chara=False, save=False, source=0, line=2),
+                                            dict(name='LastWord', kind='str', size=2, second=None, chara=False, save=True, source=0, line=3)])
         ops = packet['units'][0]['ops']
         self.assertEqual(ops[0]['value']['value']['type'], 'Choice')
         self.assertEqual(ops[1]['value']['dest'], dict(type='Slot', bank='LastWord', indices=[1]))
@@ -834,7 +901,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.33', 22))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.34', 23))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

@@ -46,7 +46,8 @@ namespace MinorShift.Emuera.GameProc
         private VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false, bool shared = false)
         {
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, !shared);
-            if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }, "shared bank");
+            if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }
+                                or UserDefinedCharaVariableToken { IsCharacterData: true, IsArray1D: true }, "shared bank");
             Require(token != null && (shared || Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
                     && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
             if (token.IsPrivate) Require(privateNames.Contains(bank), "private spelling");
@@ -116,7 +117,8 @@ namespace MinorShift.Emuera.GameProc
                 Require(shared || term.Identifier.IsPrivate || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
                         "string destination");
                 Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false }
-                        && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
+                        && term.Identifier.IsCharacterData == (bank == "CSTR" || term.Identifier is UserDefinedCharaVariableToken),
+                        "string capability");
             }
             return term;
         }
@@ -187,7 +189,9 @@ namespace MinorShift.Emuera.GameProc
                 "CHKFONT" => args.Length == 1 && args[0].IsString,
                 "CSVEXP" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
-                "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true }
+                "FINDELEMENT" => args[0] is VariableTerm { Identifier.IsCharacterData: false },
+                "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
+                               && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
                 "TOINT" => args.Length == 1 && args[0].GetEraType() == EraType.String,
                 "REPLACE" => args.Length == 3 && args.All(a => a.GetEraType() == EraType.String),

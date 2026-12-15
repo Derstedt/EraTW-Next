@@ -167,7 +167,8 @@ class Build:
 
     def shared_header(self) -> str:
         """Companion declarations for reimport of the complete editable draft set."""
-        return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ') + ('SAVEDATA ' if d.save else '')
+        return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ')
+                       + ('CHARADATA ' if d.chara else '') + ('SAVEDATA ' if d.save else '')
                        + f'{d.name}, {d.size}' + (f', {d.second}' if d.second is not None else '') + '\n'
                        for d in self.symbols.shared.values())
 

@@ -100,8 +100,8 @@ def interpolation_end(text: str, start: int, level: int = 0) -> int:
     raise Invalid('format-delimiter')
 
 
-def _expression_tokens(text: str) -> list[str]:
-    if '@"' not in text and r'\@' not in text and (':' not in text or text.isascii()):
+def _expression_tokens(text: str, symbols: Symbols) -> list[str]:
+    if '@"' not in text and r'\@' not in text and text.isascii():
         return TOKEN.findall(text)
     tokens = []
     pos = 0
@@ -109,9 +109,11 @@ def _expression_tokens(text: str) -> list[str]:
         if text.startswith(_FORM_START, match.start()):
             pos = _quoted_end(text, match.start())
             tokens.append(text[match.start():pos])
-        elif tokens and tokens[-1] == ':' and (word := _IDENTIFIER.match(text, match.start())):
-            # Only a subscript can consume a full CSV key. Never widen NAME,
-            # match a prefix, or combine tokens separated by whitespace.
+        elif (word := _IDENTIFIER.match(text, match.start())) and (
+                (tokens and tokens[-1] == ':') or
+                (word.end() > match.end() and symbols.constant(word[0]) is not None)):
+            # Consume a whole CSV subscript or an exact, proven constant. Keep
+            # the spelling until parsing; never splice its value into the text.
             tokens.append(word[0])
             pos = word.end()
         else:
@@ -450,16 +452,18 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Invalid('shared-type')
         if not indices:
             indices.append(0)
-        if shared.second is not None:
-            if len(indices) != 2:
+        if shared.chara or shared.second is not None:
+            if len(indices) != 2 or (shared.chara and shared.second is not None):
                 raise Invalid('shared-dimension')
-            for i, bound in enumerate((shared.size, shared.second)):
+            # Only the column has a declared length. The host resolves the
+            # current character at evaluation time; never flatten it to a row.
+            bounds = (2**31, shared.size) if shared.chara else (shared.size, shared.second)
+            for i, bound in enumerate(bounds):
                 axis = [indices[i]]
                 if not _declared_index(axis, bound, symbols):
                     raise Invalid('shared-index')
                 indices[i] = axis[0]
-            return Slot(shared.name, tuple(indices))
-        if not _declared_index(indices, shared.size, symbols):
+        elif not _declared_index(indices, shared.size, symbols):
             raise Invalid('shared-index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
@@ -489,7 +493,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False,
                author_condition: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
-    tokens = _expression_tokens(text) if symbols and symbols.native else TOKEN.findall(text)
+    tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
     canonical_only = False
     if len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
@@ -544,6 +548,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = Literal(_unquote(token))
         elif token.isascii() and token.isdigit():
             left = unsigned(token)
+        elif (symbols and symbols.native and not NAME.fullmatch(token)
+              and (literal := symbols.constant(token)) is not None):
+            # An ERH symbol containing punctuation is an integer operand only;
+            # it cannot become a label, method, assignment target or prefix.
+            left = literal
         elif NAME.fullmatch(token):
             key = token.upper()
             shared = symbols.shared.get(token) if symbols else None

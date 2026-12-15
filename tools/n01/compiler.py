@@ -15,8 +15,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 22
-COMPILER = 'n01.33'
+IR_VERSION = 23
+COMPILER = 'n01.34'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -365,6 +365,7 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
         raise Unsupported('for-step')
     if isinstance(step, Slot):
         if (is_text(step) or step.bank in CHAR_ARRAYS or step.bank == 'NO'
+                or (step.bank in symbols.shared and symbols.shared[step.bank].chara)
                 or any(type(i) is not int or not 0 <= i <= 2147483647 for i in step.indices)):
             raise Unsupported('for-step')
     elif type(step) is not int or not 0 < abs(step) < 2**63:
@@ -630,6 +631,8 @@ def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, st
     if write and name in symbols.const_text:
         raise Invalid('const-write')
     if name in symbols.shared:
+        if symbols.shared[name].chara:
+            raise Invalid('character-array')
         return name, symbols.shared[name].kind
     bank = name.upper()
     if bank in symbols.private_text:

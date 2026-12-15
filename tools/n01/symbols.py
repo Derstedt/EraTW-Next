@@ -233,15 +233,17 @@ class Shared:
     source: int
     line: int
     second: int | None = None
+    chara: bool = False
 
     @property
     def cells(self) -> int:
         return self.size * (self.second or 1)
 
 
-# A second dimension requires a non-persistent integer array. No override,
-# alias, initializer, character storage or conditional visibility is inferred.
-_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(SAVEDATA)[ \t]+)?([^\W\d]\w*)'
+# A character owner is a runtime axis, not a second declared dimension.
+# No implicit storage modifiers, initializer or conditional visibility.
+_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?)[ \t]+)?'
+                     r'([^\W\d]\w*)'
                      r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
 
 
@@ -448,16 +450,19 @@ class Symbols:
                 code = _header_code(' '.join(joined)).strip()
                 joined = None
             elif shared_ok and (decl := _SHARED.fullmatch(code)):
+                modifiers = (decl[2] or '').split()
                 name = decl[3]
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
-                if ((second is None or (decl[1] == 'DIM' and not decl[2] and second <= 65536
-                                        and size * second <= 8_000_000))
+                if (name.upper() not in _MODIFIERS
+                        and (second is None or (decl[1] == 'DIM' and not modifiers and second <= 65536
+                                                and size * second <= 8_000_000))
                         and size <= 65536 and len(name) <= 512 and name.casefold() == name.lower()
                         and all(ord(ch) <= 0xffff and (ch.isalpha() or ch.isdecimal() or ch == '_') for ch in name)):
                     # Binary save support is a native-loader requirement when this flag is set.
                     self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',
-                                               size, bool(decl[2]), source, row, second)
+                                               size, 'SAVEDATA' in modifiers, source, row, second,
+                                               chara='CHARADATA' in modifiers)
                     if strict and name.upper() in self.reserved:
                         raise ValueError(f'{path}:{row}: duplicate shared declaration')
                     self.reserved.add(name.upper())
