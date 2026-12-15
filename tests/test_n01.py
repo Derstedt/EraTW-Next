@@ -480,6 +480,49 @@ class NarrativeTests(unittest.TestCase):
             self.assertFalse(unit.ops)
             self.assertNotEqual(unit.state, State.GENERATED)
 
+    def test_archive_after_full_link(self):
+        from tools.n01.review import archive, input_id
+
+        self.write('0.erh', '; dependency')
+        self.write('a.erb', '@first\nWAIT')
+        self.write('b.erb', '@bad\nUNKNOWN\n@bad2\nUNKNOWN')
+        self.write('c.erb', '@caller\nCALL bad')
+        self.write('d.erb', '@late\nCALLFORM %target%')
+        self.write('e.erb', '@last\nRETURN 7')
+        build = self.session.build(self.root)
+        report = archive(build, input_id(build.manifest))
+        queues = report['queues']
+        self.assertEqual({k: [r['id'] for r in rows] for k, rows in queues.items()},
+                         {'GENERATED': [1, 5], 'BLOCKED': [2, 3], 'LEGACY': [4], 'DRAFT_FAILED': []})
+        self.assertEqual(report['by_reason']['BLOCKED'], {'unknown': [2], 'callee': [3]})
+        self.assertEqual(len(queues['BLOCKED'][0]['issues']), 2)
+        self.assertEqual(queues['BLOCKED'][1]['issues'][0]['via'], (2, 0))
+        last = queues['GENERATED'][-1]
+        self.assertEqual(last['draft'], '场景 last\n返回 7\n')
+        self.assertEqual(last['source'][0]['ops'], [(2, 6, 14)])
+        self.assertNotIn('b.erb', json.dumps(report))
+
+    def test_archive_refuses_drift_and_isolates_draft_failure(self):
+        from dataclasses import replace
+        from tools.n01.review import archive, input_id
+
+        self.write('a.erb', '@first\nWAIT')
+        self.write('b.erb', '@second\nWAIT')
+        self.write('c.erb', '@third\nWAIT')
+        build = self.session.build(self.root)
+        expected = input_id(build.manifest)
+        with patch.object(type(build), 'draft', side_effect=['one', ValueError(), 'three']):
+            queues = archive(build, expected)['queues']
+        self.assertEqual([r['id'] for r in queues['DRAFT_FAILED']], [1])
+        self.assertEqual([r['draft'] for r in queues['GENERATED']], ['one', 'three'])
+        for invalid in (replace(build, manifest=()), replace(build, manifest=build.manifest * 2),
+                        replace(build, files={'a.erb': build.files['a.erb']}), replace(build, ir_version=-1)):
+            with self.assertRaises(ValueError):
+                archive(invalid, expected)
+        self.write('0.csv', '0,changed')
+        with self.assertRaises(ValueError):
+            archive(self.session.build(self.root), expected)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')
