@@ -250,8 +250,11 @@ _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLA
 
 
 def is_text(value: Operand) -> bool:
+    if isinstance(value, Expr) and len(value.args) == 2:
+        if value.op == '*':
+            return is_text(value.args[0]) != is_text(value.args[1])
+        return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, ConditionalText))
-            or isinstance(value, Expr) and value.op == '+' and len(value.args) == 2 and is_text(value.args[0])
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
@@ -483,13 +486,21 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     return Slot(bank, tuple(indices))
 
 
-def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False) -> Operand:
+def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False,
+               author_condition: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
+    canonical_only = False
     if len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
                               or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
-        raise Unsupported('complexity')
+        # Drafts parenthesize every operator and spell out implicit indices.
+        # Give only canonical native guards a bounded punctuation allowance;
+        # the raw source budget and the wire depth limit do not change.
+        if (not author_condition or not symbols or not symbols.native or len(tokens) > 384
+                or sum(token not in ('(', ')', ':') for token in tokens) > 128):
+            raise Unsupported('complexity')
+        canonical_only = True
     tokens.append('')
     pos = 0
 
@@ -657,11 +668,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             operator = tokens[pos]
             pos += 1
             right = parse(LEVEL[operator] + 1)
-            if is_text(left) or is_text(right):
-                if not (is_text(left) and is_text(right)):
+            left_text, right_text = is_text(left), is_text(right)
+            if left_text != right_text:
+                # ff3ce7e MultStrInt evaluates both sides in source order, then checks
+                # 0 <= count < 10000. Do not swap operands, expand or fold here.
+                if operator != '*' or not (symbols and symbols.native):
                     raise Invalid('mixed-types')
-                # Ordered string comparisons require SCExpression; equality does not.
-                if operator not in ('==', '!=') and not (operator == '+' and symbols and symbols.native):
+            elif left_text and operator not in ('==', '!='):
+                # The native host applies SCExpression to ordered string comparisons.
+                if not (symbols and symbols.native and operator in ('+', '<', '<=', '>', '>=')):
                     raise Unsupported('string-operator')
             left = Expr(operator, (left, right))
         # ? and # both bind below logical operators. Do not fold either arm:
@@ -683,6 +698,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         raise Unsupported('trailing')
     if not actual and is_text(tree):
         raise Invalid('expected-integer')
+    if canonical_only and render(tree) != text:
+        raise Unsupported('complexity')
     return tree
 
 
@@ -883,6 +900,20 @@ class Format(NamedTuple):
         return ''.join(map(part, self.fragments))
 
 
+class Button(NamedTuple):
+    text: Operand
+    value: Operand
+
+    def render(self) -> str:
+        return f'{render(self.text)}, {render(self.value)}'
+
+
+class DataGroups(NamedTuple):
+    # One random choice per outer entry, never per line. Plain DATA stays literal.
+    groups: tuple[tuple[Format | str, ...], ...]
+    dest: Slot | None
+
+
 def dynamic_name(form: Format | str) -> bool:
     # The host requires a genuinely dynamic name, not just a constant expression.
     def runtime(value):
@@ -914,6 +945,12 @@ def calls(value):
         yield from calls(value.key)
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)
+    elif isinstance(value, Button):
+        yield from calls(value.text)
+        yield from calls(value.value)
+    elif isinstance(value, DataGroups):
+        yield from calls(value.dest)
+        yield from calls(value.groups)
     elif isinstance(value, FormMethod):
         yield from calls(value.form)
         yield from calls(value.args)
@@ -1076,7 +1113,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
-            elif symbols and symbols.native and any(c in body for c in '("+\\'):
+            elif symbols and symbols.native and any(c in body for c in '("+*\\'):
                 # Native percent fields are string expressions, not just method calls.
                 # Leave simple slots on the existing path (including CSV names).
                 value = expression(body, symbols, actual=True)

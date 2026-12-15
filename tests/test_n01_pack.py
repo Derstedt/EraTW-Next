@@ -18,6 +18,197 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0132_review_semicolon(self):
+        entry = self.root / 'scene.erb'
+        profile = Profile.native_rules()
+        for line in ('PRINTDATAW;FLAG:7\nDATA;Bloom\nENDDATA', 'PRINTDATA;FLAG:7\nDATA x\nENDDATA',
+                     'PRINTDATAL;FLAG:7\nDATA x\nENDDATA', 'PRINTDATA\nDATA;Bloom\nENDDATA',
+                     'PRINTDATA\nDATAFORM;{ARG}\nENDDATA', 'REUSELASTLINE;Bloom', 'PRINTFORMKW;Bloom'):
+            entry.write_text('@SYSTEM_TITLE\n' + line, encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'print-separator'):
+                compile_pack(self.root, profile=profile)
+        entry.write_bytes(b'@SYSTEM_TITLE\nREUSELASTLINE ;Bloom')
+        self.assertEqual(json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops'][0]['value'], ';Bloom')
+
+    def test_n0132_review_inactive(self):
+        from dataclasses import replace
+        from tools.n01.review import archive, input_id
+
+        profile = Profile.native_rules()
+        for key, value in (('a.erb', 1), ('b.erb', 2)):
+            (self.root / key).write_bytes(f'@Petal(ARG)\n#FUNCTION\nRETURNF {value}'.encode())
+        (self.root / 'entry.erb').write_bytes(b'@SYSTEM_TITLE\nRETURN Petal(0)')
+        session = Session()
+        baseline = session.build(self.root, profile)
+        pin = input_id(baseline.manifest)
+        self.assertNotIn('INACTIVE', archive(baseline, pin, profile)['queues'])
+        for i, selected in enumerate(('a.erb', 'b.erb')):
+            build = session.build(self.root, profile, method_source=selected)
+            report = archive(build, pin, build.profile)
+            self.assertEqual(report['queues']['INACTIVE'], [{'id': 1-i, 'reason': 'method-source', 'issues': []}])
+            self.assertNotIn('INERT', report['queues'])
+            self.assertEqual(report['inventory']['files']['INACTIVE'], 1)
+            self.assertEqual(sum(report['inventory']['units'].values()), 2)
+            with self.assertRaises(ValueError):
+                build.draft(build.manifest[1-i].path)
+            with self.assertRaises(ValueError):
+                archive(replace(build, inactive=None), pin, build.profile)
+            packet = json.loads(compile_pack(self.root, profile=profile, method_source=selected))
+            self.assertEqual([s['digest'] for s in packet['sources']], [s.digest for s in baseline.manifest])
+            self.assertEqual([u['source'] for u in packet['units']], [i, 2])
+
+    def test_n0132_native_output_and_inert(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile, session = Profile.native_rules(), Session()
+        note = source / 'a.erb'
+        note.write_bytes(b'; note')
+        with self.assertRaisesRegex(ValueError, 'SYSTEM_TITLE'):
+            compile_pack(source, profile=profile)
+        suffixes = ('C', 'LC', 'CK', 'LCK', 'CD', 'LCD', 'K', 'KL', 'KW')
+        outputs = ['PRINTFORM' + suffix + '  ;{ARG}' for suffix in suffixes]
+        entry = source / 'scene.erb'
+        entry.write_text('@SYSTEM_TITLE\n' + '\n'.join(outputs) + r"""
+REUSELASTLINE  x;{ARG}
+PRINTBUTTON "r,a", 5
+PRINTBUTTONC "green", "code"
+PRINTBUTTONLC "blue", Length()
+PRINTDATAW LOCAL:(ARG + 1)
+DATA %literal% {ARG};raw
+DATALIST
+DATAFORM {Length()}
+DATAFORM dawn\ndusk
+ENDLIST
+ENDDATA
+PRINTDATAL
+DATALIST
+DATAFORM one
+ENDLIST
+ENDDATA
+PRINTDATA
+DATA two
+ENDDATA
+@Length(ARG=4)
+#FUNCTION
+RETURNF ARG""", encoding='utf-8')
+        build = session.build(source, profile)
+        self.assertEqual(build.inert, {note.name: 'comments'})
+        self.assertEqual(build.files[note.name], ())
+        self.assertEqual(session.build(source, profile).reused, 2)
+        with self.assertRaises(ValueError):
+            build.draft(note.name)
+        world = json.loads(compile_pack(source, profile=profile))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.32', 21))
+        self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
+        ops = world['units'][0]['ops']
+        self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
+                         ['reuse-line', 'button', 'button-c', 'button-lc', 'data-groups-wait',
+                          'data-groups-line', 'data-groups'])
+        self.assertEqual(ops[0]['value']['fragments'][0], ' ;')
+        self.assertEqual(ops[9]['value']['fragments'][0], ' x;')
+        self.assertEqual(ops[12]['value']['value']['args'], [4])
+        groups = ops[13]['value']
+        self.assertEqual(groups['type'], 'DataGroups')
+        self.assertEqual(groups['groups'][0], ['%literal% {ARG};raw'])
+        self.assertEqual(groups['groups'][1][0]['fragments'][0]['args'], [4])
+        self.assertEqual(groups['groups'][1][1], {'type': 'Format', 'fragments': ['dawn\ndusk']})
+        self.assertEqual(groups['dest']['indices'][0]['type'], 'Index')
+        (draft / 'scene.story').write_text(build.draft(entry.name), encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+        note.write_bytes(b'@Live\nRETURN')
+        self.assertFalse(session.build(source, profile).inert)
+        for bad in ('PRINTBUTTON 1, 2', 'PRINTBUTTON "x"', 'PRINTDATAW\nDATALIST\nENDLIST\nENDDATA',
+                    'PRINTDATA\nDATALIST\nDATA x\nENDDATA', 'PRINTDATAL ARGS\nDATA a\nENDDATA',
+                    'PRINTDATA LOCAL:(RAND:3)\nDATA a\nENDDATA', 'SIF 1\nPRINTDATAW\nDATA a\nENDDATA',
+                    '@Bad\n#FUNCTION\nPRINTFORMKW a\nRETURNF 0'):
+            entry.write_text('@SYSTEM_TITLE\nWAIT\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
+    def test_n0132_call_form_domain_is_per_site(self):
+        source = self.root / 'scene.erb'
+        source.write_text('@One\nCALLFORMF Stem{ARG ? 3 # 7}()\n'
+                          '@Two\nCALLFORMF Stem{ARG}()\n@Three\nCALLFORMF Stem{ARG ? 1 # 2}()\n'
+                          '@Stem3\n#FUNCTION\nRETURNF 1\n@Stem7\n#FUNCTION\nRETURNF 2\n@Stem9\nWAIT',
+                          encoding='utf-8')
+        units = Session().build(self.root, Profile.native_rules()).files[source.name]
+        self.assertEqual(units[0].ops[0].kind, 'call-form-method')
+        self.assertEqual(units[1].issues[0].code, 'dispatch')
+        self.assertEqual(units[2].issues[0].code, 'unresolved-call')
+
+    def test_n0131_method_source_views(self):
+        from tools.n01.batch import main as inventory
+        from tools.n01.review import archive, input_id
+
+        root = self.root / 'source'
+        root.mkdir()
+        choices = ('L.erb', 'R.erb')
+        inputs = {'entry.erb': b'@SYSTEM_TITLE\nCALL West\nCALL East\nRETURN Score(1)',
+                  'limits.erh': b'#DIM CONST Bonus = 4'}
+        for name, local, number in zip(choices, ('West', 'East'), (3, 8)):
+            inputs[name] = (f'@Score(ARG)\r\n#FUNCTION\r\nRETURNF ARG + {number}\r\n'
+                            f'@Caption(ARG)\r\n#FUNCTIONS\r\nRETURNF "雨{number}"\r\n'
+                            f'@{local}\r\nPRINTFORML %Caption(Bonus)%\r\nRETURN').encode('utf-8-sig')
+        for name, raw in inputs.items():
+            (root / name).write_bytes(raw)
+        session, profile = Session(), Profile.native_rules()
+        receipts, packets = set(), set()
+        for selected in choices:
+            with patch.object(Path, 'read_bytes', autospec=True, side_effect=Path.read_bytes) as reads:
+                build = session.build(root, profile, method_source=selected)
+            self.assertCountEqual([call.args[0].name for call in reads.call_args_list], inputs.keys())
+            self.assertEqual(build.reused, 0)
+            self.assertEqual(session.build(root, profile, method_source=selected).reused, 3)
+            self.assertEqual({s.path: s.digest for s in build.manifest},
+                             {p: sha256(v).hexdigest() for p, v in inputs.items()})
+            report = archive(build, input_id(build.manifest), build.profile)
+            receipts.add(report['profile']['variants'])
+            self.assertEqual(len(report['queues']['GENERATED']), 3)
+            self.assertEqual(len(build.files[selected]), 3)
+            other = next(p for p in choices if p != selected)
+            self.assertEqual(len(build.files[other]), 1)
+            self.assertEqual(build.files[other][0].header.start, inputs[other].rindex(b'@'))
+            draft = self.root / selected[0]
+            draft.mkdir()
+            for path in build.files:
+                (draft / (path + '.story')).write_text(build.draft(path), encoding='utf-8')
+            original = compile_pack(root, profile=profile, method_source=selected)
+            packets.add(sha256(original).digest())
+            rebound = compile_pack(draft, drafts=True, profile=profile)
+            def semantic(packet):
+                return [(u['name'], u['returns'], [(o['kind'], o['value']) for o in u['ops']])
+                        for u in json.loads(packet)['units']]
+            self.assertEqual(semantic(original), semantic(rebound))
+        self.assertEqual((len(receipts), len(packets)), (2, 2))
+        self.assertTrue(session.build(root, profile).files['entry.erb'][0].issues)
+        for options in ({}, {'profile': profile, 'drafts': True}):
+            with self.assertRaises(ValueError):
+                compile_pack(root, method_source=choices[0], **options)
+        output = self.root / 'bundle.json'
+        for cli, args in ((inventory, []), (main, [str(output)])):
+            for second in choices:
+                argv = ['n01', str(root), *args, '--native-rules', '--method-source', choices[0],
+                        '--method-source=' + second]
+                log = io.StringIO()
+                with patch('sys.argv', argv), contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                    self.assertEqual(cli(), 2)
+                self.assertFalse(output.exists())
+                self.assertFalse(any(p in log.getvalue() for p in (*choices, str(root))))
+
+    def test_n0131_variant_path_boundary(self):
+        profile = Profile.native_rules()
+        for path, unit, n in (('east.erb', 'East', 2), ('west.erb', 'West', 5)):
+            (self.root / path).write_bytes(f'@Blossom(ARG)\n#FUNCTION\nRETURNF {n}\n@{unit}\nRETURN'.encode())
+        extra = 'side\u3000note.erb'
+        (self.root / extra).write_bytes(b'@SYSTEM_TITLE\nRETURN Blossom(1)')
+        packet = json.loads(compile_pack(self.root, profile=profile, method_source='east.erb'))
+        self.assertIn(extra, [s['path'] for s in packet['sources']])
+        (self.root / 'side note.erb').write_bytes(b'@Unused\nWAIT')
+        with self.assertRaisesRegex(ValueError, 'ambiguous source path'):
+            compile_pack(self.root, profile=profile, method_source='west.erb')
+
     def test_n0130_branch_exits_and_closed_try(self):
         profile = Profile.native_rules()
         source, draft = self.root / 'source', self.root / 'draft'
@@ -32,7 +223,7 @@ class NativePackTests(unittest.TestCase):
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.30', 20))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.32', 21))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -76,7 +267,7 @@ class NativePackTests(unittest.TestCase):
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.30', 20))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.32', 21))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -604,7 +795,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.30', 20))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.32', 21))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

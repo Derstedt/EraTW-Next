@@ -3,20 +3,20 @@ from __future__ import annotations
 
 import re
 from codecs import BOM_UTF8
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    CopyArray, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    Button, CopyArray, DataGroups, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 20
-COMPILER = 'n01.30'
+IR_VERSION = 21
+COMPILER = 'n01.32'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -87,7 +87,7 @@ class BitWrite(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | tuple[Format | str, ...] | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -147,6 +147,21 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
     for command, word in zip(('PRINTD', 'PRINTFORMD'), DEFAULT_OUTPUT[mode]):
         TEXT[command + suffix] = mode
         AUTHOR[word] = command + suffix
+# These operations carry native layout/wait flags and must not be split.
+FORM_OUTPUT = {'PRINTFORM' + suffix: 'format-' + suffix.lower()
+               for suffix in ('C', 'LC', 'CK', 'LCK', 'CD', 'LCD', 'K', 'KL', 'KW')}
+FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
+BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
+DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
+# A semicolon immediately after an opcode can be a command separator.
+# Reject it before strip_comment can turn an operand or raw body into a blank.
+PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys()
+                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA'})
+OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
+OUTPUT_WORDS.update({'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
+                     'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
+AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
+AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
 AUTHOR.update({'插值执行方法': 'CALLFORMF', '移除数组段': 'ARRAYREMOVE', '抛错': 'THROW',
@@ -214,6 +229,49 @@ class Block:
     has_case: bool = False
     counter: Slot | None = None
     text_selector: bool = False
+
+
+@dataclass
+class _PrintData:
+    kind: str
+    start: Span
+    dest: Slot | None
+    groups: list[tuple[Format | str, ...]] = field(default_factory=list)
+    current: list[Format | str] | None = None
+    rows: int = 0
+    simple: bool = True
+
+    def consume(self, key: str, arg: str, symbols: Symbols, author: bool) -> Op | None:
+        if key in ('DATA', 'DATAFORM') and self.rows < 65536:
+            # DATA is STR_NULLABLE, never feed its percent signs to the form lexer.
+            # Unlike raw PRINT, the host skips command whitespace for DATA rows.
+            if not author:
+                arg = arg.lstrip(' \t')
+                if arg.startswith(('\u3000', ';!;', ';#;')):
+                    raise Unsupported('print-data-body')
+                if arg.startswith(';'):
+                    arg = ''
+            item = formatted(arg, symbols) if key == 'DATAFORM' else arg
+            self.simple &= key == 'DATAFORM'
+            if self.current is None:
+                self.groups.append((item,))
+            else:
+                self.current.append(item)
+            self.rows += 1
+        elif key == 'DATALIST' and self.current is None and not arg.strip(' \t'):
+            self.current = []
+            self.simple = False
+        elif key == 'ENDLIST' and self.current and not arg.strip(' \t'):
+            self.groups.append(tuple(self.current))
+            self.current = None
+        elif key == 'ENDDATA' and self.groups and self.current is None and not arg.strip(' \t'):
+            if self.simple and self.dest is None and self.kind != 'data-groups-wait':
+                kind = 'print-data-line' if self.kind == 'data-groups-line' else 'print-data'
+                return Op(kind, tuple(group[0] for group in self.groups), self.start)
+            return Op(self.kind, DataGroups(tuple(self.groups), self.dest), self.start)
+        else:
+            raise Invalid('print-data-body')
+        return None
 
 
 def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum, ...]:
@@ -708,8 +766,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     skip: Span | None = None
     single: Span | None = None
     transfer: Span | None = None
-    data_block: tuple[str, Span] | None = None
-    choices: list[Format | str] = []
+    data_block: _PrintData | None = None
 
     def reject(code: str, at: Span, state: State = State.BLOCKED) -> None:
         if code not in errors or state > errors[code].state:
@@ -761,9 +818,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     def finish() -> None:
         nonlocal single, transfer, data_block
         if data_block:
-            reject('unclosed-print-data', data_block[1])
+            reject('unclosed-print-data', data_block.start)
             data_block = None
-            choices.clear()
         bind_parameter()
         if single:
             reject('dangling-sif', single)
@@ -828,16 +884,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
         if data_block:
-            if key == 'DATAFORM' and len(choices) < 65536:
-                choices.append(formatted(arg, symbols))
-            elif key == 'ENDDATA' and not arg.strip() and choices:
-                kind, start = data_block
+            completed = data_block.consume(key, arg, symbols, author)
+            if completed is not None:
                 if not errors:
-                    ops.append(Op(kind, tuple(choices), start))
+                    ops.append(completed)
                 data_block = None
-                choices.clear()
-            else:
-                raise Invalid('print-data-body')
             return
         if symbols.native and key in ('#LOCALSIZE', '#LOCALSSIZE'):
             number = arg.strip()
@@ -910,10 +961,28 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
-        if symbols.native and key in ('PRINTDATA', 'PRINTDATAL'):
-            if arg.strip() or method or single:
+        if symbols.native and key in DATA_OUTPUT:
+            if method or single:
                 raise Unsupported('print-data-header')
-            data_block = ('print-data-line' if key == 'PRINTDATAL' else 'print-data', at)
+            target = arg.strip(' \t')
+            dest = _write_slot(target, symbols) if target else None
+            data_block = _PrintData(DATA_OUTPUT[key], at, dest)
+            return
+        if symbols.native and key in FORM_OUTPUT:
+            if method and key == 'PRINTFORMKW':
+                raise Invalid('unsafe-method')
+            if not errors:
+                ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols), at))
+            return
+        if symbols.native and key in BUTTONS:
+            items = arguments(',' + arg)
+            if len(items) != 2:
+                raise Invalid('button-arity')
+            caption, value = (call_value(item, symbols) for item in items)
+            if not is_text(caption):
+                raise Invalid('button-caption')
+            if not errors:
+                ops.append(Op(BUTTONS[key], Button(caption, value), at))
             return
         if output:
             if 'FORM' in key:
@@ -1023,7 +1092,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 cond = Slot('FLAG', (aliases[arg],))
             else:
                 try:
-                    cond = expression(arg, symbols)
+                    cond = expression(arg, symbols, author_condition=author)
                 except Unsupported as exc:
                     state = State.LEGACY if key == 'IF' and not author else State.BLOCKED
                     reject('expression-' + str(exc), at, state)
@@ -1326,9 +1395,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
-            if (command not in TEXT and command != 'DRAWLINEFORM' and not (symbols.native and command == 'THROW') and not (data_block and command == 'DATAFORM')
+            if (command not in TEXT and command != 'DRAWLINEFORM'
+                    and not (symbols.native and (command == 'THROW' or command in FORM_OUTPUT))
+                    and not (data_block and command in ('DATA', 'DATAFORM'))
                     and not (text_set and text_set[3] == '=')):
-                if ';' in line and line.partition(';')[0].upper() in TEXT:
+                if ';' in command and command.partition(';')[0] in PRINT_SEPARATORS:
                     reject('print-separator', at)
                     continue
                 if ';!;' in line or ';#;' in line:

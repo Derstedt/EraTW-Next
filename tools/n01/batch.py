@@ -8,16 +8,19 @@ from bisect import bisect_left
 import stat
 from codecs import BOM_UTF8
 from collections import Counter, defaultdict, deque
-from dataclasses import asdict, dataclass, fields, is_dataclass, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
 from .aliases import resolve_aliases
-from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
+from .dispatch import may_name
+from .inert import INERT_REASONS, inert_reason
+from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Builtin, Call, CopyArray, Counted, Expr, Fill, Format, FormMethod, GetNum, Invalid, Literal, Method,
-                    NAME, PaddedLiteral, RemoveArray, SplitText, Store, TextMethod, TextStore, calls, is_text, render)
+from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormMethod, GetNum, Invalid, Literal, Method,
+                    LEVEL, NAME, PaddedLiteral, RemoveArray, Slot, SplitText, Store, TextMethod, TextStore,
+                    TOKEN, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,34 @@ class Source:
         return self.path.rsplit('.', 1)[-1].lower()
 
 
+def _draft_guard(value, minimum=1):
+    """Remove only redundant grouping in over-budget binary conditions.
+
+    Use the parser's left-associative precedence, including stricter binding
+    on the right. A bare one-dimensional bank denotes its zero cell. The
+    draft's structural comparison still rejects any change to the IR.
+    """
+    if isinstance(value, Slot) and value.indices == (0,):
+        return value.bank
+    if not isinstance(value, Expr) or len(value.args) != 2:
+        return render(value)
+    level = LEVEL[value.op]
+    left, right = value.args
+    text = f'{_draft_guard(left, level)} {value.op} {_draft_guard(right, level + 1)}'
+    return f'({text})' if level < minimum else text
+
+
+@dataclass(frozen=True)
+class InactiveSource:
+    selected: str
+    source: Source
+    view_digest: bytes
+
+    def identity(self) -> str:
+        key = self.selected.encode() + b'\0' + self.source.path.encode() + b'\0' + self.view_digest
+        return 'method-source:' + sha256(key).hexdigest()
+
+
 @dataclass(frozen=True)
 class Build:
     manifest: tuple[Source, ...]
@@ -80,14 +111,39 @@ class Build:
     symbols: Symbols
     ir_version: int = IR_VERSION
     compiler: str = COMPILER
+    inert: dict[str, str] = field(default_factory=dict)
+    inactive: InactiveSource | None = None
+
+    def check_inert(self) -> None:
+        empty = {path for path, units in self.files.items() if not units}
+        expected = set(self.inert)
+        skipped = self.inactive
+        if skipped is not None:
+            if (not isinstance(skipped, InactiveSource) or skipped.source not in self.manifest
+                    or skipped.source.path in expected or not self.files.get(skipped.selected)
+                    or skipped.identity() != self.profile.variants):
+                raise ValueError('invalid inactive evidence')
+            expected.add(skipped.source.path)
+        if (empty != expected or any(reason not in INERT_REASONS for reason in self.inert.values())
+                or empty and not self.profile.adapted):
+            raise ValueError('invalid inert evidence')
+        if empty and not empty <= {s.path for s in self.manifest if s.kind == 'erb' and s.digest}:
+            raise ValueError('invalid inert evidence')
 
     def summary(self) -> dict:
+        self.check_inert()
+
         def counts(states):
             totals = Counter(states)
             return {state.name: totals[state] for state in State}
 
         def inventory(sources):
             groups = [self.files[s.path] for s in sources if s.kind == 'erb']
+            file_votes = counts(max(u.state for u in group) for group in groups if group)
+            if inert_count := sum(s.path in self.inert for s in sources):
+                file_votes['INERT'] = inert_count
+            if self.inactive is not None and self.inactive.source in sources:
+                file_votes['INACTIVE'] = 1
             # Each code votes once per file. A sole diagnostic family may still
             # hide another failure once its syntax is understood.
             blockers = [{i.code for u in g for i in u.issues if i.state == State.BLOCKED} for g in groups]
@@ -99,7 +155,7 @@ class Build:
                 'erb': len(groups),
                 'erh': sum(s.kind == 'erh' for s in sources),
                 'csv': sum(s.kind == 'csv' for s in sources),
-                'files': counts(max(u.state for u in group) for group in groups),
+                'files': file_votes,
                 'units': counts(u.state for group in groups for u in group),
                 'adapted_method_returns': counts(u.state for g in groups for u in g if u.adapted_return),
                 'diagnostics': dict(Counter(i.code for g in groups for u in g for i in u.issues)),
@@ -118,7 +174,7 @@ class Build:
     def draft(self, path: str) -> str:
         """Produce an editable copy only for a wholly lowered item. Never patch its source."""
         group = self.files[path]
-        if any(u.state != State.GENERATED for u in group):
+        if not group or path in self.inert or any(u.state != State.GENERATED for u in group):
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'catch': '捕获', 'end-catch': '结束捕获',
@@ -158,6 +214,23 @@ class Build:
                         lines.append(f'{formatted} {value.render()}')
                     else:
                         lines.append(f'{plain} {value}')
+                elif isinstance(value, Button):
+                    lines.append(OUTPUT_WORDS[op.kind] + ' ' + value.render())
+                elif isinstance(value, DataGroups):
+                    lines.append(OUTPUT_WORDS[op.kind] + (' ' + value.dest.render() if value.dest else ''))
+                    for rows in value.groups:
+                        lines.append('候选组')
+                        for row in rows:
+                            if isinstance(row, str) and '\n' not in row and '\r' not in row:
+                                lines.append('原文候选 ' + row)
+                            else:
+                                form = row if isinstance(row, Format) else Format((row,))
+                                lines.append('候选 ' + form.render())
+                        lines.append('结束候选组')
+                    lines.append('结束随机输出')
+                elif op.kind in OUTPUT_WORDS:
+                    form = value if isinstance(value, Format) else Format((value,))
+                    lines.append(OUTPUT_WORDS[op.kind] + ' ' + form.render())
                 elif op.kind in ('try-form', 'try-catch-form'):
                     word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
                     lines.append(word + ' ' + value.render())
@@ -216,7 +289,11 @@ class Build:
                 elif op.kind == 'case':
                     lines.append('取值 ' + ', '.join(render(v) if isinstance(v, (Literal, GetNum)) else str(v) for v in value))
                 elif op.kind in terms:
-                    lines.append(f'{terms[op.kind]} {render(value)}')
+                    text = render(value)
+                    if (self.profile.adapted and op.kind in ('if', 'elseif') and isinstance(value, Expr)
+                            and len(TOKEN.findall(text)) > 128):
+                        text = _draft_guard(value)
+                    lines.append(f'{terms[op.kind]} {text}')
                 elif op.kind != 'newline':
                     lines.append(simple[op.kind])
         text = '\n'.join(lines) + '\n'
@@ -415,15 +492,21 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             exact = _template(op.value.form, exact=True)
             if exact not in exact_templates:
                 original = []
+                spellings = {}
                 for name in candidates:
                     locations = names.get(name, ())
                     if package.labels[name] != 1 or len(locations) != 1:
                         fail(loc, Issue('dynamic-coverage', op.at))
                         return
                     path, slot = locations[0]
-                    original.append((files[path][slot].source_name, name))
-                exact_templates[exact] = tuple(_candidates(exact, sorted(original)))
-            candidates = exact_templates[exact]
+                    spellings[name] = files[path][slot].source_name
+                    original.append((spellings[name], name))
+                exact_templates[exact] = tuple((name, spellings[name])
+                                               for name in _candidates(exact, sorted(original)))
+            # The cached envelope has already passed whole-package uniqueness
+            # and ordinal spelling checks. The form's value domain is site-local.
+            candidates = tuple(name for name, spelling in exact_templates[exact]
+                               if may_name(op.value.form, spelling))
             if not candidates:
                 fail(loc, Issue('unresolved-call', op.at))
                 return
@@ -522,7 +605,12 @@ class Session:
         self._cache: dict[Source, tuple[Unit, ...]] = {}
 
     def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False,
-              native: bool = False) -> Build:
+              native: bool = False, method_source: str | None = None) -> Build:
+        selecting = method_source is not None
+        if selecting and (not profile.adapted or drafts or type(method_source) is not str or not method_source):
+            raise ValueError('method source requires native rules and ERB input')
+        if profile.variants.startswith('method-source:'):
+            raise ValueError('method selection requires an explicit source, not a previous receipt')
         aliases = dict(profile.aliases)
         if (len(aliases) != len(profile.aliases) or len(set(aliases.values())) != len(aliases)
                 or any(not k or k != k.strip() or not k.isprintable() or type(v) is not int
@@ -531,19 +619,29 @@ class Session:
         if not root.is_dir():
             raise ValueError('directory required')
         # Freeze the full list and read each selected file once, before parsing any unit.
-        paths = enumerate_inputs(root, drafts or native)
-        if native:
+        paths = enumerate_inputs(root, drafts or native or selecting)
+        if selecting:
+            from .variants import method_path_key, select_methods
+        if native or selecting:
             excluded = '.erb' if drafts else '.story'
             seen = set()
             for path in paths:
                 name = path.relative_to(root).as_posix()
                 if path.suffix.lower() == excluded:
                     raise ValueError(f'{name}:1: wrong source mode')
-                if (name.casefold() in seen or not name.isprintable() or '\\' in name or ':' in name
-                        or any(part.endswith((' ', '.')) for part in name.split('/'))):
-                    raise ValueError(f'{name!r}:1: ambiguous source path')
-                seen.add(name.casefold())
+                if selecting and path.suffix.lower() == '.erb':
+                    path_key = method_path_key(name)
+                else:
+                    if (not name.isprintable() or '\\' in name or ':' in name
+                            or any(part.endswith((' ', '.')) for part in name.split('/'))):
+                        raise ValueError(f'{name!r}:1: ambiguous source path')
+                    path_key = name.casefold()
+                if path_key in seen:
+                    raise ValueError('ambiguous source path')
+                seen.add(path_key)
         snapshot: dict[Source, bytes | None] = {}
+        inert: dict[str, str] = {}
+        skipped = None
         package = PackageNames() if profile.adapted else None
         symbols = Symbols(native=profile.adapted, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
@@ -553,23 +651,54 @@ class Session:
             try:
                 raw = path.read_bytes()
             except OSError:
-                if native:
+                if native or selecting:
                     raise ValueError(f'{name}:1: unreadable input') from None
                 snapshot[Source(name, None, 'unreadable')] = None
                 conflicts.update(BUILTINS)
                 if package is not None:
                     package.opaque = True
                 continue
-            if path.suffix.lower() != '.csv':
-                conflicts.update(builtin_conflicts(raw, package, erb=path.suffix.lower() == '.erb'))
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
-            dependency = path.suffix.lower() in ('.csv', '.erh')
-            if path.suffix.lower() == '.erh':
-                symbols.header(name, raw, strict=native, source=len(snapshot))
-            elif path.suffix.lower() == '.csv':
-                symbols.table(name, raw, strict=native)
             src = Source(name, sha256(raw).hexdigest(), encoding)
-            snapshot[src] = None if dependency else raw
+            snapshot[src] = raw
+            # A method selection can remove all active definitions from a file.
+            # That is not evidence of an inert original. Certify before masking.
+            if profile.adapted and src.kind == 'erb' and (reason := inert_reason(raw)) is not None:
+                inert[name] = reason
+        if selecting:
+            # Selection precedes *all* name discovery. Only the byte view changes;
+            # the original manifest, source ordinals and byte offsets never do.
+            inputs = {s.path: raw for s, raw in snapshot.items() if s.kind == 'erb' and raw is not None}
+            if method_source not in inputs or profile.variants != 'unknown':
+                raise ValueError('invalid or conflicting method source')
+            view = select_methods(inputs, method_source)
+            masked = [s for s in snapshot if s.kind == 'erb' and view.get(s.path) != snapshot[s]]
+            if view.keys() != inputs.keys() or len(masked) != 1 or masked[0].path == method_source:
+                raise ValueError('expected one inactive method source')
+            inactive = masked[0]
+            data = view[inactive.path]
+            if len(data) != len(snapshot[inactive]):
+                raise ValueError('method selection changed source offsets')
+            snapshot[inactive] = data
+            # A change in another file may move the masked ranges of an otherwise
+            # unchanged source. Include the effective mask in the cache key too.
+            receipt = InactiveSource(method_source, inactive, sha256(data).digest())
+            profile = replace(profile, variants=receipt.identity())
+            # Only the selector-proved peer may have no labels left. An inert
+            # original or any unexplained active content is not such a peer.
+            if inactive.path not in inert and inert_reason(data) in ('blank', 'comments'):
+                skipped = receipt
+        for ordinal, (src, raw) in enumerate(snapshot.items()):
+            if raw is None or src.path in inert:
+                continue
+            if src.kind != 'csv':
+                conflicts.update(builtin_conflicts(raw, package, erb=src.kind == 'erb'))
+            if src.kind == 'erh':
+                symbols.header(src.path, raw, strict=native, source=ordinal)
+            elif src.kind == 'csv':
+                symbols.table(src.path, raw, strict=native)
+            if src.kind in ('erh', 'csv'):
+                snapshot[src] = None
         for token in list(symbols.constants):
             if token.upper() in SYSTEM_VARIABLES or token.upper() in PRIVATE_RESERVED:
                 definition = symbols.constants.pop(token)
@@ -609,7 +738,10 @@ class Session:
         for src, data in snapshot.items():
             if src.kind not in ('erb', 'story'):
                 continue
-            if data is None:
+            if src.path in inert or (skipped is not None and src == skipped.source):
+                units = ()
+                hits += int(src in previous)
+            elif data is None:
                 pos = Span(1, 0, 0)
                 units = (Unit('', pos, (), (Issue('read', pos),)),)
             elif src in previous:
@@ -622,7 +754,8 @@ class Session:
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
-        result = Build(tuple(snapshot), profile, linked, hits, symbols)
+        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=skipped)
+        result.check_inert()
         self._context, self._cache = context, fresh
         return result
 
@@ -631,10 +764,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--native-rules', action='store_true')
+    parser.add_argument('--method-source', action='append', help='One exact relative ERB path (native import only)')
     args = parser.parse_args()
     try:
+        # Unpack exactly one choice; never let a later option override the first.
+        method_source, = args.method_source or (None,)
         profile = Profile.native_rules() if args.native_rules else Profile()
-        report = Session().build(args.root, profile).summary()
+        report = Session().build(args.root, profile, method_source=method_source).summary()
     except (OSError, ValueError):
         print('inventory unavailable')
         return 2

@@ -29,13 +29,29 @@ def archive(build: Build, expected: str, profile: Profile = Profile()) -> dict:
             or build.compiler != COMPILER or build.ir_version != IR_VERSION):
         raise ValueError('build identity mismatch')
     ids = {s.path: i for i, s in enumerate(build.manifest) if s.kind == 'erb'}
-    if not ids or ids.keys() != build.files.keys() or not all(build.files.values()):
+    if not ids or ids.keys() != build.files.keys():
         raise ValueError('incomplete build')
-
+    # Session classifies the original bytes before variant masking. Reject
+    # malformed records before summary() checks exact empty-group membership,
+    # native ERB provenance and the allowed reasons via Build.check_inert().
+    inert = build.inert
+    if (not isinstance(inert, dict) or any(type(reason) is not str for reason in inert.values())
+            or any(not isinstance(group, tuple) for group in build.files.values())):
+        raise ValueError('invalid inert evidence')
     inventory = build.summary()['inventory']
     queues = {state.name: [] for state in State}
     queues['DRAFT_FAILED'] = []
+    if inert:
+        queues['INERT'] = []
+    if build.inactive is not None:
+        queues['INACTIVE'] = []
     for path, ordinal in ids.items():
+        if build.inactive is not None and path == build.inactive.source.path:
+            queues['INACTIVE'].append({'id': ordinal, 'reason': 'method-source', 'issues': []})
+            continue
+        if path in inert:
+            queues['INERT'].append({'id': ordinal, 'reason': inert[path], 'issues': []})
+            continue
         group = build.files[path]
         state = max(u.state for u in group)
         bucket = state.name

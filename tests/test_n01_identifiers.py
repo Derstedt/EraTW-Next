@@ -46,6 +46,36 @@ class IdentifierTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Symbols().header('legacy.erh', b'#DIM CONST Wave = Tide', strict=True)
 
+    def test_native_decimal_case_symbols(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.n01.batch import Profile, Session
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            header = root / 'flags.erh'
+            raw = '#DIM CONST 岸・北 = 7\n#DIM CONST 岸×南 = 9'
+            header.write_bytes(raw.encode())
+            (root / 'probe.erb').write_bytes('@Probe\nSELECTCASE ARG\nCASE 岸・北, 岸×南\nRETURN 1\nENDSELECT'.encode())
+            session = Session()
+            profile = Profile.native_rules()
+            build = session.build(root, profile=profile, native=True)
+            self.assertIn('取值 7, 9', build.draft('probe.erb'))
+            self.assertEqual(build.symbols.constants['岸×南'], ('flags.erh', 2, 9))
+            for word in ('岸', '南', '岸·北', '岸×南端'):
+                self.assertIsNone(build.symbols.constant(word))
+            self.assertFalse(session.build(root).files['probe.erb'][0].ops)
+            self.assertEqual(session.build(root, profile=profile, native=True).reused, 0)
+            header.write_bytes(raw.replace('= 9', '= 0').encode())
+            changed = session.build(root, profile=profile, native=True)
+            self.assertEqual(changed.reused, 0)
+            self.assertIn('取值 7, 0', changed.draft('probe.erb'))
+            for bad in ('岸\u200b×南 = 9', '岸 ×南 = 9', '岸+南 = 9', '岸×南 = 0x9', '岸×南 = 1p3',
+                        '岸×南 = 9223372036854775808', '岸×南 = 9\n#DIM CONST 岸×南 = 9', 'ITEMPRICE = 9'):
+                header.write_bytes(raw.replace('岸×南 = 9', bad).encode())
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    session.build(root, profile=profile, native=True)
+
     def test_exact_csv_keys(self):
         symbols = Symbols(native=True)
         raw = '1,雾（晨）\n2,潮・岸\n3,潮·岸\n4,风+雪\n5,潮・岸\n6,\n7,海　风'.encode()

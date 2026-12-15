@@ -50,8 +50,10 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
     return result
 
 
-def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile()) -> bytes:
-    build = Session().build(root, profile, drafts=drafts, native=True)
+def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile(),
+                 method_source: str | None = None) -> bytes:
+    build = Session().build(root, profile, drafts=drafts, native=True, method_source=method_source)
+    build.check_inert()
     # Native builds already enforce printable, unique paths. Only direct CSV
     # children can be resolved by the runtime; never flatten nested tables.
     for source in build.manifest:
@@ -72,6 +74,8 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
     origins = {}
     placeholders = {}
     for index, source in enumerate(build.manifest):
+        if source.path in build.inert or (build.inactive is not None and source == build.inactive.source):
+            continue  # Still present in sources, never a callable unit or origin.
         for unit in build.files.get(source.path, ()):
             if unit.issues:
                 issue = unit.issues[0]
@@ -142,14 +146,19 @@ def main() -> int:
     parser.add_argument('output', type=Path)
     parser.add_argument('--drafts', action='store_true')
     parser.add_argument('--native-rules', action='store_true')
+    parser.add_argument('--method-source', action='append', help='One exact relative ERB path (native import only)')
     args = parser.parse_args()
     try:
+        # Unpack exactly one choice; never let a later option override the first.
+        method_source, = args.method_source or (None,)
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
         profile = Profile.native_rules() if args.native_rules else Profile()
-        _publish(args.output, compile_pack(args.root, drafts=args.drafts, profile=profile))
+        data = compile_pack(args.root, drafts=args.drafts, profile=profile, method_source=method_source)
+        _publish(args.output, data)
     except (ValueError, OSError, RecursionError) as exc:
-        print(f'N01: pack failed: {exc}', file=sys.stderr)
+        message = 'invalid method selection or package' if args.method_source else str(exc)
+        print(f'N01: pack failed: {message}', file=sys.stderr)
         return 2
     return 0
 

@@ -727,6 +727,26 @@ class NarrativeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rejected.draft('style.erb')
 
+    def test_n0131_canonical_condition_budget(self):
+        profile = Profile.native_rules()
+        # 27 tests fit as source, but the renderer adds 53 pairs of parentheses.
+        guard = ' && '.join('ARG == 1' for _ in range(27))
+        self.write('gate.erb', f'@Gate(ARG)\n#FUNCTION\nIF {guard}\nRETURNF 1\nENDIF\nRETURNF 0')
+        build = self.session.build(self.root, profile)
+        draft = build.draft('gate.erb')
+        self.assertEqual(draft.count('=='), 27)
+        self.write('copy/gate.story', draft)
+        self.assertEqual(self.session.build(self.root / 'copy', profile, drafts=True).draft('gate.story'), draft)
+        from tools.n01.terms import render
+        compact = draft.split('若式 ', 1)[1].splitlines()[0]
+        verbose = render(build.files['gate.erb'][0].ops[0].value)
+        self.assertLess(len(compact), len(verbose))
+        self.write('gate.erb', f'@Gate\nIF {verbose}\nWAIT\nENDIF')
+        self.assertEqual(self.session.build(self.root, profile).files['gate.erb'][0].issues[0].code,
+                         'expression-complexity')
+        self.write('copy/gate.story', draft.replace(compact, '(' + verbose + ')'))
+        self.assertFalse(self.session.build(self.root / 'copy', profile, drafts=True).files['gate.story'][0].ops)
+
     def test_n0130_exact_table_subscript(self):
         profile = Profile.native_rules()
         table = '1,潮\n2,潮・岸\n3,潮·岸\n4,岸'

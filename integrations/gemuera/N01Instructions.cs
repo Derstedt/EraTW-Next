@@ -233,6 +233,18 @@ internal sealed partial class ErbLoader
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
                 case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
+                case "format-c": case "format-lc": case "format-ck": case "format-lck": case "format-cd": case "format-lcd":
+                case "format-k": case "format-kl": case "format-kw":
+                    // Keep column alignment, kana conversion, color scope and wait on the native instruction.
+                    Emit("PRINTFORM" + kind[7..].ToUpperInvariant(), new ExpressionArgument(Form(v))); break;
+                case "reuse-line": Emit("REUSELASTLINE", new ExpressionArgument(Form(v))); break;
+                case "button": case "button-c": case "button-lc":
+                    Typed(v, "Button", "text", "value");
+                    var caption = Operand(v.GetProperty("text"));
+                    var word = Operand(v.GetProperty("value"));
+                    Require(caption.IsString && (word.IsInteger || word.IsString), "button type");
+                    Emit(kind switch { "button" => "PRINTBUTTON", "button-c" => "PRINTBUTTONC", _ => "PRINTBUTTONLC" },
+                        new SpButtonArgument(caption, word)); break;
                 case "set-font": case "print-string": case "print-string-line": case "print-string-wait":
                     var text = Operand(v);
                     Require(text.IsString, "string operand");
@@ -241,10 +253,30 @@ internal sealed partial class ErbLoader
                         "print-string-line" => "PRINTSL", _ => "PRINTSW"
                     }, new ExpressionArgument(text)); break;
                 case "print-data": case "print-data-line":
-                    // nestCheck groups each DATAFORM separately. PRINTDATA owns the draw and newline.
+                    // Keep the original one-choice-per-DATAFORM encoding.
                     Require(!label.IsMethod, "print data in method");
                     Emit(kind == "print-data" ? "PRINTDATA" : "PRINTDATAL", new PrintDataArgument(null));
                     foreach (var choice in Items(v, 65536, 1)) Emit("DATAFORM", new ExpressionArgument(Form(choice)));
+                    Emit("ENDDATA", new VoidArgument()); break;
+                case "data-groups": case "data-groups-line": case "data-groups-wait":
+                    Require(!label.IsMethod, "print data in method");
+                    Typed(v, "DataGroups", "groups", "dest");
+                    J dest = v.GetProperty("dest");
+                    Emit(kind switch {
+                        "data-groups" => "PRINTDATA", "data-groups-line" => "PRINTDATAL", _ => "PRINTDATAW"
+                    }, new PrintDataArgument(Nil(dest) ? null : Slot(dest, write: true)));
+                    // nestCheck collects each list as one candidate. The native instruction draws
+                    // once, writes its zero-based index, then evaluates only that group's lines.
+                    int remaining = 65536;
+                    foreach (J group in Items(v.GetProperty("groups"), remaining, 1))
+                    {
+                        var rows = Items(group, remaining, 1);
+                        remaining -= rows.Length;
+                        if (rows.Length > 1) Emit("DATALIST", new VoidArgument());
+                        foreach (J row in rows)
+                            Emit(row.ValueKind == JsonValueKind.String ? "DATA" : "DATAFORM", new ExpressionArgument(Form(row)));
+                        if (rows.Length > 1) Emit("ENDLIST", new VoidArgument());
+                    }
                     Emit("ENDDATA", new VoidArgument()); break;
                 case "newline": Require(Nil(v)); Emit("PRINTL", new ExpressionArgument(new SingleTerm(""))); break;
                 case "default-text": Emit("PRINTFORMD", new ExpressionArgument(Form(v))); break;

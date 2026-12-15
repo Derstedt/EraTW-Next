@@ -261,7 +261,12 @@ namespace MinorShift.Emuera.GameProc
                             "~" => OperatorCode.BitNot, _ => throw Reject("unary operator")
                         }, args[0]);
                     }
-                    Require(args[0].GetEraType() == args[1].GetEraType() && (args[0].IsInteger || op is "+" or "==" or "!="), "binary type");
+                    Require((args[0].GetEraType(), args[1].GetEraType()) switch {
+                        (EraType.Integer, EraType.Integer) => true,
+                        (EraType.String, EraType.String) => op is "+" or "==" or "!=" or "<" or "<=" or ">" or ">=",
+                        (EraType.Integer, EraType.String) or (EraType.String, EraType.Integer) => op == "*",
+                        _ => false
+                    }, "binary type");
                     return OperatorMethodManager.ReduceBinaryTerm(Binary(op), args[0], args[1]);
                 default: throw Reject("unsupported operand");
             }

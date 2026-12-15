@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 import re
+import unicodedata
 from typing import NamedTuple
 
 
@@ -34,6 +35,11 @@ def _dependency_lines(path: str, raw: bytes, strict: bool) -> list[str] | None:
     return lines
 
 
+# LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): punctuation outside the
+# delimiter set belongs to the whole token, even for rejected declarations.
+_IDENTIFIER = re.compile(r'''[^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+''')
+
+
 # UserDefinedVariableData.Create: one literal initializer, no explicit size,
 # implies a one-element immutable integer array. Never evaluate ERH expressions.
 _CONSTANT = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*'
@@ -51,6 +57,23 @@ def _header_code(line: str) -> str:
 
 
 _ALIAS = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*([^\W\d]\w*)')
+
+
+# Only native decimal literals may extend the normal spelling with non-ASCII
+# punctuation or math symbols. No normalization, aliases or expression parsing.
+_SYMBOL_DECIMAL = re.compile(r'#DIM[ \t]+CONST[ \t]+(' + _IDENTIFIER.pattern + r')[ \t]*=[ \t]*(0|[1-9][0-9]{0,18})')
+
+
+def _symbol_name(name: str) -> bool:
+    if len(name) > 512 or name[0].isdigit() or name.startswith('_'):
+        return False
+    symbol = False
+    for ch in name:
+        if not ch.isascii() and unicodedata.category(ch) in ('Po', 'Sm'):
+            symbol = True
+        elif not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]', ch) or not ch.isalnum() and ch != '_':
+            return False
+    return symbol
 
 
 def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple[str, int | str]]:
@@ -83,6 +106,9 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
             value = 1 << int(m[2][2:]) if power else int(m[2], 0)
             if value < 2**63:
                 rows[row] = (name, value)
+        elif not joined and native and (m := _SYMBOL_DECIMAL.fullmatch(_header_code(text).rstrip(' \t'))):
+            if _symbol_name(m[1]) and int(m[2]) < 2**63:
+                rows[row] = (m[1], int(m[2]))
     return {} if joined else rows
 
 
@@ -177,10 +203,6 @@ PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TO
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
-# LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name
-# may contain non-ASCII punctuation. Keep its entire spelling as a possible
-# dispatch target, without widening either the IR identifier or method syntax.
-_IDENTIFIER = re.compile(r'''[^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+''')
 _PACKAGE_HEAD = re.compile(r'(?:@|场景[ \t])[ \t]*(' + _IDENTIFIER.pattern + ')')
 _DECL_HEAD = re.compile(r'(#(?:DIMS?F?|DEFINE|FUNCTION[SF]?(?:_REF)?)|私有(?:字符串)?)[ \t\u3000]+', re.I)
 _MODIFIERS = frozenset('CONST REF OUT STATIC DYNAMIC GLOBAL SAVEDATA CHARADATA'.split())

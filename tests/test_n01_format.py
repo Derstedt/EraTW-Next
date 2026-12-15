@@ -30,7 +30,47 @@ RETURNF FLAG:2
 '''
 
 
+REPETITION = '''@SYSTEM_TITLE
+LOCAL = 2
+LOCALS = xy
+PRINTFORML E_MIX:%LOCALS * LOCAL%:%LOCAL * LOCALS%:<%0 * LOCALS%>
+PRINTSL "E_ORDER:" + E_Number() * E_Word() + E_Word() * E_Number()
+PRINTFORML E_CHECK:{FLAG:7}:{LOCALS * 2 == "xyxy"}:{"a" < "b"}:{LOCAL * 3}
+WAIT
+RETURN 0
+@E_Number
+#FUNCTION
+FLAG:7 = FLAG:7 * 10 + 1
+RETURNF 2
+@E_Word
+#FUNCTIONS
+FLAG:7 = FLAG:7 * 10 + 2
+RETURNF "z"
+'''
+
+
 class NativeFormatTests(unittest.TestCase):
+    def test_native_repetition_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'repeat.erb').write_bytes(REPETITION.encode())
+            profile = Profile.native_rules()
+            before = json.loads(compile_pack(root, profile=profile))['units'][0]['ops']
+            draft = Session().build(root, profile).draft('repeat.erb')
+            drafts = root / 'drafts'
+            drafts.mkdir()
+            (drafts / 'repeat.story').write_bytes(draft.encode())
+            after = json.loads(compile_pack(drafts, profile=profile, drafts=True))['units'][0]['ops']
+            self.assertEqual([(o['kind'], o['value']) for o in before], [(o['kind'], o['value']) for o in after])
+            fields = before[2]['value']['fragments'][1::2]
+            self.assertEqual([v['op'] for v in fields], ['*', '*', '*'])
+            self.assertEqual([v['args'][0]['bank'] for v in fields[:2]], ['LOCALS', 'LOCAL'])
+        for bad in ('"x" + 2', '2 == "2"', '"x" * "y"', '"x" / 2'):
+            with self.subTest(bad=bad), self.assertRaises((Invalid, Unsupported)):
+                expression(bad, Symbols(native=True), actual=True)
+        with self.assertRaises(Invalid):
+            expression('2 * "x"', Symbols(), actual=True)
+
     def test_conditional_arguments_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

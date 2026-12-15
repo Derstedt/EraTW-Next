@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir20", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir21", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -186,8 +186,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.30"
-                        && root.GetProperty("ir").GetInt32() == 20, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.32"
+                        && root.GetProperty("ir").GetInt32() == 21, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -282,10 +282,12 @@ namespace MinorShift.Emuera.GameProc
                         if (line is GotoLabelLine) continue;
                         if (line is not InstructionLine op) throw Reject("invalid native line");
                         Require(!line.IsError && op.Argument != null, "native link");
-                        if (op.FunctionCode is FunctionCode.PRINTDATA or FunctionCode.PRINTDATAL)
-                            Require(op.JumpTo is InstructionLine { FunctionCode: FunctionCode.ENDDATA }
-                                    && op.dataList is { Count: > 0 } && op.dataList.All(group => group.Count == 1
-                                        && group[0].FunctionCode == FunctionCode.DATAFORM && group[0].Argument is ExpressionArgument), "print data link");
+                        if (op.FunctionCode is FunctionCode.PRINTDATA or FunctionCode.PRINTDATAL or FunctionCode.PRINTDATAW)
+                            Require(op.Argument is PrintDataArgument && op.JumpTo is InstructionLine { FunctionCode: FunctionCode.ENDDATA } end
+                                    && end.ParentLabelLine == label && op.dataList is { Count: > 0 }
+                                    && op.dataList.All(group => group.Count > 0 && group.All(row => row.ParentLabelLine == label
+                                        && row.FunctionCode is FunctionCode.DATA or FunctionCode.DATAFORM
+                                        && row.Argument is ExpressionArgument { Term.IsString: true })), "print data link");
                         if (op.FunctionCode == FunctionCode.GOTO)
                             Require(op.Argument.IsConst && op.JumpTo is GotoLabelLine anchor && anchor.ParentLabelLine == label
                                     && anchor.LabelName == op.Argument.ConstStr && anchor.NextLine is InstructionLine, "forward link");
