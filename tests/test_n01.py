@@ -46,6 +46,19 @@ class NarrativeTests(unittest.TestCase):
         missing = self.session.build(path.parent, drafts=True)
         self.assertEqual(missing.files['a.story'][0].issues[0].code, 'condition')
 
+    def test_debug_call_preserves_guard_and_location(self):
+        profile = Profile.native_rules()
+        self.write('capacity.erh', '#DIM CONST Petals = 4')
+        self.write('trace.erb', '@Garden\n#DIMS Notes, (Petals + 1)\n\t;#; CALLF CountPetals(Notes:4)\n'
+                   'VARSET RESULTS\n@CountPetals(ARGS)\n#FUNCTION\nRETURNF 1')
+        build = self.session.build(self.root, profile)
+        ops = build.files['trace.erb'][0].ops
+        self.assertEqual([(x.kind, x.at.line) for x in ops],
+                         [('debug-if', 3), ('call-method', 3), ('debug-end', 3), ('fill', 4)])
+        path = self.write('copy/trace.story', build.draft('trace.erb'))
+        rebound = self.session.build(path.parent, profile, drafts=True).files[path.name][0].ops
+        self.assertEqual([(o.kind, o.value) for o in ops], [(o.kind, o.value) for o in rebound])
+
     def test_one_vote_per_source_and_no_partial_unit(self):
         self.write('ERB/whole.ERB', '@A\nPRINTL private\n@B\nWAIT')
         self.write('ERB/mix.erb', '@C\nWAIT\n@D\nCALLFORM %target%')

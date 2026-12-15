@@ -16,10 +16,10 @@ from .aliases import resolve_aliases
 from .dispatch import may_name
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
+                       SYSTEM_VARIABLES, Issue, Op, PrivateMatrix, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormCall, FormMethod, GetNum, Invalid, Literal, Method,
-                    LEVEL, NAME, PaddedLiteral, RemoveArray, Slot, SplitText, Store, TextMethod, TextStore,
+                    LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
 
 
@@ -206,6 +206,8 @@ class Build:
                         mode = 'CONST'
                     suffix = ' = ' + ', '.join(f'"{v}"' for v in decl.initial) if decl.initial else ''
                     lines.append(f'私有字符串 {mode} {decl.name}, {decl.size}{suffix}')
+                elif isinstance(decl, PrivateMatrix):
+                    lines.append(f'私有 STATIC {decl.name}, {decl.size}, {decl.second}')
                 else:
                     if decl.dynamic and decl.initial:
                         raise ValueError('dynamic private initializer')
@@ -346,6 +348,29 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
                 raise ValueError('not a regular file')
             files.append(path)
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
+
+
+def _method_domain(unit: Unit, form: Format) -> Format:
+    """Link-only view of %private constant cell%{integer slot}; preserve the runtime form."""
+    if unit.issues or len(form.fragments) != 2:
+        return form
+    prefix, number = form.fragments
+    if (not isinstance(prefix, SharedTextSlot) or len(prefix.indices) != 1
+            or type(number) is not Slot or is_text(number)):
+        return form
+    index, = prefix.indices
+    key = prefix.bank.casefold()
+    matches = [d for d in unit.private if d.name.casefold() == key]
+    if len(matches) != 1 or any(p.dest.bank.casefold() == key for p in unit.params):
+        return form
+    decl, = matches
+    if (not isinstance(decl, PrivateText) or decl.name != prefix.bank or not decl.const or decl.dynamic
+            or type(index) is not int or not 0 <= index < decl.size or len(decl.initial) != decl.size):
+        return form
+    # Only identifier runs can be substituted into the template grammar. In
+    # particular, never reinterpret an initializer as a wildcard or padding.
+    text = decl.initial[index]
+    return Format((text, number)) if len(text) < 512 and NAME.fullmatch(text) else form
 
 
 def _template(form: Format, *, exact: bool = False) -> tuple[str, ...]:
@@ -506,7 +531,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             return
         method = isinstance(op.value, FormMethod)
         has_args = isinstance(op.value, (FormMethod, FormCall))
-        template = _template(op.value.form if has_args else op.value)
+        form = op.value.form if has_args else op.value
+        if method:
+            form = _method_domain(files[loc[0]][loc[1]], form)
+        template = _template(form)
         if template not in templates:
             templates[template] = tuple(_candidates(template, index_names))
         candidates = templates[template]
@@ -517,10 +545,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 if template not in procedure_guards:
                     procedure_guards[template] = tuple(s for k in candidates if k in repeated_procedures
                                                        for s in repeated_procedures[k])
-                if any(may_name(op.value.form, s) for s in procedure_guards[template]):
+                if any(may_name(form, s) for s in procedure_guards[template]):
                     fail(loc, Issue('dynamic-coverage', op.at))
                     return
-            exact = _template(op.value.form, exact=True)
+            exact = _template(form, exact=True)
             if exact not in exact_templates:
                 original = []
                 spellings = {}
@@ -539,7 +567,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # The cached envelope has already passed whole-package uniqueness
             # and ordinal spelling checks. The form's value domain is site-local.
             candidates = tuple(name for name, spelling in exact_templates[exact]
-                               if may_name(op.value.form, spelling))
+                               if may_name(form, spelling))
             if not candidates:
                 fail(loc, Issue('unresolved-call', op.at))
                 return
@@ -578,7 +606,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
                                'call-form-method'):
                     link_form(loc, op)
-                for call in calls(op.value):
+                # A character update binds its cell before its RHS. Visit each
+                # operand once, including methods nested in destination indices.
+                operands = (op.value.dest, op.value.value) if op.kind == 'character-update' else op.value
+                for call in calls(operands):
                     targets = names.get(call.name, [])
                     if len(targets) != 1:
                         fail(loc, Issue('unresolved-call', op.at))

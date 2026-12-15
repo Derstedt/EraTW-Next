@@ -77,6 +77,44 @@ class NativeFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_pack(root, profile=Profile.native_rules())
 
+    def test_private_search_end_hole_and_native_text(self):
+        from tools.n01.terms import render
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, draft = root / 'source', root / 'draft'
+            source.mkdir()
+            draft.mkdir()
+            profile = Profile.native_rules()
+            entry = source / 'garden.erb'
+            entry.write_bytes(b'@SYSTEM_TITLE\n#DIMS Petals, 8\n'
+                              b'LOCAL = FINDELEMENT(Petals, ESCAPE(ARGS), 1,, 0)\n'
+                              b'IF STRCOUNT(Petals:LOCAL, ESCAPE(ARGS))\n'
+                              b'PRINTFORM %TOFULL(MONEYSTR(LOCAL, "D2"))%:%MONEYSTR(ARG)%\nENDIF\n'
+                              b'RETURN FINDELEMENT(Petals, ARGS, 1,, 1)')
+            build = Session().build(source, profile)
+            story = build.draft(entry.name)
+            self.assertIn('FINDELEMENT(Petals:0, ESCAPE(ARGS:0), 1, , 0)', story)
+            (draft / 'garden.story').write_bytes(story.encode())
+            ops = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+            other = json.loads(compile_pack(draft, profile=profile, drafts=True))['units'][0]['ops']
+            search = ops[0]['value']['value']['args']
+            self.assertEqual((search[0]['bank'], search[1]['name']), ('Petals', 'ESCAPE'))
+            self.assertEqual(search[2:], [1, None, 0])
+            self.assertEqual(ops[-1]['value']['args'][2:], [1, None, 1])
+            self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+            symbols = Symbols(native=True, private={'PETALS': 8}, private_text={'PETALS': 'Petals'},
+                              builtins=build.symbols.builtins)
+            explicit = expression('FINDELEMENT(Petals, ARGS, 1, 0, 1)', symbols)
+            self.assertEqual(expression(render(explicit), symbols).args[3], 0)
+            for bad in ('FINDELEMENT(Petals:1, ARGS)', 'FINDELEMENT(Petals, 1)',
+                        'FINDELEMENT(Petals, ARGS,, 3, 1)', 'FINDELEMENT(Petals, ARGS, 1,,)',
+                        'FINDELEMENT(Petals, ARGS, 1,, ARGS)', 'FINDELEMENT(Petals, ARGS, 1,, 1, 0)',
+                        'MAX(1, 2, 3,, 5)', 'STRCOUNT(ARGS, 1)', 'ESCAPE(1)', 'TOFULL(1)',
+                        'MONEYSTR(ARGS)', 'MONEYSTR(1, 2)', 'MONEYSTR(1, "D", 2)'):
+                with self.assertRaises((Invalid, Unsupported), msg=bad):
+                    expression(bad, symbols, actual=True)
+
     def test_native_character_columns_and_csv_select(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

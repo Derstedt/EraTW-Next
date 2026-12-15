@@ -18,6 +18,41 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0139_bound_character_axes(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'delta.erb'
+        methods = ('\n@TideAxis(ARG, ARG:1=4)\n#FUNCTION\nRETURNF ARG + ARG:1'
+                   '\n@TideStep(ARG=2)\n#FUNCTION\nFLAG:1 += 1\nRETURNF ARG')
+        body = ('#DIM Grid, 26, 201\nEXP:PLAYER:(TideAxis(TideStep()) + 1) += 1\nEXP:(TideStep()):3 -= TideStep()\n'
+                'EXP:(TideStep()) += 2\nSTAIN:1 |= STAIN:ARG:2\nSTAIN:0:2 &= 7\nSTAIN:ARG:3 ^= 4\n'
+                'CFLAG:ARG:1 += TideStep()\nEXP:ARG:0 += TideStep()\nCFLAG:ARG:1 += 1\n'
+                'Grid:(LOCAL:1):(ARG:0) = 73\nRETURN Grid:(LOCAL:1):(ARG:0)')
+        entry.write_bytes(('@SYSTEM_TITLE\n' + body + methods).encode())
+        ops = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+        self.assertEqual([o['kind'] for o in ops], ['character-update'] * 8 + ['store', 'store', 'return'])
+        axis = ops[0]['value']['dest']['indices'][1]['value']['args'][0]
+        step = dict(type='Method', name='tidestep', args=[2], target=2)
+        self.assertEqual(axis, dict(type='Method', name='tideaxis', args=[step, 4], target=1))
+        self.assertEqual(ops[1]['value']['dest']['indices'][0]['value'], step)
+        self.assertEqual(ops[2]['value']['dest']['indices'][0], 'TARGET')
+        self.assertEqual([o['value']['operator'] for o in ops[3:6]], ['|=', '&=', '^='])
+        story = Session().build(source, profile).draft(entry.name)
+        (draft / 'delta.story').write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+        for bad in ('#DIM Grid, 2, 3\nRETURN Grid:1:3', '#DIM Grid, 2, 3\nRETURN Grid:(TideStep()):0',
+                    '#DIM Grid, 1001, 1000', '#DIM Grid, 2, 3\nVARSET Grid',
+                    'EXP:(TideStep()) = 1', 'EXP:(TideStep()) *= 1', 'TIMES EXP:(TideStep()), 1.0',
+                    'EXP:(CFLAG:TARGET:(TideStep())):0 += 1', 'EXP:0:(TideStep(CFLAG:TARGET:(TideStep()))) += 1',
+                    'EXP:(TideStep() + RAND:2) += 1', 'EXP:(TideStep(1,2)) += 1', 'FLAG:ARG |= 1',
+                    'STAIN:(TideStep()) |= 1', 'CFLAG:ARG:ARGS += TideStep()', 'FLAG:ARG += TideStep()'):
+            entry.write_bytes(('@SYSTEM_TITLE\n' + bad + methods).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0138_times_and_closed_for_exits(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -154,7 +189,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.38', 27))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.39', 28))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -387,7 +422,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.38', 27))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.39', 28))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -511,7 +546,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.38', 27))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.39', 28))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -555,7 +590,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.38', 27))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.39', 28))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1083,7 +1118,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.38', 27))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.39', 28))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

@@ -103,3 +103,49 @@ class DispatchTests(unittest.TestCase):
         # A missing nested method invalidates the selector and its caller.
         failed = bind({'chime.erb': units[:-1]}, package=package)['chime.erb']
         self.assertEqual([u.issues[0].code for u in failed], ['callee', 'unresolved-call'])
+
+    def test_callformf_private_prefix_is_a_site_local_proof(self):
+        raw = (b'@Fixed\n#DIMS CONST Stems, 2 = "Fog", "Iris"\nCALLFORMF %Stems:1%{ARG}(1)\n'
+               b'@Mutable\n#DIMS STATIC Stems = "Iris"\nCALLFORMF %Stems%{ARG}(1)\n'
+               b'@Indexed\n#DIMS CONST Stems, 2 = "Fog", "Iris"\nCALLFORMF %Stems:ARG%{ARG}(1)\n'
+               b'@Reachable\n#DIMS CONST Stems = "Fog"\nCALLFORMF %Stems%{ARG}(1)\n'
+               b'@Iris2(ARG)\n#FUNCTION\nRETURNF ARG\n@Fog9\nWAIT\n@Fog9\nWAIT')
+        package = PackageNames()
+        builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()))
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse([u.issues for u in units if u.issues])
+        linked = bind({'iris.erb': units}, package=package)['iris.erb']
+        self.assertEqual(linked[0].ops, units[0].ops)  # retain the original slot read
+        self.assertEqual([u.issues[0].code for u in linked[1:4]], ['dynamic-coverage'] * 3)
+        # A possible declaration with no Unit must still block the proven prefix.
+        builtin_conflicts(b'@Iris7\n#FUNCTION', package, erb=True)
+        partial = bind({'iris.erb': units}, package=package)['iris.erb']
+        self.assertEqual(partial[0].issues[0].code, 'dynamic-coverage')
+
+    def test_character_cell_methods_and_search_hole_round_trip(self):
+        raw = (b'@Entry\nCALL MixNotes\n@MixNotes\n#DIMS STATIC Hues, 2 = "sun", "sky"\n'
+               b'EXP:(PickOwner()):(PickAxis(, 3)) += 1\nEXP:TARGET:(PickAxis()) -= 2\n'
+               b'STAIN:TARGET:0 |= FINDELEMENT(Hues, ESCAPE(ARGS), 0,, MatchFlag())\n'
+               b'@PickOwner(ARG = 4)\n#FUNCTION\nRETURNF ARG\n'
+               b'@PickAxis(ARG = 5, ARG:1 = 8)\n#FUNCTION\nRETURNF ARG\n'
+               b'@MatchFlag(ARG = 1)\n#FUNCTION\nRETURNF ARG')
+        package = PackageNames()
+        package.builtins = BUILTINS - builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()), builtins=package.builtins)
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse([u.issues for u in units if u.issues])
+        linked = bind({'notes.erb': units}, package=package)
+        ops = linked['notes.erb'][1].ops
+        self.assertEqual([op.kind for op in ops], ['character-update'] * 3)
+        search = ops[2].value.value
+        self.assertIsNone(search.args[3])
+        self.assertEqual(search.args[4].args, (1,))
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('notes.erb')
+        self.assertIn('赋值 EXP:(pickowner(4)):(pickaxis(5, 3)) += 1\n', draft)
+        self.assertIn('赋值 EXP:TARGET:(pickaxis(5, 8)) -= 2\n', draft)
+        self.assertIn('赋值 STAIN:TARGET:0 |= FINDELEMENT(Hues:0, ESCAPE(ARGS:0)', draft)
+
+        # The only use of PickOwner is the destination of an AddConst update.
+        failed = bind({'notes.erb': units[:2] + units[3:]}, package=package)['notes.erb']
+        self.assertEqual([u.issues[0].code for u in failed[:2]], ['callee', 'unresolved-call'])

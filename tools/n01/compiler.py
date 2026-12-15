@@ -9,14 +9,14 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    Button, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 27
-COMPILER = 'n01.38'
+IR_VERSION = 28
+COMPILER = 'n01.39'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -64,6 +64,15 @@ class Private(NamedTuple):
     initial: tuple[int, ...] = ()
 
 
+class PrivateMatrix(NamedTuple):
+    name: str
+    size: int
+    dynamic: bool
+    at: Span
+    second: int
+    initial: tuple[int, ...] = ()
+
+
 class PrivateText(NamedTuple):
     name: str
     size: int
@@ -105,7 +114,7 @@ class Unit:
     issues: tuple[Issue, ...]
     params: tuple[Parameter, ...] = ()
 
-    private: tuple[Private | PrivateText, ...] = ()
+    private: tuple[Private | PrivateText | PrivateMatrix, ...] = ()
     method: Span | None = None
     source_name: str = ''
     returns: str | None = None
@@ -203,6 +212,7 @@ for _level in range(7):
     _PAREN = r'\((?:[^()\r\n]|' + _PAREN + r')*\)'
 _SUBS = r'(?::(?:\w+|' + _PAREN + r'))*'
 ASSIGN = re.compile(r'(\w+' + _SUBS + r')[ \t]*([+\-*/%]?=)(?!=)(.*)')
+_STAIN_UPDATE = re.compile(r'((?ai:STAIN)' + _SUBS + r')[ \t]*([|&^]=)(?!=)(.*)')
 TEXT_ASSIGN = re.compile(r'(\w+)(' + _SUBS + r")[ \t]*('=|\+=|=(?!=))(.*)")
 STEP = re.compile(r'(\w+' + _SUBS + r')[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
@@ -445,7 +455,8 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
-    if (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private) or not isinstance(dest.indices[0], int):
+    if (len(dest.indices) != 1 or (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private)
+            or not isinstance(dest.indices[0], int)):
         raise Unsupported('for-counter')
     raw = fields[3] if len(fields) == 4 else '1'
     if INTEGER.fullmatch(raw):
@@ -740,7 +751,19 @@ def _text_assignment(line: str, symbols: Symbols):
     return None
 
 
-def _write_slot(text: str, symbols: Symbols, *, string: bool = False) -> Slot:
+def _exp_axis(value: Operand) -> bool:
+    # Extend stable_index only for integer method calls. Preserve argument
+    # order and omissions for binding, but do not admit draws alongside them.
+    if type(value) is Method or isinstance(value, (Expr, Builtin)):
+        return all(arg is None or _exp_axis(arg) for arg in value.args)
+    # Nested slots still use VariableTerm's shared transporter; the outer
+    # update's per-frame cell cannot protect those indices from re-entry.
+    if isinstance(value, Choice):
+        return all(map(_exp_axis, (value.test, value.yes, value.no)))
+    return stable_index(value)
+
+
+def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: str | None = None) -> Slot:
     if '(' in text:
         if not symbols.native or not re.fullmatch(r'\w+' + _SUBS, text):
             raise Unsupported('computed-target')
@@ -753,10 +776,24 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False) -> Slot:
         raise Invalid('const-write')
     for index in target.indices:
         if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
-            raise Unsupported('unstable-index')
+            # Only an explicit EXP compound assignment may bind an integer
+            # method as an axis. Leave its entire argument tree on the slot.
+            if not (symbols.native and update in ('+=', '-=') and target.bank == 'EXP'
+                    and len(target.indices) == 2 and isinstance(index, Index) and _exp_axis(index.value)):
+                raise Unsupported('unstable-index')
         if isinstance(index, int) and not 0 <= index <= 2147483647:
             raise Invalid('destination-index')
     return target
+
+
+def _character_cell(dest: Slot) -> Slot:
+    if len(dest.indices) != 2 or any(isinstance(i, KeywordIndex) for i in dest.indices):
+        raise Unsupported('update-index')
+    # Index(0) and a bare 0 both become SingleTerm in the native loader.
+    indices = tuple(i.value if isinstance(i, Index) and type(i.value) is int else i for i in dest.indices)
+    if any(type(i) is int and not 0 <= i <= 2147483647 for i in indices):
+        raise Invalid('destination-index')
+    return dest._replace(indices=indices)
 
 
 def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
@@ -780,6 +817,8 @@ def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, st
             raise Invalid('private-spelling')
         return name, 'str'
     if bank in symbols.private:
+        if isinstance(symbols.private[bank], tuple):
+            raise Invalid('array-dimension')
         return bank_name(name, symbols.private_parameters), 'int'
     if bank not in symbols.reserved:
         if bank in TEXT_BANKS - {'CSTR'}:
@@ -910,7 +949,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     # Scope is file-local during compilation, and cleared at every header.
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), private_parameters=()) if symbols is not None else Symbols()
-    private: list[Private | PrivateText] = []
+    private: list[Private | PrivateText | PrivateMatrix] = []
     pure_body = True
     style_slots: set[str] = set()
     method: Span | None = None
@@ -949,7 +988,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 else:
                     decl = declared.get(bank)
                     text = isinstance(decl, PrivateText)
-                    if (not decl or decl.size != 1 or decl.initial or (not text and decl.dynamic)
+                    if (not decl or isinstance(decl, PrivateMatrix) or decl.size != 1 or decl.initial or (not text and decl.dynamic)
                             or (text and decl.const)):
                         reject('signature', header, State.BLOCKED if author else State.LEGACY)
                         return
@@ -1078,6 +1117,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
             if const:
                 left = left.split(None, 1)[1]
+            second = None
+            if symbols.native and not text_decl and not sep and left.count(',') == 2:
+                head, first, last = left.split(',')
+                # Both axes must resolve independently, without allocating storage
+                # or evaluating script expressions during import.
+                other = _private_dimension(f'{head},{last}', symbols)
+                if not other or not other[3]:
+                    raise Invalid('matrix-size')
+                second = int(other[3])
+                left = f'{head},{first}'
             dim = _private_dimension(left, symbols)
             if not dim:
                 reject('directive', at, State.BLOCKED if author else State.LEGACY)
@@ -1106,6 +1155,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
             spelling = bank_name(dim[2], pending)
+            if second is not None:
+                if (dynamic or size * second > 1_000_000 or bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
+                        or dim[2].casefold() in symbols.methods or len(spelling) > 512):
+                    raise Invalid('private-matrix')
+                symbols.private[bank] = (size, second)
+                private.append(PrivateMatrix(spelling, size, False, at, second))
+                return
             numbers: list[int] = []
             if sep:
                 if (dynamic or bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
@@ -1558,34 +1614,34 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         else:
             statement_text = arg if author else line
             assign = ASSIGN.fullmatch(statement_text)
+            if not assign and symbols.native:
+                assign = _STAIN_UPDATE.fullmatch(statement_text)
             step = STEP.fullmatch(statement_text)
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
             if step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
-                dest, operator, rhs = _write_slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
+                operator = assign[2]
+                dest = _write_slot(assign[1], symbols, update=operator)
+                rhs = expression(assign[3], symbols)
             else:
                 raise Invalid('assignment')
             kind = 'store'
-            if operator != '=' and any(isinstance(i, (str, Index, KeywordIndex)) for i in dest.indices):
+            if symbols.native and ((dest.bank == 'STAIN' and operator in ('|=', '&=', '^=')) or
+                                   (dest.bank == 'EXP' and operator in ('+=', '-=') and not stable_index(dest))):
+                # Bind the target once, including method axes even for an AddConst RHS.
+                dest = _character_cell(dest)
+                kind = 'character-update'
+            elif operator != '=' and any(isinstance(i, (str, Index, KeywordIndex)) for i in dest.indices):
                 # ff3ce7e ArgumentBuilder:1001-1020. AddConst evaluates indices
                 # once; a binary update can read them again after the RHS.
                 add_const = operator in ('+=', '-=') and isinstance(rhs, int) and rhs >= 0
                 if not add_const and not (symbols.native and stable_index(dest) and stable_index(rhs)):
-                    # Native adaptation: lock the character cell before the RHS.
-                    # _write_slot already proved stability; keyword lookup is not an integer index.
-                    if (not symbols.native or dest.bank not in ('SOURCE', 'BASE') or operator not in ('+=', '-=')
-                            or len(dest.indices) != 2 or any(isinstance(i, KeywordIndex) for i in dest.indices)):
+                    if not symbols.native or dest.bank not in ('SOURCE', 'BASE', 'CFLAG', 'EXP') or operator not in ('+=', '-='):
                         raise Unsupported('update-index')
-                    # The loader builds SingleTerm for Index(0), just like a bare 0.
-                    # Normalize only this new path so existing drafts keep their spelling.
-                    indices = tuple(i.value if isinstance(i, Index) and type(i.value) is int else i
-                                    for i in dest.indices)
-                    if any(type(i) is int and not 0 <= i <= 2147483647 for i in indices):
-                        raise Invalid('destination-index')
-                    dest = dest._replace(indices=indices)
-                    if not all(type(i) is int for i in indices):
+                    dest = _character_cell(dest)
+                    if not all(type(i) is int for i in dest.indices):
                         kind = 'character-update'
             op = Op(kind, Store(dest, rhs, operator), at)
         if not errors:
@@ -1633,6 +1689,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 opening = at
                 continue
         if not author:
+            # A complete debug-only CALLF is a guarded statement, not a comment.
+            # Reuse the existing block checks and keep the original byte span.
+            if (symbols.native and name and not skip and not data_block and not blocks and not single
+                    and not transfer and line.startswith(';#;')
+                    and re.match(r';#;[ \t]*CALLF[ \t]+', line, re.I | re.ASCII)
+                    and ';' not in line[3:] and '[[' not in line):
+                pure_body = False
+                try:
+                    statement('[IF_DEBUG]', at)
+                    try:
+                        statement(line[3:].strip(' \t'), at)
+                    finally:
+                        statement('[ENDIF]', at)
+                except (Invalid, Unsupported) as exc:
+                    reject(str(exc), at)
+                continue
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
                 line = resolve_conditional_renames(_numeric_condition(line, symbols), symbols)

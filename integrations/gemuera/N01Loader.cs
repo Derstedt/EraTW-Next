@@ -26,17 +26,22 @@ namespace MinorShift.Emuera.GameProc.Function
     internal sealed partial class FunctionIdentifier
     {
         // Bound IR only: do not register a command or change SET for other assignments.
-        internal static FunctionIdentifier N01FixedUpdate(bool subtract) =>
-            new("SET", FunctionCode.SET, new FixedUpdateInstruction(subtract), METHOD_SAFE);
+        internal static FunctionIdentifier N01FixedUpdate(OperatorCode op) =>
+            new("SET", FunctionCode.SET, new FixedUpdateInstruction(op), METHOD_SAFE);
 
-        private sealed class FixedUpdateInstruction(bool subtract) : AbstractInstruction
+        private sealed class FixedUpdateInstruction(OperatorCode op) : AbstractInstruction
         {
             public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state)
             {
                 var arg = (SpSetArgument)func.Argument;
-                // A method on the RHS may change TARGET or re-enter this very instruction.
-                // Keep the resolved cell and its old value local to this invocation.
-                var cell = arg.VariableDest.GetFixedVariableTerm(exm);
+                // GetFixedVariableTerm stages both indices on the original term. An EXP column
+                // method can re-enter this line, so capture the owner in this frame first.
+                var dest = arg.VariableDest;
+                var cell = dest.Identifier.Code == VariableCode.EXP
+                    ? new FixedVariableTerm(dest.Identifier) {
+                        Index1 = dest.GetElementInt(0, exm), Index2 = dest.GetElementInt(1, exm)
+                    }
+                    : dest.GetFixedVariableTerm(exm);
                 if (cell.IsString)
                 {
                     string prefix = cell.GetStrValue(exm);
@@ -46,7 +51,14 @@ namespace MinorShift.Emuera.GameProc.Function
                 }
                 long before = cell.GetIntValue(exm);
                 long delta = arg.Term.GetIntValue(exm);
-                cell.SetValue(subtract ? SafeArithmetic.SafeSubtract(before, delta) : SafeArithmetic.SafeAdd(before, delta), exm);
+                cell.SetValue(op switch {
+                    OperatorCode.Plus => SafeArithmetic.SafeAdd(before, delta),
+                    OperatorCode.Minus => SafeArithmetic.SafeSubtract(before, delta),
+                    OperatorCode.BitOr => before | delta,
+                    OperatorCode.BitAnd => before & delta,
+                    OperatorCode.BitXor => before ^ delta,
+                    _ => throw new InvalidOperationException("N01 fixed update operator")
+                }, exm);
             }
         }
     }
@@ -106,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir27", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir28", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -223,8 +235,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.38"
-                        && root.GetProperty("ir").GetInt32() == 27, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.39"
+                        && root.GetProperty("ir").GetInt32() == 28, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -396,24 +408,30 @@ namespace MinorShift.Emuera.GameProc
             foreach (var d in Items(unit.GetProperty("private"), 1024))
             {
                 bool text = d.GetProperty("type").ValueEquals("PrivateText");
+                bool matrix = d.GetProperty("type").ValueEquals("PrivateMatrix");
                 if (text) Typed(d, "PrivateText", "name", "size", "dynamic", "at", "initial", "const");
+                else if (matrix) Typed(d, "PrivateMatrix", "name", "size", "dynamic", "at", "second", "initial");
                 else Typed(d, "Private", "name", "size", "dynamic", "at", "initial");
                 Position(source, d.GetProperty("at"));
                 var name = Id(d.GetProperty("name"));
-                int size = Number(d.GetProperty("size"), text ? 65536 : 1000000, 1);
-                Require(!sharedNames.Contains(name) && locals.Add(name) && (cells += size) <= 8000000, "private limits");
+                int size = Number(d.GetProperty("size"), text ? 65536 : 1_000_000, 1);
+                // Bound the second axis before multiplying so neither the product nor the budget can wrap.
+                int second = matrix ? Number(d.GetProperty("second"), 1_000_000 / size, 1) : 1;
+                Require(!sharedNames.Contains(name) && locals.Add(name) && (cells += size * second) <= 8_000_000, "private limits");
                 bool isStatic = !d.GetProperty("dynamic").GetBoolean();
                 bool constant = text && d.GetProperty("const").GetBoolean();
                 Require(!constant || isStatic, "dynamic constant");
-                var initial = Items(d.GetProperty("initial"), isStatic ? size : 0, constant ? size : 0);
-                if (!text && isStatic && size == 1 && initial.Length == 0) privateNames.Add(name);
+                Require(!matrix || isStatic, "dynamic private matrix");
+                var initial = Items(d.GetProperty("initial"), isStatic && !matrix ? size : 0, constant ? size : 0);
+                if (!text && !matrix && isStatic && size == 1 && initial.Length == 0) privateNames.Add(name);
                 if (text && !constant && size == 1 && initial.Length == 0) textScalar.Add(name);
                 string error = "";
                 int severity = 0;
                 GlobalStatic.IdentifierDictionary.CheckUserPrivateVarName(ref error, ref severity, name.ToUpper());
                 Require(!Banks.Contains(name.ToUpperInvariant()) && severity == 0 && label.AddPrivateVariable(new UserDefinedVariableData {
                     Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = isStatic,
-                    Lengths = new[] { size }, TypeIsStr = text, Const = constant,
+                    Dimension = matrix ? 2 : 1, Lengths = matrix ? new[] { size, second } : new[] { size },
+                    TypeIsStr = text, Const = constant,
                     DefaultStr = text && initial.Length > 0 ? initial.Select(Text).ToArray() : null,
                     DefaultInt = !text && initial.Length > 0 ? initial.Select(n => n.GetInt64()).ToArray() : null
                 }), "private declaration");

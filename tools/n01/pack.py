@@ -10,7 +10,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from .batch import Profile, Session, same_body
-from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, Span
+from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, Span
 from .terms import Call, FormCall, FormMethod, Method, Slot
 
 
@@ -103,7 +103,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
             if cells > 8_000_000:
                 raise ValueError(f'{source.path}:{unit.header.line}: local limits')
             for decl in unit.private:
-                cells += decl.size
+                cells += decl.size * decl.second if isinstance(decl, PrivateMatrix) else decl.size
                 if cells > 8_000_000:
                     raise ValueError(f'{source.path}:{decl.at.line}: private limits')
                 if decl.name.upper() in SYSTEM_VARIABLES or decl.name.casefold().upper() in SYSTEM_VARIABLES:

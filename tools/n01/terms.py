@@ -214,7 +214,7 @@ class GetNum:
 @dataclass(frozen=True, slots=True)
 class Builtin:
     name: str
-    args: tuple[Operand, ...]
+    args: tuple[Operand | None, ...]  # Only FINDELEMENT's fourth argument may be absent.
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,9 +238,11 @@ class ConditionalText:
 
 Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
-_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT', 'CSVCALLNAME'})
-# ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
+_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
+                           'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL'})
+# ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
+    'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
@@ -265,8 +267,11 @@ def is_text(value: Operand) -> bool:
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
 
-def _builtin(name: str, args: tuple[Operand, ...], symbols: Symbols) -> Builtin:
-    kinds = ''.join('s' if is_text(arg) else 'i' for arg in args)
+def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
+    # FindElementMethod resolves an omitted end to the array length, not zero.
+    kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
+    if '-' in kinds and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
+        raise Invalid('builtin-arguments')
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
     elif name == 'FINDCHARA':
@@ -281,8 +286,10 @@ def _builtin(name: str, args: tuple[Operand, ...], symbols: Symbols) -> Builtin:
         valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot) and args[0].indices == (0,)
                  and args[0].bank.upper() in symbols.private and 's' not in kinds)
     elif name == 'FINDELEMENT':
-        valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot)
-                 and args[0].bank in _SEARCH_ARRAYS and args[0].indices == (0,)
+        valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot) and args[0].indices == (0,)
+                 and (args[0].bank in _SEARCH_ARRAYS
+                      or isinstance(args[0], SharedTextSlot)
+                      and symbols.private_text.get(args[0].bank.upper()) == args[0].bank)
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
     else:
         valid = kinds in _SIGNATURES.get(name, ())
@@ -322,6 +329,8 @@ def render(value: Operand) -> str:
         return value.name + '()'
     if isinstance(value, Choice):
         return f'({render(value.test)} ? {render(value.yes)} # {render(value.no)})'
+    if isinstance(value, Builtin) and value.name == 'FINDELEMENT':
+        return value.name + '(' + ', '.join('' if a is None else render(a) for a in value.args) + ')'
     if isinstance(value, (Method, Builtin)):
         return value.name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
@@ -360,6 +369,15 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
 
 
 def _declared_index(indices, size, symbols):
+    if isinstance(size, tuple):
+        if len(indices) != len(size):
+            return False
+        for i, bound in enumerate(size):
+            axis = [indices[i]]
+            if not _declared_index(axis, bound, symbols):
+                return False
+            indices[i] = axis[0]
+        return True
     if len(indices) != 1:
         return False
     index = indices[0]
@@ -468,21 +486,22 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             # Only the column has a declared length. The host resolves the
             # current character at evaluation time; never flatten it to a row.
             bounds = (2**31, shared.size) if shared.chara else (shared.size, shared.second)
-            for i, bound in enumerate(bounds):
-                axis = [indices[i]]
-                if not _declared_index(axis, bound, symbols):
-                    raise Invalid('shared-index')
-                indices[i] = axis[0]
+            if not _declared_index(indices, bounds, symbols):
+                raise Invalid('shared-index')
         elif not _declared_index(indices, shared.size, symbols):
             raise Invalid('shared-index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
         if not indices:
             indices.append(0)
-        if not _declared_index(indices, symbols.private[bank.upper()], symbols):
+        size = symbols.private[bank.upper()]
+        if not _declared_index(indices, size, symbols):
             raise Invalid('private-index')
         # Identity is relative to the owning Unit, never to the caller.
-        return Slot(bank, tuple(indices))
+        cell = Slot(bank, tuple(indices))
+        if isinstance(size, tuple) and not stable_index(cell):
+            raise Unsupported('unstable-index')
+        return cell
     if bank in ordinary:
         if not indices:
             indices.append(0)
@@ -646,7 +665,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 actual = []
                 if tokens[pos] != ')':
                     while True:
-                        if tokens[pos] == ',' and symbols.native and not pure:
+                        if (tokens[pos] == ',' and symbols.native
+                                and (not pure or (token == 'FINDELEMENT' and len(actual) == 3))):
                             actual.append(None)
                         else:
                             actual.append(parse(1))

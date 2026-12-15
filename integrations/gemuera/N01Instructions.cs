@@ -130,10 +130,28 @@ internal sealed partial class ErbLoader
         if (kind == "append-text")
         {
             // A pure index can still change during the RHS. Pass the suffix alone to the fixed update.
-            if (!dest.isAllConst) return (FunctionIdentifier.N01FixedUpdate(subtract: false), new SpSetArgument(dest, rhs));
+            if (!dest.isAllConst) return (FunctionIdentifier.N01FixedUpdate(OperatorCode.Plus), new SpSetArgument(dest, rhs));
             rhs = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Plus, dest, rhs);
         }
         return (FunctionIdentifier.SETFunction, new SpSetArgument(dest, rhs));
+    }
+
+    private (FunctionIdentifier, SpSetArgument) CharacterUpdate(J value)
+    {
+        Typed(value, "Store", "dest", "value", "operator");
+        J target = value.GetProperty("dest");
+        string update = Text(value.GetProperty("operator"));
+        bool additive = update is "+=" or "-=";
+        var cell = Slot(target, write: true, expUpdate: additive);
+        var axes = target.GetProperty("indices").EnumerateArray();
+        Require(cell.ArgumentCount == 2 && axes.All(i => i.ValueKind != JsonValueKind.Object
+                || i.GetProperty("type").ValueEquals("Index")), "character update indices");
+        Require(cell.Identifier.Code switch {
+            VariableCode.SOURCE or VariableCode.BASE or VariableCode.CFLAG or VariableCode.EXP => additive && !cell.isAllConst,
+            VariableCode.STAIN => update is "|=" or "&=" or "^=",
+            _ => false
+        }, "character update");
+        return (FunctionIdentifier.N01FixedUpdate(Binary(update[..1])), new SpSetArgument(cell, Integer(value.GetProperty("value"))));
     }
 
     private SpSetArgument Store(J value)
@@ -150,7 +168,7 @@ internal sealed partial class ErbLoader
                 return new SpSetArgument(dest, null) { IsConst = true, AddConst = true, ConstInt = op == "+=" ? delta.Int : -delta.Int };
             // Slot(write: true) already checks the entire index tree. SET reads it again
             // after evaluating the RHS, so neither side may call a method or draw RAND.
-            Require(PureIndex(value.GetProperty("value")), "effectful dynamic update");
+            Require(AllowedIndex(value.GetProperty("value")), "effectful dynamic update");
         }
         return new SpSetArgument(dest, OperatorMethodManager.ReduceBinaryTerm(Binary(op[..1]), dest, rhs));
     }
@@ -478,15 +496,8 @@ internal sealed partial class ErbLoader
                     Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;
                 case "store": Emit("SET", Store(v)); break;
                 case "character-update":
-                    Typed(v, "Store", "dest", "value", "operator");
-                    J targetSlot = v.GetProperty("dest");
-                    string update = Text(v.GetProperty("operator"));
-                    var cell = Slot(targetSlot, write: true); // Enforces purity throughout both index trees.
-                    Require(update is "+=" or "-=" && cell.Identifier.Code is VariableCode.SOURCE or VariableCode.BASE
-                            && !cell.isAllConst && targetSlot.GetProperty("indices").EnumerateArray().All(i =>
-                                i.ValueKind != JsonValueKind.Object || i.GetProperty("type").ValueEquals("Index")), "character update");
-                    EmitBound(FunctionIdentifier.N01FixedUpdate(update == "-="),
-                        new SpSetArgument(cell, Integer(v.GetProperty("value")))); break;
+                    var (updateInstruction, updateArgument) = CharacterUpdate(v);
+                    EmitBound(updateInstruction, updateArgument); break;
                 case "text-store": case "string-store": case "append-text":
                     var (textInstruction, textArgument) = TextStore(v, kind);
                     EmitBound(textInstruction, textArgument); break;

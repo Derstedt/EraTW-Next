@@ -53,7 +53,9 @@ namespace MinorShift.Emuera.GameProc
             if (token.IsPrivate) Require(privateNames.Contains(bank), "private spelling");
             if (token.IsArray2D)
             {
-                Require(shared && token.IsInteger && !token.IsSavedata && indices.Length == 2, "matrix dimension");
+                Require((shared || token is UserDefinedVariableToken { IsPrivate: true, IsStatic: true })
+                        && !parameter && !token.IsCharacterData && token.IsInteger && !token.IsSavedata
+                        && indices.Length == 2, "matrix dimension");
                 for (int i = 0; i < 2; i++)
                     if (indices[i] is SingleTerm cell) Require(cell.Int >= 0 && cell.Int < token.GetLength(i), "matrix range");
             }
@@ -67,21 +69,28 @@ namespace MinorShift.Emuera.GameProc
             return new VariableTerm(token, indices);
         }
 
-        // SET may read an lvalue again for an update. Keep effects out of its complete index tree.
-        private static bool PureIndex(J x)
+        // Ordinary SET may read an index twice. Only a fixed EXP update may call integer
+        // methods inside an axis. Neither path admits an explicit draw in the index tree.
+        private static bool AllowedIndex(J x, bool expAxis = false)
         {
             if (x.ValueKind is JsonValueKind.Number or JsonValueKind.String) return true;
+            if (Nil(x)) return expAxis; // Builtin validates the only legal omission.
+            bool Child(J part) => AllowedIndex(part, expAxis);
             return Text(x.GetProperty("type")) switch {
-                "Slot" => x.GetProperty("indices").EnumerateArray().All(PureIndex),
-                "Index" or "KeywordIndex" => PureIndex(x.GetProperty("value")),
+                // Only the outer EXP axes have per-invocation storage. A nested
+                // variable read must not re-enter while its indices are evaluated.
+                "Slot" => x.GetProperty("indices").EnumerateArray().All(i => AllowedIndex(i)),
+                "Index" or "KeywordIndex" => Child(x.GetProperty("value")),
                 "Literal" or "CsvText" or "StyleRead" => true,
-                "Expr" or "Builtin" => x.GetProperty("args").EnumerateArray().All(PureIndex),
-                "Choice" => PureIndex(x.GetProperty("test")) && PureIndex(x.GetProperty("yes")) && PureIndex(x.GetProperty("no")),
+                "Method" when expAxis => x.GetProperty("args").EnumerateArray().All(Child),
+                "Expr" or "Builtin" => x.GetProperty("args").EnumerateArray().All(Child),
+                "Choice" => Child(x.GetProperty("test")) && Child(x.GetProperty("yes")) && Child(x.GetProperty("no")),
                 _ => false
             };
         }
 
-        private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false)
+        private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false,
+                                  bool expUpdate = false)
         {
             Typed(value, "Slot", "bank", "indices");
             string bank = Id(value.GetProperty("bank"));
@@ -98,7 +107,8 @@ namespace MinorShift.Emuera.GameProc
                     return index;
                 }
                 J expr = i.GetProperty("value");
-                if (write || textDestination) Require(PureIndex(expr), "effectful destination index");
+                if (write || textDestination)
+                    Require(AllowedIndex(expr, expUpdate && bank == "EXP"), "effectful destination index");
                 if (i.GetProperty("type").ValueEquals("KeywordIndex"))
                 {
                     Typed(i, "KeywordIndex", "value");
@@ -120,6 +130,8 @@ namespace MinorShift.Emuera.GameProc
                 return Integer(expr);
             }).ToArray();
             var term = Variable(bank, args, write, parameter, shared);
+            if (!write && term.Identifier is { IsPrivate: true, IsArray2D: true })
+                Require(AllowedIndex(value), "effectful private matrix index");
             if (textDestination)
             {
                 Require(shared || term.Identifier.IsPrivate || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
@@ -164,7 +176,7 @@ namespace MinorShift.Emuera.GameProc
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCALLNAME", "POWER", "MATCH",
-            "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
+            "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
         private IOperandTerm GetNum(J x)
@@ -190,12 +202,17 @@ namespace MinorShift.Emuera.GameProc
             string name = Text(x.GetProperty("name"));
             Require(name != "GETNUM" && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
             bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY";
-            var args = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1).Select(Operand).ToArray();
+            var raw = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1);
+            // Only FINDELEMENT(array, match, start, , exact) may omit an operand. The
+            // native method reads the current array length for the null end at execution.
+            var args = raw.Select((arg, i) => name == "FINDELEMENT" && raw.Length == 5 && i == 3 && Nil(arg)
+                ? null : Operand(arg)).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
                 "GETPALAMLV" or "POWER" => args.Length == 2 && args.All(a => a.IsInteger),
-                "CHKFONT" => args.Length == 1 && args[0].IsString,
+                "CHKFONT" or "ESCAPE" or "TOFULL" => args.Length == 1 && args[0].IsString,
+                "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
                 "CSVEXP" or "CSVABL" or "CSVBASE" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
@@ -203,10 +220,11 @@ namespace MinorShift.Emuera.GameProc
                            && args[0] is VariableTerm { Identifier: { IsPrivate: true, IsArray1D: true, IsCharacterData: false },
                                isAllConst: true, getEl1forArg: 0 },
                 "FINDELEMENT" => args.Length is >= 2 and <= 5 && args[0] is VariableTerm {
-                                    Identifier: { IsArray1D: true, IsCharacterData: false }, isAllConst: true, getEl1forArg: 0 }
-                               && Id(x.GetProperty("args")[0].GetProperty("bank")) is ("ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS"
-                                    or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
-                               && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
+                                    Identifier: { IsArray1D: true, IsCharacterData: false }, isAllConst: true, getEl1forArg: 0 } array
+                               && (array.Identifier.IsPrivate ? array.IsString : Id(raw[0].GetProperty("bank")) is
+                                    "ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
+                                    or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
+                               && array.GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a == null || a.IsInteger),
                 "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
                                && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
