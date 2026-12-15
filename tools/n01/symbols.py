@@ -200,7 +200,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL'.split())
+                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL CSVBASE CSVCALLNAME'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -245,7 +245,7 @@ class Shared:
 # No implicit storage modifiers, initializer or conditional visibility.
 _SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?)[ \t]+)?'
                      r'([^\W\d]\w*)'
-                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
+                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
 
 
 @dataclass
@@ -491,10 +491,14 @@ class Symbols:
                 name = decl[3]
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
+                # ff3ce7e UserDefinedVariable: the size limit counts declared cells,
+                # not owners. Only native one-axis character integers use this limit.
+                chara_int = decl[1] == 'DIM' and 'CHARADATA' in modifiers and second is None
+                limit = 1_000_000 if chara_int else 65536
                 if (name.upper() not in _MODIFIERS
                         and (second is None or (decl[1] == 'DIM' and not modifiers and second <= 65536
                                                 and size * second <= 8_000_000))
-                        and size <= 65536 and len(name) <= 512 and name.casefold() == name.lower()
+                        and size <= limit and len(name) <= 512 and name.casefold() == name.lower()
                         and all(ord(ch) <= 0xffff and (ch.isalpha() or ch.isdecimal() or ch == '_') for ch in name)):
                     # Binary save support is a native-loader requirement when this flag is set.
                     self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',

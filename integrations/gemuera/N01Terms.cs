@@ -163,7 +163,8 @@ namespace MinorShift.Emuera.GameProc
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "POWER", "MATCH", "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
+            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCALLNAME", "POWER", "MATCH",
+            "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
         };
 
         private IOperandTerm GetNum(J x)
@@ -195,14 +196,15 @@ namespace MinorShift.Emuera.GameProc
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
                 "GETPALAMLV" or "POWER" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" => args.Length == 1 && args[0].IsString,
-                "CSVEXP" or "CSVABL" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVEXP" or "CSVABL" or "CSVBASE" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
                 "MATCH" => args.Length is >= 2 and <= 4 && args.All(a => a.IsInteger)
                            && args[0] is VariableTerm { Identifier: { IsPrivate: true, IsArray1D: true, IsCharacterData: false },
                                isAllConst: true, getEl1forArg: 0 },
                 "FINDELEMENT" => args.Length is >= 2 and <= 5 && args[0] is VariableTerm {
                                     Identifier: { IsArray1D: true, IsCharacterData: false }, isAllConst: true, getEl1forArg: 0 }
-                               && Id(x.GetProperty("args")[0].GetProperty("bank")) is ("BASENAME" or "LOCALS" or "ARGS" or "RESULTS"
+                               && Id(x.GetProperty("args")[0].GetProperty("bank")) is ("ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS"
                                     or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
                 "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field

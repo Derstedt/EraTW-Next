@@ -22,7 +22,7 @@ class LaunchTests(unittest.TestCase):
         self.base = self.game / 'CSV/GAMEBASE.CSV'
         self.base.parent.mkdir(parents=True)
         self.base.write_bytes(b'original')
-        self.envelope = dict(format='n01-native-1', ir=26, compiler='n01.37', shared=[],
+        self.envelope = dict(format='n01-native-1', ir=27, compiler='n01.38', shared=[],
                              sources=[{'path': 'garden.story', 'digest': '0' * 64, 'encoding': 'utf-8'}],
                              units=[{'name': 'SYSTEM_TITLE'}])
         self.pack.write_text(json.dumps(self.envelope), encoding='utf-8')
@@ -126,13 +126,13 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b'not a managed slot')
 
     def test_bad_version_or_ambiguous_title(self):
-        for changes in ({'ir': 25}, {'ir': 26.0}, {'compiler': 'n01.36'}, {'shared': None},
+        for changes in ({'ir': 26}, {'ir': 27.0}, {'compiler': 'n01.37'}, {'shared': None},
                         {'shared': [{}]}, {'shared': [{'chara': 1}]}, {'format': 'unknown'},
                         {'units': []}, {'units': self.envelope['units'] * 2}):
             self.pack.write_text(json.dumps(self.envelope | changes), encoding='utf-8')
             with self.subTest(changes=changes), self.assertRaises(ValueError), self.select():
                 self.fail('Invalid envelope accepted')
-        self.pack.write_bytes(b'{"ir":25,"ir":26}')
+        self.pack.write_bytes(b'{"ir":26,"ir":27}')
         with self.assertRaisesRegex(ValueError, 'Duplicate'), self.select():
             self.fail('Duplicate field accepted')
         self.assertFalse(self.store.exists())

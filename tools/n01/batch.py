@@ -281,6 +281,10 @@ class Build:
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, TextStore):
                     lines.append('赋值 ' + value.render(append=op.kind == 'append-text'))
+                elif op.kind == 'times':
+                    dest, factor = value
+                    # The factor is the source decimal token, not a binary float.
+                    lines.append(f'倍率写入 {dest.render()}, {factor}')
                 elif op.kind == 'power':
                     dest, base, exponent = value
                     lines.append(f'求幂写入 {dest.render()}, {render(base)}, {render(exponent)}')

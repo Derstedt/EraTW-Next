@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
 using MinorShift.Emuera.GameData.Variable;
@@ -464,6 +466,13 @@ internal sealed partial class ErbLoader
                             && result.GetEraType() == label.MethodType, "method result");
                     Emit("RETURNF", new ExpressionArgument(result)); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
+                case "times":
+                    var times = Items(v, 2, 2);
+                    string factor = Text(times[1]);
+                    Require(Regex.IsMatch(factor, @"\A-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}\z"), "times factor");
+                    // Match LiteralFloatWord conversion only. The host owns multiplication, truncation and overflow.
+                    double multiplier = double.Parse(factor, NumberStyles.Float, CultureInfo.InvariantCulture);
+                    Emit("TIMES", new SpTimesArgument(Slot(times[0], write: true), new SingleTerm(multiplier))); break;
                 case "power":
                     var power = Items(v, 3, 3);
                     Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;

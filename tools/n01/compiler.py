@@ -15,8 +15,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 26
-COMPILER = 'n01.37'
+IR_VERSION = 27
+COMPILER = 'n01.38'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -91,7 +91,7 @@ CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | tuple[Slot, str] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -166,7 +166,7 @@ OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUT
 OUTPUT_WORDS.update({'debug-format-line': '调试插值行', 'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
-AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER'})
+AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
@@ -311,6 +311,25 @@ def _static_integer(token: str, symbols: Symbols) -> int | None:
     if (fixed := symbols.constant(token)) is not None:
         token = str(fixed)
     return int(token) if integer_literal(token) else None
+
+
+def _private_dimension(left: str, symbols: Symbols) -> re.Match[str] | None:
+    dim = DECL.fullmatch(left)
+    if dim or not symbols.native or not symbols.headers_known:
+        return dim
+    name, sep, extent = left.partition(',')
+    if not sep:
+        return None
+    extent = extent.strip(' \t')
+    if extent.startswith('(') and extent.endswith(')'):
+        extent = extent[1:-1].strip(' \t')
+    # A proven header constant with an optional literal offset. Never evaluate
+    # an arbitrary expression or rewrite the declaration's source coordinates.
+    match = re.fullmatch(r'([^\W\d]\w*)(?:[ \t]*\+[ \t]*(0|[1-9][0-9]{0,6}))?', extent)
+    if not match or (base := symbols.constant(match[1])) is None:
+        return None
+    size = base + int(match[2] or 0)
+    return DECL.fullmatch(f'{name},{size}') if 1 <= size <= 1_000_000 else None
 
 
 def _case_bound(token: str, symbols: Symbols) -> Operand:
@@ -642,10 +661,17 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
             has_for = True
             for_depth += 1
         elif kind == 'next':
+            if not for_depth:
+                return None
             for_depth -= 1
         elif for_depth and kind in ('local-goto', 'local-label'):
             return None  # BREAK must always reach the synthetic DO, never a FOR.
-        elif kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args', 'forward'):
+        elif kind == 'continue':
+            # Neither endpoint can split this FOR. Its original NEXT remains
+            # the nearest loop target, even when the DO wraps the whole FOR.
+            if not for_depth or op.value != 'for':
+                return None
+        elif kind in LOOPS or kind in ('break', 'try-catch-form', 'try-catch-form-args', 'forward'):
             return None  # never capture another transfer
         if kind in ('if', 'if-flag', 'select'):
             stack.append((i, i))
@@ -664,7 +690,7 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
                 return None
             label = i
             opening, arm = stack[-1] if stack else (-1, -1)
-    if label is None:
+    if label is None or for_depth:
         return None
     if has_for and (arm < 0 or ops[arm].kind not in ('case', 'default') or jumps[0] <= arm):
         return None  # Only wrap a single CASE arm, without duplicating any loop.
@@ -1052,7 +1078,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
             if const:
                 left = left.split(None, 1)[1]
-            dim = DECL.fullmatch(left)
+            dim = _private_dimension(left, symbols)
             if not dim:
                 reject('directive', at, State.BLOCKED if author else State.LEGACY)
                 return
@@ -1381,6 +1407,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('INPUT', 'INPUTS') and not arg:
             # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
+        elif symbols.native and key == 'TIMES':
+            fields = arguments(',' + arg)
+            if len(fields) != 2:
+                raise Invalid('arity')
+            target, factor = fields
+            # Leave conversion and rounding to the host, including trailing zeros.
+            if not re.fullmatch(r'-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}', factor):
+                raise Unsupported('times-factor')
+            op = Op('times', (_write_slot(target, symbols), factor), at)
         elif symbols.native and key == 'POWER':
             fields = arguments(',' + arg)
             if len(fields) != 3:
@@ -1459,6 +1494,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
               and (arg in symbols.shared or arg.upper() in symbols.private)):
             dest, _ = _array(arg, symbols, write=True)
             op = Op('clear-array', dest, at)
+        elif symbols.native and key == 'VARSET' and arg in TEXT_BANKS - {'CSTR'}:
+            # SP_VAR_SET supplies an empty string for a bare string vector.
+            bank, kind = _writable_vector(arg, symbols)
+            if kind != 'str':
+                raise Invalid('fill-type')
+            op = Op('fill', Fill(bank, Literal('')), at)
         elif symbols.native and key == 'VARSET' and ',' in arg:
             items = arguments(',' + arg)
             if len(items) != 2:

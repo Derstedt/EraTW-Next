@@ -18,6 +18,43 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0138_times_and_closed_for_exits(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'tide.erb'
+        loop = 'FOR LOCAL, 0, 2\nSIF LOCAL\nCONTINUE\nNEXT\n'
+        jump = 'IF ARG\nGOTO Shore\nENDIF\n'
+        entry.write_bytes(('@SYSTEM_TITLE\nSELECTCASE CSVCALLNAME(7)\nCASE "bay"\n'
+                           'SIF ARG\nGOTO Reef\nWAIT\n$Reef\nIF LOCAL\nTIMES FLAG:ARG, -0.2500\nENDIF\n'
+                           + loop + 'ENDSELECT\n@Passage\nSELECTCASE ARG\nCASE 1\n'
+                           + jump + loop + jump + '$Shore\nRETURN 1\nENDSELECT').encode())
+        units = json.loads(compile_pack(source, profile=profile))['units']
+        first, second = (u['ops'] for u in units)
+        self.assertEqual(first[0]['value'], dict(type='Builtin', name='CSVCALLNAME', args=[7]))
+        self.assertEqual(first[1]['value'], [dict(type='Literal', text='bay')])
+        times, = (op['value'] for op in first if op['kind'] == 'times')
+        self.assertEqual(times, [dict(type='Slot', bank='FLAG', indices=['ARG']), '-0.2500'])
+
+        def flow(ops):
+            return [(o['kind'], o['value']) for o in ops if o['kind'] in ('break', 'continue', 'loop')]
+
+        self.assertEqual(flow(first), [('break', 'do'), ('loop', 0), ('continue', 'for')])
+        self.assertEqual(flow(second), [('break', 'do'), ('continue', 'for'), ('break', 'do'), ('loop', 0)])
+        story = Session().build(source, profile).draft(entry.name)
+        self.assertIn('倍率写入 FLAG:ARG, -0.2500', story)
+        (draft / 'tide.story').write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        for a, b in zip(units, other, strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        for bad in ('TIMES FLAG, 01.0', 'TIMES FLAG, 1e2', 'TIMES ARGS, 1.0', 'TIMES FLAG:(RAND:2), 1.0',
+                    jump + loop.replace('NEXT', '$Shore\nNEXT'), loop.replace('NEXT', jump + 'NEXT') + '$Shore\nWAIT',
+                    jump + loop + 'CASE 2\n$Shore\nWAIT', jump + 'REPEAT 2\nCONTINUE\nREND\n$Shore\nWAIT'):
+            entry.write_bytes(('@SYSTEM_TITLE\nSELECTCASE ARG\nCASE 1\n' + bad + '\nENDSELECT').encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0137_initialized_power_and_character_updates(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -117,7 +154,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.37', 26))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.38', 27))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -350,7 +387,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.37', 26))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.38', 27))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -474,7 +511,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.37', 26))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.38', 27))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -518,7 +555,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.37', 26))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.38', 27))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1046,7 +1083,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.37', 26))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.38', 27))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

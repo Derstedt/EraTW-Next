@@ -4,7 +4,7 @@ import unittest
 from tools.n01.batch import Build, Profile, bind
 from tools.n01.compiler import _form_method, lower
 from tools.n01.dispatch import may_name
-from tools.n01.symbols import PackageNames, Symbols, builtin_conflicts
+from tools.n01.symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
 from tools.n01.terms import Format, Slot
 
 
@@ -83,3 +83,23 @@ class DispatchTests(unittest.TestCase):
         failed = bind({'song.erb': units[:-1] + broken}, package=package)['song.erb']
         self.assertEqual([(u.issues[0].code, u.issues[0].via) for u in failed[:3]],
                          [('callee', ('song.erb', 3))] * 3)
+
+    def test_times_and_csv_selector_draft(self):
+        raw = (b'@Entry\nCALL TunePanel\n@TunePanel\nSELECTCASE CSVCALLNAME(VoiceId())\n'
+               b'CASE "Dawn"\nTIMES EQUIP:TARGET:Chime, -0.12500\nPRINTFORM %EQUIPNAME:Chime%\n'
+               b'ENDSELECT\n@VoiceId(ARG = 5)\n#FUNCTION\nRETURNF ARG')
+        package = PackageNames()
+        package.builtins = BUILTINS - builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()), builtins=package.builtins)
+        symbols.table('CSV/EQUIP.csv', b'4,Chime\n', strict=True)
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse([u.issues for u in units if u.issues])
+        linked = bind({'chime.erb': units}, package=package)
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('chime.erb')
+        self.assertIn('选择 CSVCALLNAME(voiceid(5))\n取值 "Dawn"\n', draft)
+        self.assertIn('倍率写入 EQUIP:TARGET:4, -0.12500\n', draft)
+        self.assertIn('%EQUIPNAME:4%', draft)
+
+        # A missing nested method invalidates the selector and its caller.
+        failed = bind({'chime.erb': units[:-1]}, package=package)['chime.erb']
+        self.assertEqual([u.issues[0].code for u in failed], ['callee', 'unresolved-call'])

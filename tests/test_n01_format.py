@@ -77,6 +77,39 @@ class NativeFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_pack(root, profile=Profile.native_rules())
 
+    def test_native_character_columns_and_csv_select(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile.native_rules()
+            entry, header = root / 'garden.erb', root / 'garden.erh'
+            header.write_bytes(b'#DIM CHARADATA SAVEDATA Garden, 1000000\n')
+            entry.write_bytes(b'@SYSTEM_TITLE\n#DIM RowId\n#DIMS Query\n'
+                              b'RowId = FINDELEMENT(ABLNAME, Query)\n'
+                              b'LOCAL = MAX(LOCAL + Garden:ARG:RowId, 0)\n'
+                              b'SELECTCASE CSVCALLNAME(RowId)\nCASE "Petal"\n'
+                              b'RETURN CSVBASE(ARG, 0)\nENDSELECT\n'
+                              b'PRINTFORM %CSVCALLNAME(ARG, 0)%\nRETURN CSVBASE(ARG, 1, 0)')
+            build = Session().build(root, profile)
+            decl = build.symbols.shared['Garden']
+            self.assertEqual((decl.chara, decl.save, decl.second, decl.cells), (True, True, None, 1000000))
+            draft = build.draft(entry.name)
+            self.assertIn('FINDELEMENT(ABLNAME:0, Query:0)', draft)
+            self.assertIn('CSVCALLNAME(', draft)
+            ops = json.loads(compile_pack(root, profile=profile))['units'][0]['ops']
+            self.assertEqual(ops[2]['value']['type'], 'Builtin')
+            self.assertEqual(ops[2]['value']['name'], 'CSVCALLNAME')
+            self.assertEqual(ops[-1]['value']['name'], 'CSVBASE')
+            self.assertTrue(Session().build(root).files[entry.name][0].issues)
+            for bad in ('CSVBASE(1)', 'CSVBASE(1, "x")', 'CSVBASE(1, 2, 0, 0)', 'CSVCALLNAME()',
+                        'CSVCALLNAME(1, "x")', 'CSVCALLNAME(1, 2, 3)', 'FINDELEMENT(ABLNAME, 1)',
+                        'FINDELEMENT(ABLNAME:1, ARGS)', 'Garden:ARG:1000000'):
+                with self.assertRaises((Invalid, Unsupported), msg=bad):
+                    expression(bad, build.symbols, actual=True)
+            for bad in ('DIM CHARADATA Garden, 1000001', 'DIMS CHARADATA Garden, 65537',
+                        'DIM Garden, 65537', 'DIM CHARADATA Garden, 99999, 1'):
+                with self.assertRaises(ValueError, msg=bad):
+                    Symbols(native=True).header('garden.erh', ('#' + bad).encode(), strict=True)
+
     def test_time_macro_is_a_live_read(self):
         raw = b'#DEFINE Dawn TIME:3\n'
         with tempfile.TemporaryDirectory() as tmp:
