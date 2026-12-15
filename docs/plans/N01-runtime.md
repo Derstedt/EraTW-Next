@@ -10,7 +10,7 @@
 
 ## 内部交接（不是公共格式）
 
-UTF-8 JSON，单文件对象，`format: "n01-native-1"`、`compiler: "n01.20"`、`ir: 14`、`sources`（相对路径、摘要、编码）、`shared`（有来源的共享变量声明）、`units`（顺序数组）。每个 unit 含来源序号 `source`、原始标签 `name`、`header`、`params`、`private`、`method`、`ops`。位置是 `[line,start,stop]`；操作含 `kind,value,at,exact_target`。复合值按前端类名 `type` 和同名字段递归编码，元组为数组，整数不经浮点，文本保留原样。启动器把整包字节 SHA-256 与会话组合绑定。宿主不信任包自报的能力或状态；不跨会话复用有状态对象。
+UTF-8 JSON，单文件对象，`format: "n01-native-1"`、`compiler`、`ir`（精确版本取自 `tools/n01/compiler.py` 的 `COMPILER` 和 `IR_VERSION`，装载器必须匹配）、`sources`（相对路径、摘要、编码）、`shared`（有来源的共享变量声明）、`units`（顺序数组）。每个 unit 含来源序号 `source`、原始标签 `name`、`header`、`params`、`private`、`method`、返回类型 `returns`、局部容量 `localSize`/`localsSize`、`ops`、同体附加坐标 `origins` 与空占位坐标 `placeholders`。位置是 `[line,start,stop]`；操作含 `kind,value,at,exact_target`。复合值按前端类名 `type` 和同名字段递归编码，元组为数组，整数不经浮点，文本保留原样。启动器把整包字节 SHA-256 与会话组合绑定。宿主不信任包自报的能力或状态；不跨会话复用有状态对象。
 
 交接细则：在绑定前拒绝混合源；`sources` 项用 `path,digest,encoding`。`source` 和调用 `target` 是各自数组零基序号，unit 的 `name` 取 `source_name`，`Call`/`Method` 保留原字段并加 `target` 指明唯一绑定单元，不猜大小写。除 Span 外先编码具名结构，只有普通元组转数组。C 通过子进程专属环境 `ERATW_N01_PACK`（绝对路径）、`ERATW_N01_SHA256`（小写十六进制）传给 A，二者缺一或不匹配拒绝启动。C 负责游戏与存档根隔离；A 负责宿主实际消费与校验。
 

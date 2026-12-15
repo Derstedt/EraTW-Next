@@ -18,6 +18,39 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0129_joined_and_nested_form(self):
+        profile = Profile.native_rules()
+        root = self.root / 'source'
+        root.mkdir()
+        entry = root / 'a.erb'
+        raw = ('@SYSTEM_TITLE\r\n{\r\n  PRINTFORML   A; %JoinBits("b,);%", "x\r\n'
+               '\r\n  y")% end\r\n}\r\n'
+               r'PRINTFORMW %CALLNAME:TARGET%\。\e\%\s!' '\r\n'
+               r'CALL Keep(@"[%JoinBits("left, ;", @"%JoinBits("a", "b")%")%]", 1) ; tail' '\r\n'
+               '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
+        entry.write_bytes(raw)
+        packet = json.loads(compile_pack(root, profile=profile))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.29', 20))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
+        self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
+        left, call, right = ops[0]['value']['fragments']
+        self.assertEqual((left, right), ('  A; ', ' end '))
+        self.assertEqual([v['text'] for v in call['args']], ['b,);%', 'x    y'])
+        self.assertEqual(ops[2]['value']['fragments'][-1], '。e% !')
+        nested = ops[5]['value']['args'][0]['args'][0]['args'][1]
+        self.assertEqual(nested['args'][0]['text'], 'left, ;')
+        self.assertEqual(nested['args'][1]['args'][1]['text'], 'b')
+        draft = self.root / 'draft'
+        draft.mkdir()
+        (draft / 'a.story').write_text(Session().build(root, profile).draft(entry.name), encoding='utf-8')
+        new_ops = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in new_ops])
+        for invalid in ('{\nPRINTFORML broken\n@Other\n}', 'PRINTFORMW trailing\\', 'CALL Keep(@"%ARGS", 1)'):
+            entry.write_text('@SYSTEM_TITLE\n' + invalid + '\n@Keep(ARGS, ARG)\nRETURN 0', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                compile_pack(root, profile=profile)
+
     def test_ir20_dynamic_methods_case_and_vectors(self):
         profile = Profile.native_rules()
         root, draft = self.root / 'source', self.root / 'draft'
@@ -525,7 +558,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.28', 20))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.29', 20))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

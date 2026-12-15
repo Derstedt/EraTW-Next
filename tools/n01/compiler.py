@@ -13,10 +13,10 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
-                    is_text, parameters, slot, strip_comment)
+                    interpolation_end, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 20
-COMPILER = 'n01.28'
+COMPILER = 'n01.29'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -263,11 +263,7 @@ def _form_method(arg: str, symbols: Symbols) -> FormMethod:
     while pos < len(arg) and arg[pos] not in '(,':
         ch = arg[pos]
         if ch in '%{':
-            closing = '%' if ch == '%' else '}'
-            end = arg.find(closing, pos + 1)
-            if end < 0:
-                raise Invalid('method-form')
-            pos = end + 1
+            pos = interpolation_end(arg, pos) + 1
         elif ch.isalnum() or ch == '_' or ch in ' \t':
             pos += 1
         else:
@@ -1201,19 +1197,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not errors:
             ops.append(op)
 
-    # EraStreamReader uses the opening brace's line number. Delay only a
-    # native SIF; a label must always start a new unit, even after a bad join.
+    # EraStreamReader.ReadEnabledLine appends the raw physical line plus
+    # one space, even for blank lines and the final line. Strip only the
+    # command indentation after joining, never the print argument.
     joined: list[str] = []
     opening: Span | None = None
     for number, physical in enumerate(text.split('\n'), 1):
         stop = offset + len(physical.encode('utf-8'))
         at = Span(number, offset, stop - int(physical.endswith('\r')))
         offset = stop + 1
-        line = physical.removesuffix('\r').lstrip(' \t')
+        raw_line = physical.removesuffix('\r')
+        line = raw_line.lstrip(' \t')
         if '\r' in line or '\x00' in line:
             reject('control', at)
             continue
-        if not line:
+        if not line and opening is None:
             continue
         if symbols.native and not author and not skip:
             if opening is not None:
@@ -1224,15 +1222,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 elif line.rstrip(' \t') == '}':
                     at = Span(opening.line, opening.start, at.stop)
                     opening = None
-                    line = ' '.join(joined)
+                    line = ''.join(joined).lstrip(' \t')
                     joined.clear()
-                    if not re.match(r'SIF[ \t]', line, re.ASCII | re.I):
+                    if not re.match(r'(?:SIF|PRINTFORML)[ \t]', line, re.ASCII | re.I):
                         reject('unsupported-join', at)
                         continue
-                else:
-                    if line.startswith(('{', '}', '[', '#', '$')) or ';' in line or '[[' in line:
+                    if line[:3].upper() == 'SIF' and ';' in line:
                         reject('join-boundary', at)
-                    joined.append(line)
+                        continue
+                else:
+                    if line.startswith(('}', '[', '#', '$')) or line.rstrip(' \t') == '{' or '[[' in line:
+                        reject('join-boundary', at)
+                    joined.append(raw_line + ' ')
                     continue
             elif line.rstrip(' \t') == '{':
                 opening = at

@@ -43,6 +43,72 @@ _STRING = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*"')
 TOKEN = re.compile(_STRING.pattern + r'|\w+（\w+）|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
 
 
+def _quoted_end(text: str, start: int, level: int = 0) -> int:
+    """Exclusive end of a string or @-form. Scan boundaries; do not unescape."""
+    if text[start] == '"':
+        match = _STRING.match(text, start)
+        if not match:
+            raise Invalid('argument-boundary')
+        return match.end()
+    if level >= 16:
+        raise Unsupported('complexity')
+    pos = start + 2  # @"
+    while pos < len(text):
+        ch = text[pos]
+        if ch == '"':
+            return pos + 1
+        if ch == '\\':
+            if text.startswith(r'\@', pos):
+                raise Unsupported('string-form')
+            pos += 2
+        elif ch in '%{':
+            pos = interpolation_end(text, pos, level + 1) + 1
+        else:
+            pos += 1
+    raise Invalid('argument-boundary')
+
+
+def interpolation_end(text: str, start: int, level: int = 0) -> int:
+    """ff3ce7e Analyse: a percent inside parentheses is modulo, not the terminator."""
+    closing = '%' if text[start] == '%' else '}'
+    pos = start + 1
+    depth = 0
+    while pos < len(text):
+        ch = text[pos]
+        if ch == '"' or text.startswith('@"', pos):
+            pos = _quoted_end(text, pos, level)
+            continue
+        if ch == closing and not depth:
+            return pos
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth < 0:
+                raise Invalid('parentheses')
+        elif ch in '{};':
+            raise Invalid('format-delimiter')
+        elif ch in '[]\\':
+            raise Unsupported('format-mode')
+        pos += 1
+    raise Invalid('format-delimiter')
+
+
+def _expression_tokens(text: str) -> list[str]:
+    if '@"' not in text:
+        return TOKEN.findall(text)
+    tokens = []
+    pos = 0
+    while match := TOKEN.search(text, pos):
+        if text.startswith('@"', match.start()):
+            pos = _quoted_end(text, match.start())
+            tokens.append(text[match.start():pos])
+        else:
+            tokens.append(match[0])
+            pos = match.end()
+    return tokens
+
+
 def _unquote(text: str) -> str:
     # LexicalAnalyzer.ReadString (ff3ce7e), before the regex engine sees the pattern.
     escapes = {'s': ' ', 'S': '\u3000', 't': '\t', 'n': '\n', 'e': r'\e'}
@@ -386,7 +452,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
-    tokens = TOKEN.findall(text)
+    tokens = _expression_tokens(text) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
     if len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
                               or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
@@ -411,13 +477,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if is_text(child):
                 raise Invalid('unary-type')
             left = Expr(token, (child,))
-        elif token == '@' and symbols and symbols.native and QUOTED.fullmatch(tokens[pos]):
-            body = tokens[pos][1:-1]
-            pos += 1
-            # Parse computed slots and nested text calls with the normal form
-            # parser. Only direct string operands can be concatenated exactly.
-            if '{' in body or '}' in body:
-                raise Unsupported('string-form')
+        elif token.startswith('@"') and symbols and symbols.native:
+            # Only direct string operands can be concatenated without a cast.
+            body = token[2:-1]
             form = formatted(body, symbols)
             parts = form.fragments if isinstance(form, Format) else (form,)
             operands = [Literal(v) if isinstance(v, str) else v for v in parts]
@@ -588,17 +650,18 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
 def strip_comment(line: str) -> str:
     if '"' not in line:
         return line.partition(';')[0]
-    quoted = False
-    escaped = False
-    for i, ch in enumerate(line):
-        if escaped:
-            escaped = False
-        elif quoted and ch == '\\':
-            escaped = True
-        elif ch == '"':
-            quoted = not quoted
-        elif ch == ';' and not quoted:
-            return line[:i]
+    pos = 0
+    while pos < len(line):
+        if line[pos] == ';':
+            return line[:pos]
+        if line[pos] == '"' or line.startswith('@"', pos):
+            try:
+                pos = _quoted_end(line, pos)
+            except (Invalid, Unsupported):
+                # Keep all bytes for the expression parser to diagnose.
+                return line
+        else:
+            pos += 1
     return line
 
 
@@ -616,28 +679,24 @@ def arguments(text: str, *, holes: bool = False) -> tuple[str, ...]:
     else:
         raise Unsupported('arguments')
     # Commas inside a quoted literal or nested call are not separators.
-    depth = start = 0
-    quoted = False
+    depth = start = i = 0
     items = []
-    escaped = False
-    for i, ch in enumerate(text):
-        if escaped:
-            escaped = False
-        elif quoted and ch == '\\':
-            escaped = True
-        elif ch == '"':
-            quoted = not quoted
-        elif not quoted:
-            if ch == '(':
-                depth += 1
-            elif ch == ')':
-                depth -= 1
-                if depth < 0:
-                    raise Invalid('parentheses')
-            elif ch == ',' and depth == 0:
-                items.append(text[start:i].strip(' \t'))
-                start = i + 1
-    if quoted or depth:
+    while i < len(text):
+        ch = text[i]
+        if ch == '"' or text.startswith('@"', i):
+            i = _quoted_end(text, i)
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth < 0:
+                raise Invalid('parentheses')
+        elif ch == ',' and depth == 0:
+            items.append(text[start:i].strip(' \t'))
+            start = i + 1
+        i += 1
+    if depth:
         raise Invalid('argument-boundary')
     items.append(text[start:].strip(' \t'))
     if not all(items) and (not holes or not items[-1]):
@@ -878,13 +937,12 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
     # operands are not arm separators. A second yen-at closes the current arm.
     pos = start
     parts = []
-    quoted = False
-    stop = None
+    depth = 0
     while pos < len(text):
         char = text[pos]
         if char == '\\':
             if text.startswith(r'\@', pos):
-                if not parts or stop or quoted:
+                if not parts:
                     raise Invalid('conditional-boundary')
                 parts.append(text[start:pos])
                 test = expression(parts[0], symbols)
@@ -893,17 +951,22 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
                 return ConditionalText(test, yes, no), pos + 2
             pos += 2
             continue
-        if char == '"' and (not parts or stop):
-            quoted = not quoted
-        elif not quoted:
-            if stop:
-                if char == stop:
-                    stop = None
-            elif parts and char in '%{':
-                stop = '%' if char == '%' else '}'
-            elif (not parts and char == '?') or (len(parts) == 1 and char == '#'):
-                parts.append(text[start:pos])
-                start = pos + 1
+        if not parts:
+            if char == '"' or text.startswith('@"', pos):
+                pos = _quoted_end(text, pos)
+                continue
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth -= 1
+                if depth < 0:
+                    raise Invalid('parentheses')
+        elif char in '%{':
+            pos = interpolation_end(text, pos) + 1
+            continue
+        if (not parts and not depth and char == '?') or (len(parts) == 1 and char == '#'):
+            parts.append(text[start:pos])
+            start = pos + 1
         pos += 1
     raise Invalid('conditional-boundary')
 
@@ -911,9 +974,11 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
-    if re.search(r'([*+=/$])\1\1', text):
-        raise Unsupported('format-mode')
+    # Triple-symbol substitution is configuration dependent only in literal
+    # form text. Do not apply that test to string literals inside operands.
     if not any(c in text for c in '\\%{}'):
+        if re.search(r'([*+=/$])\1\1', text):
+            raise Unsupported('format-mode')
         return text.strip(' \t') if trim else text
     # SP_SET trims only the outer literal buffers after decoding escapes,
     # before interpolation. A folded UNICODE space is still interpolated.
@@ -935,23 +1000,30 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                 protected = 0
                 parts.append(conditional)
                 continue
-            if text[pos] not in ESCAPES:
+            # Form escapes differ from ReadString: after the special cases,
+            # the host appends the next character verbatim (including punctuation).
+            if text[pos] not in ESCAPES and not (symbols and symbols.native and not trim):
                 raise Unsupported('format-mode')
-            decoded = ESCAPES[text[pos]]
+            decoded = ESCAPES.get(text[pos], text[pos])
             if not trim or parts or literal or decoded not in ' \t':
                 literal.append(decoded)
             pos += 1
+        elif char in '*+=/$' and text.startswith(char * 2, pos):
+            raise Unsupported('format-mode')
         elif char == '}':
             raise Invalid('format-delimiter')
         elif char in '%{':
-            end = text.find('}' if char == '{' else '%', pos)
-            if end < 0:
-                raise Invalid('format-delimiter')
+            if symbols and symbols.native:
+                end = interpolation_end(text, pos - 1)
+            else:
+                end = text.find('}' if char == '{' else '%', pos)
+                if end < 0 or '{' in text[pos:end] or '}' in text[pos:end]:
+                    raise Invalid('format-delimiter')
+                if '\\' in text[pos:end]:
+                    raise Unsupported('format-mode')
             body = text[pos:end].strip(' \t')
-            if not body or '{' in body or '}' in body:
+            if not body:
                 raise Invalid('format-delimiter')
-            if '\\' in body:
-                raise Unsupported('format-mode')
             if char == '%' and (match := _UNICODE.fullmatch(body)):
                 literal.append(_unicode_text(match, symbols))
                 protected = len(literal)
