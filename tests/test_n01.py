@@ -84,6 +84,53 @@ class NarrativeTests(unittest.TestCase):
         self.write('duplicate.erb', '@NEXT\nWAIT')
         self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
 
+    def test_manifest_builtins_and_cached_shadows(self):
+        from tools.n01.symbols import BUILTINS, builtin_conflicts
+
+        uses = (b'@Entry(ARG=GETSTYLE())\r{\r\nIF GETCOLOR() ==\n[[tone]] + 1\n}\r'
+                b'{\n#DIMS labels =\n@"%UNICODE(0x41)%"\n}')
+        self.assertFalse(builtin_conflicts(uses))
+        self.assertEqual(builtin_conflicts(uses + b'\r@[[maybe]]'), BUILTINS)
+        self.assertEqual(builtin_conflicts(uses + b'\r@Unicode(ARG)\r{\n#DIM\nGetStyle\n}'), {'UNICODE', 'GETSTYLE'})
+        self.write('a.erb', '@Entry\nPRINTFORM %UNICODE(0x41)%\nRETURN GETSTYLE() + GETCOLOR()')
+        known = self.session.build(self.root)
+        self.assertEqual(known.files['a.erb'][0].state, State.GENERATED)
+        self.assertEqual(self.session.build(self.root).reused, 1)
+        for name, text in (('z.erb', '@Unicode\nRETURN 0'), ('z.erb', '@GETSTYLE\n#FUNCTION\nRETURNF 0'),
+                           ('z.erb', '@Elsewhere\n#DIM STATIC getcolor'), ('z.erh', '#DEFINE UNICODE 3'),
+                           ('z.erh', '{\n#DIM\nGETSTYLE\n}'), ('z.erb', b'\xff'),
+                           ('z.story', '场景 Other\n私有 STATIC getcolor, 1\n返回 1')):
+            with self.subTest(shadow=text):
+                shadow = self.write(name, text)
+                changed = self.session.build(self.root, drafts=True)
+                self.assertFalse(changed.files['a.erb'][0].ops)
+                self.assertEqual(changed.files, Session().build(self.root, drafts=True).files)
+                shadow.unlink()
+                self.assertEqual(self.session.build(self.root).files, known.files)
+
+    def test_unicode_padding_and_plain_draft(self):
+        from tools.n01.terms import PaddedLiteral
+        self.write('a.erb', '@Entry\nPRINTFORMW x%UNICODE(0x41)*256%%UNICODE(0x4E2D)%y\n'
+                   r'PRINTPLAINFORM [4]\%ARGS\%\{a\}\\' '\n'
+                   'PRINTFORML %"Q,R",0%|%"中",3,LEFT%|%"",4096,RIGHT%')
+        build = self.session.build(self.root)
+        ops = build.files['a.erb'][0].ops
+        self.assertEqual([op.kind for op in ops], ['text', 'newline', 'wait', 'plain-format', 'format', 'newline'])
+        self.assertEqual(ops[0].value, 'x' + 'A' * 256 + '中y')
+        self.assertEqual(ops[3].value, '[4]%ARGS%{a}\\')
+        self.assertEqual(ops[4].value.fragments[::2], (PaddedLiteral('Q,R', 0, None),
+                         PaddedLiteral('中', 3, 'LEFT'), PaddedLiteral('', 4096, 'RIGHT')))
+        draft = build.draft('a.erb')
+        self.write('copy/a.story', draft)
+        self.assertEqual(Session().build(self.root / 'copy', drafts=True).draft('a.story'), draft)
+        for part in ('UNICODE(0x41)*257', 'UNICODE(0x41)*0', 'UNICODE(0x41)*ARG', 'UNICODE(0xD800)',
+                     'UNICODE(0x10000)', 'UNICODE(0x0A)', 'UNICODE(0x25)', 'UNICODE(0x5B)', 'UNICODE(0x5C)',
+                     'UNICODE(0x7B)', 'UNICODE(0x31)', '"x",-1', '"x",4097', '"x",3,left', '"x",ARG',
+                     '"x",3,LEFT,RIGHT', '"🙂",3', r'"\s",2', '"[1]",3', '"{ARG}",3'):
+            with self.subTest(part=part):
+                self.write('a.erb', f'@Entry\nPRINTFORM %{part}%')
+                self.assertFalse(self.session.build(self.root).files['a.erb'][0].ops)
+
     def test_structured_round_trip(self):
         raw = ('@entry\nLOCAL = 1 + 2 * 3 ; note\nSIF LOCAL\nPRINTFORMW  %CALLNAME:TARGET%;{LOCAL}\n'
                'IF LOCAL || RESULT && ARG\nCALL echo, LOCAL\nELSEIF LOCAL == 2\nRETURN\nENDIF\n'
@@ -423,6 +470,26 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(changed.reused, 2)
         self.assertEqual(changed.files, Session().build(self.root).files)
         self.assertEqual(changed.files['caller.erb'][0].issues[0].code, 'callee')
+
+    def test_mixed_parameter_and_style_limits(self):
+        names = [f'box{i}' for i in range(17)]
+        for n in (16, 17):
+            self.write('mix.erb', '@panel(ARGS, ' + ', '.join(names[:n]) + ')\n' +
+                       ''.join(f'#DIM {k}\n' for k in names[:n]) + 'RETURN box0')
+            unit, = self.session.build(self.root).files['mix.erb']
+            self.assertEqual(bool(unit.ops), n == 16)
+        for body in ('@panel(ARGS:1, ink)\n#DIM ink', '@panel(ARGS = "x", ink)\n#DIM ink',
+                     '@panel(ARGS, ink, ink)\n#DIM ink', '@panel(ARGS, ink)\n#DIM INK',
+                     '@panel(ARGS, ink)\n#DIM ink\nFONTSTYLE INK', '@panel(ARGS, ink)\n#DIM DYNAMIC ink',
+                     '@panel(ARGS, ink)\n#DIM ink, 2', '@panel(ARGS, ink)\n#DIM REF ink',
+                     '@panel(ARGS, ink)\nWAIT\n#DIM ink', '@panel(ARGS, ink)\n#FUNCTION\n#DIM ink',
+                     '@SYSTEM_TITLE(ARGS, ink)\n#DIM ink', '@EVENTSHOP(ARGS, ink)\n#DIM ink',
+                     '@panel\n#DIM DYNAMIC ink\nSETCOLOR ink', '@panel\n#DIM ink, 2\nFONTSTYLE ink:0',
+                     '@panel\n#DIM ink\nSETBGCOLOR ink', '@panel\n#DIM ink\nFONTSTYLE ink:1',
+                     '@panel\nLOCAL = GETSTYLE(1)', '@panel\nRETURN GETCOLOR(1)'):
+            with self.subTest(body=body):
+                self.write('mix.erb', body + '\nRETURN 0')
+                self.assertFalse(self.session.build(self.root).files['mix.erb'][0].ops)
 
     def test_private_parameter_limits(self):
         self.write('defs.erh', '#DEFINE Taken 1')

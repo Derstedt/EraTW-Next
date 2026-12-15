@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .symbols import Symbols
+from .symbols import BUILTINS, Symbols
 
 
 class Unsupported(ValueError):
@@ -82,7 +82,12 @@ class Literal:
     text: str
 
 
-Operand = int | Slot | Expr | Draw | Method | Literal
+@dataclass(frozen=True, slots=True)
+class StyleRead:
+    name: str
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead
 
 
 def is_text(value: Operand) -> bool:
@@ -105,6 +110,8 @@ def render(value: Operand) -> str:
         return '"' + value.text + '"'
     if isinstance(value, Draw):
         return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
+    if isinstance(value, StyleRead):
+        return value.name + '()'
     if isinstance(value, Method):
         return value.name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
@@ -127,12 +134,13 @@ def unsigned(token: str) -> int:
     return int(token)
 
 
-def bank_name(token: str, exact: str | None) -> str:
+def bank_name(token: str, parameters: tuple[str, ...]) -> str:
     """Do not assume case-insensitive private binding for a parameter."""
-    if exact and (token.upper() == exact.upper() or token.casefold() == exact.casefold()):
-        if token != exact:
+    for exact in parameters:
+        if token == exact:
+            return exact
+        if token.upper() == exact.upper() or token.casefold() == exact.casefold():
             raise Invalid('private-spelling')
-        return exact
     return token.upper()
 
 
@@ -142,7 +150,7 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
 
 
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
-    bank = bank_name(token, symbols.private_parameter if symbols else None)
+    bank = bank_name(token, symbols.private_parameters if symbols else ())
     if bank == 'RAND':
         raise Unsupported('random-policy')
     # VariableParser inserts TARGET only under the verified permissive policy.
@@ -245,6 +253,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 1
             if subs and key != 'RAND':
                 left = _resolve_slot(token, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+            elif not subs and tokens[pos] == '(' and key in BUILTINS:
+                if (token not in ('GETCOLOR', 'GETSTYLE') or not symbols or token not in symbols.builtins
+                        or tokens[pos + 1] != ')'):
+                    raise Unsupported('function')
+                pos += 2
+                left = StyleRead(token)
             elif not subs and tokens[pos] == '(':
                 if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
                     raise Unsupported('function')
@@ -428,13 +442,23 @@ class Fill(NamedTuple):
         return f'{self.bank}, {render(self.value)}'
 
 
+@dataclass(frozen=True, slots=True)
+class PaddedLiteral:
+    text: str
+    width: int
+    align: str | None
+
+
 class Format(NamedTuple):
-    fragments: tuple[str | Operand, ...]
+    fragments: tuple[str | Operand | PaddedLiteral, ...]
 
     def render(self) -> str:
         def part(item):
             if isinstance(item, str):
                 return ''.join(ENCODE.get(c, c) for c in item)
+            if isinstance(item, PaddedLiteral):
+                suffix = ',' + item.align if item.align else ''
+                return f'%"{item.text}",{item.width}{suffix}%'
             if isinstance(item, Slot) and item.bank in NAMES | STRINGS | {'CSTR'}:
                 return '%' + item.render() + '%'
             return '{' + render(item) + '}'
@@ -469,6 +493,23 @@ ESCAPES = {'s': ' ', 'S': '\u3000', 't': '\t', 'n': '\n',
 ENCODE = {c: '\\' + c for c in '\\%{}*+=/$'} | {'\n': r'\n'}
 
 
+_UNICODE = re.compile(r'UNICODE[ \t]*\([ \t]*0[xX]([0-9a-fA-F]{1,4})[ \t]*\)'
+                      r'(?:[ \t]*\*[ \t]*([1-9][0-9]{0,2}))?')
+_PADDED = re.compile(r'"([^"\\%{}\[\]]*)"[ \t]*,[ \t]*(0|[1-9][0-9]{0,3})'
+                     r'(?:[ \t]*,[ \t]*(LEFT|RIGHT))?')
+
+
+def _unicode_text(match: re.Match, symbols: Symbols | None) -> str:
+    # Append once to the literal buffer, never feed the result back into the lexer.
+    # Reject button delimiters, numeric button components and format/escape triggers.
+    char = chr(int(match[1], 16))
+    count = int(match[2] or '1')
+    if (not symbols or 'UNICODE' not in symbols.builtins or count > 256
+            or not char.isprintable() or char.isdecimal() or char in ENCODE or char in '[]-;'):
+        raise Unsupported('format-mode')
+    return char * count
+
+
 def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
@@ -476,7 +517,7 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
         raise Unsupported('format-mode')
     if not any(c in text for c in '\\%{}'):
         return text
-    parts: list[str | Operand] = []
+    parts: list[str | Operand | PaddedLiteral] = []
     literal: list[str] = []
     pos = 0
     while pos < len(text):
@@ -492,9 +533,6 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
         elif char == '}':
             raise Invalid('format-delimiter')
         elif char in '%{':
-            if literal:
-                parts.append(''.join(literal))
-                literal.clear()
             end = text.find('}' if char == '{' else '%', pos)
             if end < 0:
                 raise Invalid('format-delimiter')
@@ -503,8 +541,21 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                 raise Invalid('format-delimiter')
             if '\\' in body:
                 raise Unsupported('format-mode')
+            if char == '%' and (match := _UNICODE.fullmatch(body)):
+                literal.append(_unicode_text(match, symbols))
+                pos = end + 1
+                continue
+            if literal:
+                parts.append(''.join(literal))
+                literal.clear()
             if char == '{':
                 parts.append(expression(body, symbols))
+            elif body.startswith('"'):
+                padded = _PADDED.fullmatch(body)
+                if (not padded or int(padded[2]) > 4096 or not padded[1].isprintable()
+                        or any(ord(c) > 0xffff for c in padded[1])):
+                    raise Unsupported('format-mode')
+                parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
             elif re.search(r':[ \t]*\(', body):
                 value = expression(body, symbols, actual=True)
                 if not isinstance(value, Slot) or not is_text(value):

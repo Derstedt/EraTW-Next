@@ -74,6 +74,67 @@ def _constant_rows(lines: list[str]) -> dict[int, tuple[str, int]]:
     return {} if joined else rows
 
 
+# Only Session may grant these names, after inspecting *all* frozen inputs.
+BUILTINS = frozenset({'UNICODE', 'GETCOLOR', 'GETSTYLE'})
+_DECLARATION = re.compile(r'(?:[@#]|场景[ \t]|私有[ \t]|;[!#];)')
+_LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
+
+
+def builtin_conflicts(raw: bytes) -> set[str] | frozenset[str]:
+    """Detect shadows before lowering, including declarations in rejected units."""
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return BUILTINS
+    if '\x00' in text:
+        return BUILTINS
+    conflicts = set()
+    joined: list[str] | None = None
+    # EraStreamReader.ReadEnabledLine: ReadLine handles CR, LF and CRLF. A
+    # brace-only block joins physical lines with spaces, not identifier splices.
+    for physical in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        line = physical.strip()
+        if not line:
+            continue
+        if line == '{':
+            if joined is not None:
+                return BUILTINS
+            joined = []
+            continue
+        if joined is not None:
+            if line != '}':
+                # Rename precedes joining. A standalone replacement could close
+                # the block, but a fixed nonempty suffix precludes a lone '}'.
+                if line.startswith('[['):
+                    if not joined or ']]' not in line or line.endswith(']]'):
+                        return BUILTINS
+                elif line.startswith('['):
+                    # A disabled region reads directives without joining lines.
+                    # Never hide a potentially active declaration across its end.
+                    return BUILTINS
+                joined.append(line)
+                continue
+            line = ' '.join(joined)
+            joined = None
+        if line.startswith(('[[', '}')):
+            return BUILTINS
+        if not _DECLARATION.match(line) or line.startswith('@"'):
+            continue
+        code = _header_code(line).strip()
+        if '[[' in code:
+            return BUILTINS
+        # The label defines only its name. Parameter destinations are existing
+        # variables and defaults may reference a builtin without shadowing it.
+        label = _LABEL.match(code)
+        if re.match(r'#DIMS?[ \t]', code, re.ASCII | re.I):
+            # One declaration; any joined initializer is a value, not a name.
+            code = code.partition('=')[0]
+        tokens = (label[1],) if label else re.findall(r'\w+', code)
+        for token in tokens:
+            conflicts.update(BUILTINS.intersection((token.upper(), token.casefold().upper())))
+    return BUILTINS if joined is not None else conflicts
+
+
 @dataclass
 class Symbols:
     # Set only by a caller with an explicit profile. The CLI never reads game configuration.
@@ -81,7 +142,8 @@ class Symbols:
     compati_rand: bool | None = None
     methods: tuple[str, ...] = ()
     private: dict[str, int] = field(default_factory=dict)
-    private_parameter: str | None = None  # Exact spelling, scoped to one Unit.
+    private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.
+    builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
     macros: dict[str, Definition] = field(default_factory=dict)
     constants: dict[str, Definition] = field(default_factory=dict)  # exact spelling

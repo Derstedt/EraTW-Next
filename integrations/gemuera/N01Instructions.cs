@@ -117,6 +117,7 @@ internal sealed partial class ErbLoader
             {
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
+                case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
                 case "newline": Require(Nil(v)); Emit("PRINTL", new ExpressionArgument(new SingleTerm(""))); break;
                 case "default-text": Emit("PRINTFORMD", new ExpressionArgument(Form(v))); break;
                 case "default-line": Emit("PRINTFORMDL", new ExpressionArgument(Form(v))); break;
@@ -176,13 +177,13 @@ internal sealed partial class ErbLoader
                     Typed(v, "BitWrite", "dest", "bits");
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
                         Items(v.GetProperty("bits"), 64, 1).Select(i => (IOperandTerm)new SingleTerm(Number(i, 63))).ToArray())); break;
-                case "foreground": case "background":
-                    Emit(kind == "foreground" ? "SETCOLOR" : "SETBGCOLOR", new SpColorArgument(new SingleTerm(Number(v, 0xffffff)))); break;
+                case "foreground": Emit("SETCOLOR", new SpColorArgument(StyleValue(v, 0xffffff))); break;
+                case "background": Emit("SETBGCOLOR", new SpColorArgument(new SingleTerm(Number(v, 0xffffff)))); break;
                 case "reset-background": Emit("RESETBGCOLOR"); break;
                 case "reset-foreground": Emit("RESETCOLOR"); break;
                 case "add-bold": Emit("FONTBOLD"); break;
                 case "add-italic": Emit("FONTITALIC"); break;
-                case "font-style": Emit("FONTSTYLE", new ExpressionArgument(new SingleTerm(Number(v, 15)))); break;
+                case "font-style": Emit("FONTSTYLE", new ExpressionArgument(StyleValue(v, 15))); break;
                 case "clear-lines": Emit("CLEARLINE", new ExpressionArgument(Integer(v))); break;
                 case "separator-line": Emit("DRAWLINE"); break;
                 case "custom-bar": Emit("DRAWLINEFORM", new ExpressionArgument(Form(v))); break;

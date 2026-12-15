@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
-from .symbols import Symbols
+from .symbols import BUILTINS, Symbols, builtin_conflicts
 from .terms import Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, Store, calls, render
 
 
@@ -122,6 +122,10 @@ class Build:
                         lines.append(f'{formatted} {value.render()}')
                     else:
                         lines.append(f'{plain} {value}')
+                elif op.kind == 'plain-format':
+                    # Always re-escape literals: plain controls button parsing, not interpolation.
+                    form = value if isinstance(value, Format) else Format((value,))
+                    lines.append('纯文本插值 ' + form.render())
                 elif op.kind in ('text', 'format'):
                     newline = i + 1 < len(unit.ops) and unit.ops[i + 1].kind == 'newline'
                     if isinstance(value, Format):
@@ -276,6 +280,7 @@ class Session:
         snapshot: dict[Source, bytes | None] = {}
         symbols = Symbols(system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
+        conflicts = {n.upper() for n in symbols.methods}
         for path in paths:
             name = path.relative_to(root).as_posix()
             try:
@@ -284,7 +289,10 @@ class Session:
                 if native:
                     raise ValueError(f'{name}:1: unreadable input') from None
                 snapshot[Source(name, None, 'unreadable')] = None
+                conflicts.update(BUILTINS)
                 continue
+            if path.suffix.lower() != '.csv':
+                conflicts.update(builtin_conflicts(raw))
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
             if path.suffix.lower() == '.erh':
@@ -299,7 +307,9 @@ class Session:
                 if native:
                     raise ValueError(f'{definition.path}:{definition.line}: reserved constant')
         dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
-        context = (COMPILER, IR_VERSION, profile, dependencies)
+        # An unrelated source may add/remove a shadow, even when its own lowering fails.
+        symbols.builtins = BUILTINS - conflicts - symbols.reserved
+        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins)
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0

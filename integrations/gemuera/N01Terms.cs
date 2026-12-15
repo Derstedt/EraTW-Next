@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using MinorShift.Emuera.GameData;
@@ -12,14 +13,12 @@ namespace MinorShift.Emuera.GameData
 {
     internal sealed partial class StrForm
     {
-        internal static StrFormTerm NativeFormat(string[] literals, IOperandTerm[] operands)
-        {
-            var form = new StrForm { strs = literals, terms = new IOperandTerm[operands.Length] };
-            for (int i = 0; i < operands.Length; ++i)
-                form.terms[i] = new FunctionMethodTerm(operands[i].IsInteger ? formatCurlyBrace : formatPercent,
-                    new IOperandTerm[] { operands[i], null, null });
-            return new StrFormTerm(form);
-        }
+        internal static IOperandTerm NativePart(IOperandTerm value, SingleTerm width = null, SingleTerm left = null) =>
+            new FunctionMethodTerm(value.IsInteger ? formatCurlyBrace : formatPercent,
+                new IOperandTerm[] { value, width, left });
+
+        internal static StrFormTerm NativeFormat(string[] literals, IOperandTerm[] parts) =>
+            new StrFormTerm(new StrForm { strs = literals, terms = parts });
     }
 }
 
@@ -76,6 +75,17 @@ namespace MinorShift.Emuera.GameProc
             return term;
         }
 
+        private IOperandTerm StyleValue(J value, int max)
+        {
+            if (value.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(value, max));
+            // A literal zero index only, never a computed expression that happens to reduce to zero.
+            Number(Items(value.GetProperty("indices"), 1, 1)[0], 0);
+            var term = Slot(value);
+            Require(term.IsInteger && term.Identifier is UserDefinedVariableToken { IsPrivate: true, IsStatic: true }
+                    && term.Identifier.GetLength() == 1, "style slot");
+            return term;
+        }
+
         private static OperatorCode Binary(string op) => op switch {
             "+" => OperatorCode.Plus, "-" => OperatorCode.Minus, "*" => OperatorCode.Mult,
             "/" => OperatorCode.Div, "%" => OperatorCode.Mod, "==" => OperatorCode.Equal,
@@ -93,6 +103,14 @@ namespace MinorShift.Emuera.GameProc
             {
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
+                case "StyleRead":
+                    Typed(x, "StyleRead", "name");
+                    string name = Text(x.GetProperty("name"));
+                    Require(name is "GETCOLOR" or "GETSTYLE", "style read");
+                    // Null label dictionary: use the selected built-in surface only, never lazy/user lookup.
+                    var read = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, Array.Empty<IOperandTerm>(), false);
+                    Require(read is FunctionMethodTerm && read.IsInteger, "style builtin");
+                    return read;
                 case "Method":
                     var (label, actuals) = Bind(x, true);
                     return UserDefinedMethodTerm.Create(label, actuals, out _) ?? throw Reject("method binding");
@@ -130,6 +148,23 @@ namespace MinorShift.Emuera.GameProc
             return term;
         }
 
+        private IOperandTerm FormPart(J part)
+        {
+            if (part.ValueKind != JsonValueKind.Object || Text(part.GetProperty("type")) != "PaddedLiteral")
+                return StrForm.NativePart(Operand(part));
+            Typed(part, "PaddedLiteral", "text", "width", "align");
+            string text = Text(part.GetProperty("text"));
+            Require(text.All(c => c == ' ' || (c is not ('"' or '\\' or '%' or '{' or '}' or '[' or ']') && !char.IsSeparator(c)
+                && char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned))), "padded text");
+            int width = Number(part.GetProperty("width"), 4096);
+            J align = part.GetProperty("align");
+            string direction = Nil(align) ? null : Text(align);
+            Require(direction is null or "LEFT" or "RIGHT", "padding alignment");
+            // Native formatPercent uses a non-null third operand for LEFT, not a boolean.
+            return StrForm.NativePart(new SingleTerm(text), new SingleTerm(width), direction == "LEFT" ? new SingleTerm(1) : null);
+        }
+
         private IOperandTerm Form(J x)
         {
             if (x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
@@ -147,7 +182,7 @@ namespace MinorShift.Emuera.GameProc
                 }
                 else
                 {
-                    values.Add(Operand(part));
+                    values.Add(FormPart(part));
                     literals.Add("");
                     literal = false;
                 }

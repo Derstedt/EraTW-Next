@@ -10,13 +10,13 @@
 
 ## 内部交接（不是公共格式）
 
-UTF-8 JSON，单文件对象，`format: "n01-native-1"`、`compiler: "n01.16"`、`ir: 10`、`sources`（相对路径、摘要、编码）、`units`（顺序数组）。每个 unit 含来源序号 `source`、原始标签 `name`、`header`、`params`、`private`、`method`、`ops`。位置是 `[line,start,stop]`；操作含 `kind,value,at,exact_target`。复合值按前端类名 `type` 和同名字段递归编码，元组为数组，整数不经浮点，文本保留原样。启动器把整包字节 SHA-256 与会话组合绑定。宿主不信任包自报的能力或状态；不跨会话复用有状态对象。
+UTF-8 JSON，单文件对象，`format: "n01-native-1"`、`compiler: "n01.17"`、`ir: 11`、`sources`（相对路径、摘要、编码）、`units`（顺序数组）。每个 unit 含来源序号 `source`、原始标签 `name`、`header`、`params`、`private`、`method`、`ops`。位置是 `[line,start,stop]`；操作含 `kind,value,at,exact_target`。复合值按前端类名 `type` 和同名字段递归编码，元组为数组，整数不经浮点，文本保留原样。启动器把整包字节 SHA-256 与会话组合绑定。宿主不信任包自报的能力或状态；不跨会话复用有状态对象。
 
 交接细则：在绑定前拒绝混合源；`sources` 项用 `path,digest,encoding`。`source` 和调用 `target` 是各自数组零基序号，unit 的 `name` 取 `source_name`，`Call`/`Method` 保留原字段并加 `target` 指明唯一绑定单元，不猜大小写。除 Span 外先编码具名结构，只有普通元组转数组。C 通过子进程专属环境 `ERATW_N01_PACK`（绝对路径）、`ERATW_N01_SHA256`（小写十六进制）传给 A，二者缺一或不匹配拒绝启动。C 负责游戏与存档根隔离；A 负责宿主实际消费与校验。
 
 ## 实施顺序（维护者补充：基础流程同样禁用 ERB）
 
-1. B 单向导入，不破坏原件；`python -m tools.n01.pack ROOT OUTPUT --drafts` 与 ERB 输入的同构原创场景必须产生相同操作。执行包需要唯一 `SYSTEM_TITLE`，不包含可执行源脚本。仅为真实宿主的槽位读写补齐 `存档 0, "note"` / `读档 0` 对应 SAVEDATA / LOADDATA，操作 `save` 值 `[slot,note]`、`load` 值为整数槽，限制静态安全范围 0–9，不引入路径。新增操作使用包内 ir 10、compiler n01.15，两端一致。旧 v9 档不直接执行。
+1. B 单向导入，不破坏原件；`python -m tools.n01.pack ROOT OUTPUT --drafts` 与 ERB 输入的同构原创场景必须产生相同操作。执行包需要唯一 `SYSTEM_TITLE`，不包含可执行源脚本。仅为真实宿主的槽位读写补齐 `存档 0, "note"` / `读档 0` 对应 SAVEDATA / LOADDATA，操作 `save` 值 `[slot,note]`、`load` 值为整数槽，限制静态安全范围 0–9，不引入路径。当前执行包使用 IR 11、n01.17。`StyleRead` 在运行时取值，`plain-format` 保留纯文本缓冲，`PaddedLiteral` 由宿主计算对齐与宽度；混合形参支持首个字符串参数及其后的静态私有整数槽。旧包需从保留的输入重新编译。
 2. A 编译宿主覆盖层，装载前接管原有脚本加载，原生模式禁止 ERB/ERH 预读、懒载、重载、热换及回退，宿主基础流程也由包提供。不可执行未验证操作。C 将启动根与源分离，只带必要的非脚本数据，存档绑定组合，拒绝直接导入异版档案。
 3. C 用真实宿主无源目录，从 `SYSTEM_TITLE` 开始跑原创双端样本，验证原生存档读回、输入和状态。A/B 按失败层修复。D 核最终差异与失败路径；只有验收后才进入批量转译。
 

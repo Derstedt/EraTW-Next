@@ -18,6 +18,32 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_mixed_style_plain_wire_roundtrip(self):
+        source = self.root / 'mix.erb'
+        source.write_bytes(('@SYSTEM_TITLE\nCALL panel("x",7)\nCALL panel\nRETURN 0\n'
+                            '@panel(ARGS, Ink, Face)\n#DIM Face\n#DIM STATIC Ink, 1\n'
+                            'Ink = GETCOLOR()\nFONTSTYLE Face\nSETCOLOR Ink\n'
+                            'PRINTPLAINFORM [42]%ARGS%{GETSTYLE()}%"中",3,LEFT%\nRETURN 0').encode())
+        packet = json.loads(compile_pack(self.root))
+        first, panel = packet['units']
+        self.assertEqual([p['dest']['bank'] for p in panel['params']], ['ARGS', 'Ink', 'Face'])
+        self.assertEqual([p['default'] for p in panel['params']], [dict(type='Literal', text=''), 0, 0])
+        self.assertEqual(first['ops'][1]['value']['args'], [])
+        save, style, ink, plain, ret = panel['ops']
+        self.assertEqual(save['value']['value'], dict(type='StyleRead', name='GETCOLOR'))
+        self.assertEqual(style['value'], dict(type='Slot', bank='Face', indices=[0]))
+        self.assertEqual(ink['value'], dict(type='Slot', bank='Ink', indices=[0]))
+        self.assertEqual((plain['kind'], ret['kind']), ('plain-format', 'return'))
+        self.assertEqual(plain['value']['fragments'][-2:], [dict(type='StyleRead', name='GETSTYLE'),
+                         dict(type='PaddedLiteral', text='中', width=3, align='LEFT')])
+        copy = self.root / 'copy'
+        copy.mkdir()
+        (copy / 'mix.story').write_bytes(Session().build(self.root).draft(source.name).encode())
+        restored = json.loads(compile_pack(copy, drafts=True))
+        for a, b in zip(packet['units'], restored['units'], strict=True):
+            self.assertEqual(a['params'], b['params'])
+            self.assertEqual([(x['kind'], x['value']) for x in a['ops']], [(x['kind'], x['value']) for x in b['ops']])
+
     def test_source_map_and_bound_nested_call(self):
         (self.root / '0.erh').write_bytes(b'#DEFINE LIMIT_VALUE 7')
         raw = (b'\xef\xbb\xbf; keep this comment out of the pack\r\n@SYSTEM_TITLE\r\n'
@@ -34,7 +60,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.16', 10))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.17', 11))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

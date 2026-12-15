@@ -7,13 +7,13 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import Symbols
+from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
                     Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
                     arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 10
-COMPILER = 'n01.16'
+IR_VERSION = 11
+COMPILER = 'n01.17'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -100,7 +100,8 @@ class Unit:
 
 AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
-          '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '赋值': 'SET', '若式': 'IF',
+          '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '纯文本插值': 'PRINTPLAINFORM',
+          '赋值': 'SET', '若式': 'IF',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
           '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
@@ -119,7 +120,8 @@ DEFAULT_OUTPUT = {
     'default-pause-line': ('原色说等候', '原色插值说等候'),
 }
 TEXT = {'PRINT': 'text', 'PRINTL': 'line', 'PRINTW': 'pause-line',
-        'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line'}
+        'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line',
+        'PRINTPLAINFORM': 'plain-format'}
 for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default-pause-line')):
     for command, word in zip(('PRINTD', 'PRINTFORMD'), DEFAULT_OUTPUT[mode]):
         TEXT[command + suffix] = mode
@@ -327,6 +329,33 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     return None if active else result
 
 
+def _private_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
+    """Only the canonical draft spells out private index zero and its default."""
+    if not tail.startswith('(') or not tail.endswith(')'):
+        raise Unsupported('signature')
+    items = arguments(tail)
+    prefix = ()
+    if len(items) > 1:
+        if 'ARGS' in symbols.reserved or not re.fullmatch(r'ARGS(?::0)?(?:[ \t]*=[ \t]*"")?', items[0]):
+            raise Unsupported('signature')
+        prefix = (Parameter(Slot('ARGS', (0,)), Literal('')),)
+        items = items[1:]
+    if not 1 <= len(items) <= 16:
+        raise Unsupported('signature')
+    suffix = r':0[ \t]*=[ \t]*0' if author else ''
+    names = []
+    for item in items:
+        match = re.fullmatch(r'([^\W\d]\w*)' + suffix, item)
+        if (not match or match[1].upper() in PRIVATE_RESERVED | BUILTINS
+                or match[1].casefold().upper() in PRIVATE_RESERVED | BUILTINS
+                or match[1].casefold() in symbols.methods):
+            raise Unsupported('signature')
+        names.append(match[1])
+    if len({s.casefold() for s in names}) != len(names) or len({s.upper() for s in names}) != len(names):
+        raise Unsupported('duplicate-parameter')
+    return prefix, tuple(names)
+
+
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
           symbols: Symbols | None = None) -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
@@ -339,14 +368,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
-    symbols = replace(symbols, private={}, private_parameter=None) if symbols is not None else Symbols()
+    symbols = replace(symbols, private={}, private_parameters=()) if symbols is not None else Symbols()
     private: list[Private] = []
+    style_slots: set[str] = set()
     method: Span | None = None
     units: list[Unit] = []
     header = Span(1, offset, offset)
     name = source_name = ''
     params: tuple[Parameter, ...] = ()
-    pending: str | None = None
+    pending: tuple[str, ...] = ()
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -361,15 +391,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     def bind_parameter() -> None:
         nonlocal pending, params
-        if pending is None:
+        if not pending:
             return
         # Close the header once, even if the first statement subsequently fails.
-        target, pending = pending, None
-        if (not method and not errors
-                and any(d.name == target and d.size == 1 and not d.dynamic for d in private)
-                and not any(key.casefold() == target.casefold() for key in symbols.reserved)):
-            symbols.private_parameter = target
-            params = (Parameter(slot(target, symbols), 0),)
+        targets, pending = pending, ()
+        scalar = {d.name for d in private if d.size == 1 and not d.dynamic}
+        folded = {target.casefold() for target in targets}
+        if (not method and not errors and scalar.issuperset(targets)
+                and not any(key.casefold() in folded for key in symbols.reserved)):
+            symbols.private_parameters = targets
+            params += tuple(Parameter(slot(target, symbols), 0) for target in targets)
         else:
             reject('signature', header, State.BLOCKED if author else State.LEGACY)
 
@@ -401,7 +432,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('method-fallthrough', method)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
         symbols.private.clear()
-        symbols.private_parameter = None
+        symbols.private_parameters = ()
+        style_slots.clear()
         private.clear()
         single = None
         blocks.clear()
@@ -435,7 +467,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('private-declaration')
             spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size
-            private.append(Private(spelling, size, (dim[1] or '').upper() == 'DYNAMIC', at))
+            dynamic = (dim[1] or '').upper() == 'DYNAMIC'
+            private.append(Private(spelling, size, dynamic, at))
+            if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
+                    and dim[2].casefold().upper() not in SYSTEM_VARIABLES | BUILTINS):
+                style_slots.add(dim[2])
             return
         bind_parameter()
         output = TEXT.get(key)
@@ -453,14 +489,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 try:
                     value = formatted(arg, symbols)
                 except Unsupported:
-                    if output in DEFAULT_OUTPUT:
+                    if output in DEFAULT_OUTPUT or output == 'plain-format':
                         raise Unsupported('unsupported-output')
                     reject('format', at, State.BLOCKED if author else State.LEGACY)
                     return
             else:
                 value = arg
             if not errors:
-                if output in DEFAULT_OUTPUT:
+                if output in DEFAULT_OUTPUT or output == 'plain-format':
                     ops.append(Op(output, value, at))
                     return
                 ops.append(Op('format' if isinstance(value, Format) else 'text', value, at))
@@ -559,6 +595,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('outside-loop')
             # Even BREAK advances a counted loop. Keep the nearest loop kind explicit.
             op = Op(key.lower(), enclosing.kind, at)
+        elif key in ('SETCOLOR', 'FONTSTYLE') and arg.removesuffix(':0') in style_slots:
+            # Only an exact declaration spelling, optionally followed by literal index zero.
+            op = Op('foreground' if key == 'SETCOLOR' else 'font-style', slot(arg, symbols), at)
         elif key in ('SETCOLOR', 'SETBGCOLOR'):
             op = Op('foreground' if key == 'SETCOLOR' else 'background', color(arg), at)
         elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
@@ -609,7 +648,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('reset-foreground', None, at)
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
-            bank = bank_name(bank.strip(' \t'), symbols.private_parameter)
+            bank = bank_name(bank.strip(' \t'), symbols.private_parameters)
             if bank not in ARRAYS and bank.upper() not in symbols.private:
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
@@ -724,20 +763,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if name in EVENTS:
                         raise Invalid('event-signature')
                     tail = label[match.end():]
-                    params = parameters(tail)
+                    try:
+                        params = parameters(tail)
+                    except Unsupported:
+                        if name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                            raise
+                        params, pending = _private_header(tail.strip(' \t'), author, symbols)
                 except Invalid as exc:
                     reject(str(exc), at)
                 except Unsupported:
-                    # Only the canonical draft can spell the implicit index and default.
-                    suffix = r':0[ \t]*=[ \t]*0' if author else ''
-                    candidate = re.fullmatch(r'\([ \t]*([^\W\d]\w*)' + suffix + r'[ \t]*\)', tail.strip(' \t'))
-                    if (candidate and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
-                            and candidate[1].upper() not in PRIVATE_RESERVED
-                            and candidate[1].casefold().upper() not in PRIVATE_RESERVED
-                            and candidate[1].casefold() not in symbols.methods):
-                        pending = candidate[1]
-                    else:
-                        reject('signature', at, State.BLOCKED if author else State.LEGACY)
+                    reject('signature', at, State.BLOCKED if author else State.LEGACY)
             continue
         if not name:
             if not errors:
