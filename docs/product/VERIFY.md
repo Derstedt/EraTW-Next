@@ -8,6 +8,10 @@
 
 从[继承清单](BASELINE.md)选择**包含该入口**的候选，记录精确 SHA、目标分支、是否组合树或有本地差异。路径均相对所选工程根；下列命令不是让人直接在文档主线执行未合入代码，也不自动授权下载或执行外部内容。
 
+**V0 取证示例：** 在实际产出证据的检出目录运行 `git --no-replace-objects show -s --format="%H %T %P" HEAD`，依次读提交、源码树和可见的父提交。PR 的合成提交不等于提案分支顶端；本地未提交的改动也不在该树中。
+
+在[浅检出](https://git-scm.com/docs/shallow)的历史边界，`%P` 可能为空，不能据此认定是根提交。`git rev-parse --is-shallow-repository` 只说明仓库是否为浅仓库。需要核对时，在本地查看 `git --no-replace-objects cat-file commit HEAD`，只摘录首个空行前的 `tree` 和按原序排列的 `parent` 行。父提交 ID 不代表本地已有对应对象，也不能单凭它确认合并组成员。
+
 | 验证号 | 适用入口及操作 | 接收证据／不能证明什么 |
 | --- | --- | --- |
 | V0 管理与装配 | 主线 Python 3.11+：`python tools/check_repo.py`；按 SOP 提交前 `python -m unittest discover -s tests -v`，记录 skip 原因和未跟踪文件。候选树另对照其工作流、上游组合重复执行和 tree 差异 | 文档/工具可重跑，所有修改在声明范围；不会自动证明游戏兼容 |
