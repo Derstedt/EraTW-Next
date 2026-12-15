@@ -123,9 +123,15 @@ internal sealed partial class ErbLoader
         var blocks = new Stack<Scope>();
         LogicalLine last = label;
         parentProcess.scaningLine = label;
+        privateTextNames = unit.GetProperty("private").EnumerateArray().Where(d => d.GetProperty("type").ValueEquals("PrivateText"))
+            .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
-        foreach (J op in ops)
+        HashSet<int> targets = null;
+        bool hasLoopOrCatch = false;
+        static string Anchor(int index) => "N01_" + index;
+        for (int index = 0; index < ops.Length; index++)
         {
+            J op = ops[index];
             Fields(op, "kind", "value", "at", "exact_target");
             string kind = Text(op.GetProperty("kind"));
             J v = op.GetProperty("value"), exact = op.GetProperty("exact_target");
@@ -133,6 +139,16 @@ internal sealed partial class ErbLoader
             var top = blocks.Count == 0 ? null : blocks.Peek();
             Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
             if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
+            if (kind is "for" or "repeat" or "do" or "while" or "try-catch-form") hasLoopOrCatch = true;
+            if (targets?.Contains(index) == true)
+            {
+                Require(top == null && kind is not ("if" or "if-flag" or "select" or "forward" or "newline" or "fallthrough"),
+                        "forward destination");
+                // JumpTo advances to the next line. Put a native local label immediately before the target.
+                var anchor = new GotoLabelLine(pos, Anchor(index)) { ParentLabelLine = label };
+                Require(labelDic.AddLabelDollar(anchor), "forward label");
+                last = addLine(anchor, last);
+            }
             void Emit(string name, Argument arg = null)
             {
                 if (arg == null) Require(Nil(v), "unexpected value");
@@ -190,8 +206,18 @@ internal sealed partial class ErbLoader
                     var loop = blocks.FirstOrDefault(b => b.Kind is "for" or "repeat" or "while" or "do");
                     Require(loop != null && loop.Kind == Text(v), "loop target");
                     Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
+                case "forward":
+                    // Both top-level and conditional jumps land on a later top-level instruction.
+                    Require(!label.IsMethod && (top == null || top.Kind is "if" or "select"), "forward source");
+                    int target = Number(v, ops.Length - 1, index + 1);
+                    (targets ??= new HashSet<int>()).Add(target);
+                    Emit("GOTO", new VoidArgument { IsConst = true, ConstStr = Anchor(target) }); break;
                 case "call": case "jump": case "trycall": case "tryjump":
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
+                case "call-method":
+                    var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
+                    Emit("CALLF", new SpCallFArgment(new SingleTerm(method.LabelName), Array.Empty<IOperandTerm>(), actuals)
+                        { IsConst = true, ConstStr = method.LabelName }); break;
                 case "try-form": Emit("TRYCALLFORM", TryForm(v)); break;
                 case "try-catch-form":
                     blocks.Push(new Scope(kind)); Emit("TRYCCALLFORM", TryForm(v)); break;
@@ -210,6 +236,12 @@ internal sealed partial class ErbLoader
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
                 case "store": Emit("SET", Store(v)); break;
                 case "text-store": case "string-store": case "append-text": Emit("SET", TextStore(v, kind)); break;
+                case "clear-text":
+                    string local = Text(v);
+                    Require(local is "LOCALS" or "ARGS", "clear bank");
+                    var column = Variable(local, new IOperandTerm[] { new SingleTerm(0) }, false);
+                    Require(column.Identifier is { IsString: true, IsArray1D: true, IsLocal: true, IsConst: false, IsCalc: false }, "clear column");
+                    Emit("VARSET", new SpVarSetArgument(column, new SingleTerm(""), null, null)); break;
                 case "fill":
                     Typed(v, "Fill", "bank", "value");
                     var bank = Variable(Id(v.GetProperty("bank")), new IOperandTerm[] { new SingleTerm(0) }, true);
@@ -219,8 +251,8 @@ internal sealed partial class ErbLoader
                     Typed(v, "BitWrite", "dest", "bits");
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
                         Items(v.GetProperty("bits"), 64, 1).Select(i => (IOperandTerm)new SingleTerm(Number(i, 63))).ToArray())); break;
-                case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v, foreground: true))); break;
-                case "background": Emit("SETBGCOLOR", new SpColorArgument(ColorValue(v, foreground: false))); break;
+                case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v))); break;
+                case "background": Emit("SETBGCOLOR", new SpColorArgument(ColorValue(v))); break;
                 case "reset-background": Emit("RESETBGCOLOR"); break;
                 case "reset-foreground": Emit("RESETCOLOR"); break;
                 case "add-bold": Emit("FONTBOLD"); break;
@@ -233,6 +265,7 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
+        Require(targets == null || !hasLoopOrCatch, "forward in loop or catch procedure");
         Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);
     }

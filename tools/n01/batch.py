@@ -13,7 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
+                       SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Builtin, Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
                     Store, TextMethod, TextStore, calls, is_text, render)
@@ -100,6 +100,7 @@ class Build:
                 'csv': sum(s.kind == 'csv' for s in sources),
                 'files': counts(max(u.state for u in group) for group in groups),
                 'units': counts(u.state for group in groups for u in group),
+                'adapted_method_returns': counts(u.state for g in groups for u in g if u.adapted_return),
                 'diagnostics': dict(Counter(i.code for g in groups for u in g for i in u.issues)),
             }
 
@@ -124,8 +125,8 @@ class Build:
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
-                  'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
-        terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
+                  'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
+        terms = {'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
                  'load': '读档', 'return-method': '方法返回', 'return-text-method': '方法返回', 'while': '当', 'loop': '循环若',
                  'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
         lines = []
@@ -136,7 +137,11 @@ class Build:
                 lines.append('字符串方法' if unit.returns == 'str' else '方法')
             for decl in unit.private:
                 mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
-                lines.append(f'私有 {mode} {decl.name}, {decl.size}')
+                if isinstance(decl, PrivateText):
+                    suffix = ' = ' + ', '.join(f'"{v}"' for v in decl.initial) if decl.initial else ''
+                    lines.append(f'私有字符串 {mode} {decl.name}, {decl.size}{suffix}')
+                else:
+                    lines.append(f'私有 {mode} {decl.name}, {decl.size}')
             for i, op in enumerate(unit.ops):
                 value = op.value
                 if op.kind in DEFAULT_OUTPUT:
@@ -160,6 +165,8 @@ class Build:
                         lines.append(('说 ' if newline else '接写 ') + str(value))
                 elif op.kind == 'if-flag':
                     lines.append(f'若 {aliases[value]}' if value in aliases else f'若式 FLAG:{value}')
+                elif op.kind == 'clear-text':
+                    lines.append('清空整列 ' + value)
                 elif isinstance(value, Fill):
                     lines.append('整列 ' + value.render())
                 elif isinstance(value, Counted):
@@ -188,7 +195,7 @@ class Build:
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.source_name, u.params, u.returns, [d[:3] for d in u.private],
+            return [(u.source_name, u.params, u.returns, [(type(d), d[:3], d[4:]) for d in u.private],
                      [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
@@ -276,6 +283,7 @@ def same_body(first: Unit, other: Unit) -> bool:
     if (first.name != other.name or first.source_name != other.source_name
             or first.name in SYSTEM or SYSTEM_NUMBER.fullmatch(first.name)
             or first.method or other.method or first.private or other.private
+            or any(op.kind == 'placeholder' for op in first.ops)
             or first.issues or other.issues or not first.ops or len(first.ops) != len(other.ops)):
         return False
 
@@ -290,6 +298,15 @@ def same_body(first: Unit, other: Unit) -> bool:
 
     return (equal(first.params, other.params) and first.returns is other.returns is None
             and all(equal(a._replace(at=b.at), b) for a, b in zip(first.ops, other.ops)))
+
+
+def placeholder_pair(empty: Unit, actual: Unit) -> bool:
+    # Caller verifies exact count, common file and complete declaration scan.
+    return (empty.source_name == actual.source_name and empty.name not in SYSTEM
+            and not SYSTEM_NUMBER.fullmatch(empty.name)
+            and all(not (u.params or u.private or u.method or u.issues) for u in (empty, actual))
+            and len(empty.ops) == 1 and (empty.empty_candidate or empty.ops[0].kind == 'placeholder')
+            and bool(actual.ops) and actual.ops[0].kind not in ('fallthrough', 'placeholder'))
 
 
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
@@ -316,11 +333,26 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # representative only after checking the entire possible declaration set.
     # Propagate failures both ways, including failures discovered through cycles.
     equivalent = set()
+    placeholders = set()
     if package and not package.opaque:
         for key, locations in names.items():
             if len(locations) < 2 or len(locations) != package.labels[key]:
                 continue
             primary, *others = locations
+            if len(locations) == 2 and primary[0] == others[0][0]:
+                path = primary[0]
+                pair = files[path]
+                for empty, actual in (locations, locations[::-1]):
+                    unit = pair[empty[1]]
+                    if placeholder_pair(unit, pair[actual[1]]):
+                        linked[path][empty[1]] = replace(unit, ops=(Op('placeholder', None, unit.ops[0].at),))
+                        callers[actual].append((empty, unit.header))
+                        placeholders.add(empty)
+                        equivalent.add(key)
+                        names[key] = [actual]
+                        break
+                if key in equivalent:
+                    continue
             first = files[primary[0]][primary[1]]
             if all(same_body(first, files[p][j]) for p, j in others):
                 equivalent.add(key)
@@ -366,6 +398,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             loc = (path, slot)
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
+            if unit.ops and unit.ops[0].kind == 'placeholder' and loc not in placeholders:
+                fail(loc, Issue('invalid-placeholder', unit.header))
             tails = {}
             for op in unit.ops:
                 if op.kind in ('try-form', 'try-catch-form'):

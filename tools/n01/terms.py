@@ -118,9 +118,10 @@ class Choice:
 
 Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText | Builtin | Choice
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
-_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE'})
+_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
+    'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
@@ -247,6 +248,13 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(symbols.names[table, part].number)
         else:
             raise Unsupported('index')
+    if symbols and bank.upper() in symbols.private_text:
+        if not indices:
+            indices.append(0)
+        if (not string or symbols.private_text[bank.upper()] != token or len(indices) != 1
+                or type(indices[0]) is not int or not 0 <= indices[0] < symbols.private[bank.upper()]):
+            raise Invalid('private-text-index')
+        return SharedTextSlot(token, tuple(indices))
     if symbols and token in symbols.shared:
         shared = symbols.shared[token]
         if string != (shared.kind == 'str'):
@@ -315,6 +323,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             key = token.upper()
             shared = symbols.shared.get(token) if symbols else None
             string = shared.kind == 'str' if shared else key in STRINGS | NAMES | {'CSTR'}
+            if symbols and key in symbols.private_text:
+                string = True
             subs: list[str | Index] = []
             while tokens[pos] == ':':
                 pos += 1

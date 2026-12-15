@@ -68,6 +68,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
     ordered = []
     targets = {}
     origins = {}
+    placeholders = {}
     for index, source in enumerate(build.manifest):
         for unit in build.files.get(source.path, ()):
             if unit.issues:
@@ -77,6 +78,11 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                 raise ValueError(f'{source.path}:{unit.header.line}: system entry cannot take arguments')
             if unit.name != unit.source_name.casefold():
                 raise ValueError(f'{source.path}:{unit.header.line}: ambiguous label')
+            if unit.ops[0].kind == 'placeholder':
+                if not profile.adapted or unit.name in placeholders:
+                    raise ValueError(f'{source.path}:{unit.header.line}: invalid placeholder')
+                placeholders[unit.name] = [dict(source=index, header=list(unit.header))]
+                continue
             if unit.name in targets:
                 primary = ordered[targets[unit.name][0]][1]
                 if not profile.adapted or not same_body(primary, unit):
@@ -104,7 +110,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
         units.append(dict(source=index, name=unit.source_name, header=list(unit.header),
                           params=_encode(unit.params, targets, header), private=_encode(unit.private, targets, header),
                           method=_encode(unit.method, targets, header), returns=unit.returns,
-                          origins=origins[unit.name], ops=ops))
+                          origins=origins[unit.name], placeholders=placeholders.get(unit.name, []), ops=ops))
     packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
                   sources=[asdict(s) for s in build.manifest], units=units,
                   shared=[asdict(d) for d in build.symbols.shared.values()])

@@ -88,21 +88,25 @@ namespace MinorShift.Emuera.GameProc
             var term = Variable(bank, args, write, parameter, shared);
             if (textDestination)
             {
-                Require(shared || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
+                Require(shared || term.Identifier.IsPrivate || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
                         "string destination");
-                Require(term.Identifier is { IsString: true, IsArray1D: true, IsPrivate: false, IsConst: false, IsCalc: false }
+                Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false }
                         && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
             }
             if (term.Identifier.IsPrivate)
-                Require(args.Length == 1 && args[0] is SingleTerm idx && idx.Int < term.Identifier.GetLength(), "private index");
+            {
+                if (term.Identifier.IsString) Require(privateTextNames?.Contains(bank) == true, "private text spelling");
+                Require(args.Length == 1 && indices[0].ValueKind == JsonValueKind.Number && args[0] is SingleTerm idx
+                        && idx.Int < term.Identifier.GetLength(), "private index");
+            }
             return term;
         }
 
-        private IOperandTerm ColorValue(J value, bool foreground)
+        private IOperandTerm ColorValue(J value)
         {
-            if (value.ValueKind == JsonValueKind.Object && Text(value.GetProperty("type")) is "Builtin" or "StyleRead")
-                return Integer(value);
-            return foreground ? StyleValue(value, 0xffffff) : new SingleTerm(Number(value, 0xffffff));
+            if (value.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(value, 0xffffff));
+            Require(Text(value.GetProperty("type")) is "Builtin" or "StyleRead" or "Method" or "Slot", "color operand");
+            return Integer(value);
         }
 
         private IOperandTerm StyleValue(J value, int max)
@@ -128,7 +132,8 @@ namespace MinorShift.Emuera.GameProc
 
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
-            "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT"
+            "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
+            "GETDEFCOLOR", "TOUPPER", "CHARATU", "STRLENSU"
         };
 
         private IOperandTerm Builtin(J x)
@@ -136,7 +141,7 @@ namespace MinorShift.Emuera.GameProc
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
             Require(nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            var args = Items(x.GetProperty("args"), 256, 1).Select(Operand).ToArray();
+            var args = Items(x.GetProperty("args"), 256, name == "GETDEFCOLOR" ? 0 : 1).Select(Operand).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),

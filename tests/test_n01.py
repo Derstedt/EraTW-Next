@@ -132,7 +132,7 @@ class NarrativeTests(unittest.TestCase):
         self.write('a.erb', '@Parent\nRETURN Score(1)')
         self.write('b.erb', '@Score(ARG)\n#FUNCTION\nRETURNF ARG')
         self.assertTrue(self.session.build(self.root, native).files['a.erb'][0].ops)
-        for target in ('@Score(ARG)\n#FUNCTION\nIF ARG\nRETURNF 1\nENDIF',
+        for target in ('@Score(ARG)\n#FUNCTION\nIF ARG\nRETURNF 1',
                        '@Score(ARGS)\n#FUNCTION\nRETURNF 0\n@ToStr\nWAIT', '@Score(ARG)\nRETURN 0',
                        '@Score(ARG)\n#FUNCTION\nRETURNF ARG\n@score\nWAIT'):
             self.write('b.erb', target)

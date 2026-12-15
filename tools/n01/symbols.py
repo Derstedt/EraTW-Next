@@ -159,9 +159,10 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
-                          'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT'.split())
+                          'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
+                          'GETDEFCOLOR TOUPPER CHARATU STRLENSU'.split())
 BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
-_DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有[ \t]|;[!#];)')
+_DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 # LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name
 # may contain non-ASCII punctuation. Keep its entire spelling as a possible
@@ -312,7 +313,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 package.strings.add(current)
             elif code.startswith((';!;', ';#;')) and '@' in code:
                 package.opaque = True
-        if package is not None and re.match(r'(?:#(?:DIMS?F?|DEFINE|FUNCTIONS?_REF)|私有)[ \t]', code, re.I):
+        if package is not None and re.match(r'(?:#(?:DIMS?F?|DEFINE|FUNCTIONS?_REF)|私有(?:字符串)?)[ \t]', code, re.I):
             # Count rejected declarations too. A private or macro in a different
             # file can invalidate an otherwise unchanged shared-slot binding.
             left = code.partition('=')[0].partition(',')[0]
@@ -337,6 +338,7 @@ class Symbols:
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     private: dict[str, int] = field(default_factory=dict)
+    private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
     private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.
     builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)

@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir15", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir16", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -86,10 +86,23 @@ namespace MinorShift.Emuera.GameProc
             int offset = unit.GetProperty("header")[1].GetInt32();
             Require(headers.Add((source, offset)), "duplicate header");
             var origins = Items(unit.GetProperty("origins"), 100000);
-            if (origins.Length == 0) return;
+            var placeholders = Items(unit.GetProperty("placeholders"), 1);
+            if (origins.Length == 0 && placeholders.Length == 0) return;
             Require(!label.IsSystem && !label.IsEvent && !label.IsMethod && unit.GetProperty("private").GetArrayLength() == 0,
                     "non-ordinary origin");
-            int count = unit.GetProperty("ops").GetArrayLength();
+            J ops = unit.GetProperty("ops");
+            int count = ops.GetArrayLength();
+            if (placeholders.Length != 0)
+            {
+                J empty = placeholders[0];
+                Fields(empty, "source", "header");
+                J at = empty.GetProperty("header");
+                Position(source, at);
+                Require(origins.Length == 0 && unit.GetProperty("params").GetArrayLength() == 0 && count > 0
+                        && Text(ops[0].GetProperty("kind")) is not ("fallthrough" or "placeholder")
+                        && empty.GetProperty("source").GetInt32() == source && headers.Add((source, at[1].GetInt32())),
+                        "placeholder pair");
+            }
             foreach (var origin in origins)
             {
                 Fields(origin, "source", "header", "ops");
@@ -114,6 +127,7 @@ namespace MinorShift.Emuera.GameProc
         private J[] nativeUnits;
         private HashSet<string> nativeBuiltins;
         private HashSet<string> sharedNames;
+        private HashSet<string> privateTextNames;
 
         private void DeclareShared(J declarations, J[] sources, HashSet<string> builtins, ref int cells)
         {
@@ -163,8 +177,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.23"
-                        && root.GetProperty("ir").GetInt32() == 15, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.24"
+                        && root.GetProperty("ir").GetInt32() == 16, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -197,7 +211,7 @@ namespace MinorShift.Emuera.GameProc
                 for (int i = 0; i < units.Length; ++i)
                 {
                     J u = units[i];
-                    Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "ops");
+                    Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "placeholders", "ops");
                     int src = Number(u.GetProperty("source"), sources.Length - 1);
                     J header = u.GetProperty("header");
                     var pos = Position(src, header);
@@ -247,10 +261,18 @@ namespace MinorShift.Emuera.GameProc
                 foreach (var label in labels)
                 {
                     nestCheck(label);
-                    setJumpTo(label);
-                    for (LogicalLine line = label.NextLine; line is InstructionLine op; line = line.NextLine)
+                    // CALLF.SetJumpTo requires a complete dictionary. Do not publish it on failed validation.
+                    labelDic.Initialized = true;
+                    try { setJumpTo(label); }
+                    finally { labelDic.Initialized = false; }
+                    for (LogicalLine line = label.NextLine; line is not NullLine; line = line.NextLine)
                     {
+                        if (line is GotoLabelLine) continue;
+                        if (line is not InstructionLine op) throw Reject("invalid native line");
                         Require(!line.IsError && op.Argument != null, "native link");
+                        if (op.FunctionCode == FunctionCode.GOTO)
+                            Require(op.Argument.IsConst && op.JumpTo is GotoLabelLine anchor && anchor.ParentLabelLine == label
+                                    && anchor.LabelName == op.Argument.ConstStr && anchor.NextLine is InstructionLine, "forward link");
                         if (op.FunctionCode is FunctionCode.TRYCALLFORM or FunctionCode.TRYCCALLFORM)
                         {
                             // Only the host resolves the name; nestCheck links both boundaries of a TRYC.
@@ -262,6 +284,10 @@ namespace MinorShift.Emuera.GameProc
                                     && form.UDFArgument == null && op.JumpTo == null, "dynamic call");
                             hasTryForm = true;
                         }
+                        else if (op.FunctionCode == FunctionCode.CALLF)
+                            Require(op.Argument is SpCallFArgment { IsConst: true } callf
+                                    && callf.FuncTerm is MinorShift.Emuera.GameData.Function.UserDefinedMethodTerm bound
+                                    && bound.Call.TopLabel == labelDic.GetNonEventLabel(callf.ConstStr), "method target mismatch");
                         else if (op.Argument is SpCallArgment call)
                             Require(call.IsConst && call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
                                     && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
@@ -281,7 +307,12 @@ namespace MinorShift.Emuera.GameProc
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;
             }
-            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; nativeBuiltins = null; sharedNames = null; }
+            finally
+            {
+                parentProcess.scaningLine = null;
+                nativeUnits = null; nativeLabels = null; nativeBuiltins = null;
+                sharedNames = null; privateTextNames = null;
+            }
         }
 
         private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
@@ -290,18 +321,22 @@ namespace MinorShift.Emuera.GameProc
             var scalar = new HashSet<string>(StringComparer.Ordinal);
             foreach (var d in Items(unit.GetProperty("private"), 1024))
             {
-                Typed(d, "Private", "name", "size", "dynamic", "at");
+                bool text = d.GetProperty("type").ValueEquals("PrivateText");
+                if (text) Typed(d, "PrivateText", "name", "size", "dynamic", "at", "initial");
+                else Typed(d, "Private", "name", "size", "dynamic", "at");
                 Position(source, d.GetProperty("at"));
                 var name = Id(d.GetProperty("name"));
-                int size = Number(d.GetProperty("size"), 1000000, 1);
+                int size = Number(d.GetProperty("size"), text ? 65536 : 1000000, 1);
                 Require(!sharedNames.Contains(name) && locals.Add(name) && (cells += size) <= 8000000, "private limits");
-                if (!d.GetProperty("dynamic").GetBoolean() && size == 1) scalar.Add(name);
+                bool isStatic = !d.GetProperty("dynamic").GetBoolean();
+                string[] initial = text ? Items(d.GetProperty("initial"), isStatic ? size : 0).Select(Text).ToArray() : null;
+                if (!text && isStatic && size == 1) scalar.Add(name);
                 string error = "";
                 int severity = 0;
                 GlobalStatic.IdentifierDictionary.CheckUserPrivateVarName(ref error, ref severity, name.ToUpper());
                 Require(!Banks.Contains(name.ToUpperInvariant()) && severity == 0 && label.AddPrivateVariable(new UserDefinedVariableData {
-                    Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = !d.GetProperty("dynamic").GetBoolean(),
-                    Lengths = new[] { size }
+                    Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = isStatic,
+                    Lengths = new[] { size }, TypeIsStr = text, DefaultStr = initial is { Length: > 0 } ? initial : null
                 }), "private declaration");
             }
             var parameters = Items(unit.GetProperty("params"), 256);
@@ -323,7 +358,8 @@ namespace MinorShift.Emuera.GameProc
                 Require(seen.Add((bank, idx)), "duplicate parameter");
                 if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
                 else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);
-                else Require(!label.IsMethod && scalar.Contains(bank) && idx == 0 && value.GetInt64() == 0, "parameter bank");
+                else Require((!label.IsMethod || (label.MethodType == EraType.Integer && parameters.Length == 1))
+                             && scalar.Contains(bank) && idx == 0 && value.GetInt64() == 0, "parameter bank");
                 label.Arg[i] = Slot(dest, bank != "ARGS", parameter: true);
                 label.Def[i] = bank == "ARGS" ? Literal(value) : new SingleTerm(value.GetInt64());
                 if (mixed) Require(i == 0 ? bank == "ARGS" && idx == 0 && label.Def[i].Str == ""

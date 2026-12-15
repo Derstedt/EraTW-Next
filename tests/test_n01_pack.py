@@ -18,6 +18,54 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir16_adaptations_and_boundaries(self):
+        p = Profile.native_rules()
+        source = self.root / 'erb'
+        source.mkdir()
+        a = source / 'sample.erb'
+        a.write_text('@SYSTEM_TITLE\nTRYCALLFORM Leaf{ARG}\nCALLF Paint(2)\nCALLF Note()\n'
+                     '@Leaf1\n; reserved\n@Leaf1\nIF ARG\nGOTO 完成\nENDIF\nRETURN\n$完成\n'
+                     'SETCOLOR Shade("x")\nSETBGCOLOR GETDEFCOLOR()\nSETCOLOR CFLAG:1:2\n'
+                     '@Shade(ARGS)\n#FUNCTION\nSELECTCASE TOUPPER(ARGS)\nCASE "X", "Y"\n'
+                     'RETURNF 0xA0B0C0\nENDSELECT\n@Paint(Pigment)\n#FUNCTION\n#DIM Pigment\n'
+                     'VARSET LOCALS\nLOCAL = Pigment\n@Note\n#FUNCTIONS\n#DIMS DYNAMIC BufferText, 3\n'
+                     '#DIMS Palette, 2 = "A", "B"\nVARSET ARGS\nBufferText:1 \'= CHARATU(Palette,0)\n'
+                     'LOCAL = STRLENSU(BufferText:1)', encoding='utf-8')
+        units = json.loads(compile_pack(source, profile=p))['units']
+        entry, leaf, shade, paint, note = units
+        self.assertEqual(leaf['placeholders'][0]['header'][0], 5)
+        self.assertEqual(leaf['ops'][1]['value'], 4)
+        self.assertEqual(leaf['ops'][4]['value']['target'], 2)
+        self.assertEqual([u['value']['type'] for u in entry['ops'][1:]], ['Method', 'TextMethod'])
+        self.assertEqual([u['ops'][-1]['value'] for u in (shade, paint)], [0, 0])
+        self.assertEqual(note['private'][1]['initial'], ['A', 'B'])
+        self.assertEqual(note['ops'][-1]['value']['text'], '')
+        story = Session().build(source, p).draft(a.name)
+        self.assertIn('占位', story)
+        folder = self.root / 'draft'
+        folder.mkdir()
+        (folder / 'sample.story').write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(folder, profile=p, drafts=True))['units']
+        self.assertEqual(len(other[1]['placeholders']), 1)
+        for x, y in zip(units, other, strict=True):
+            self.assertEqual([(op['kind'], op['value']) for op in x['ops']],
+                             [(op['kind'], op['value']) for op in y['ops']])
+        a.write_bytes(b'@SYSTEM_TITLE\nCALL Leaf\n@Leaf\nSETCOLOR 3\n@Leaf\n; inert')
+        reverse = json.loads(compile_pack(source, profile=p))['units']
+        self.assertEqual((reverse[0]['ops'][0]['value']['target'], reverse[1]['placeholders'][0]['header'][0]), (1, 5))
+        a.write_text('@SYSTEM_TITLE\nIF ARG\nGOTO 开\nELSEIF ARG:1\nGOTO 末\nENDIF\nRETURN\n'
+                     '$开\nIF ARG:2\nWAIT\nENDIF\nRETURN\n$末\nSETCOLOR 1', encoding='utf-8')
+        adapted = Session().build(source, p)
+        self.assertIn('前跳 10', adapted.draft(a.name))
+        self.assertEqual([op.kind for op in adapted.files[a.name][0].ops][:6],
+                         ['if', 'elseif', 'forward', 'else', 'return', 'end'])
+        for body in ('@A\nWAIT\n@A\nRETURN', '@A\nWAIT\n@A\n[SKIPSTART]\n[SKIPEND]',
+                     '@A\nGOTO b\nIF 1\n$b\nWAIT\nENDIF', '@A\n#DIMS DYNAMIC NewText = "x"\nWAIT',
+                     '@A\nGOTO b\nREPEAT 2\nREND\n$b\nWAIT', '@A\n#DIMS NewText\nNewText:1 = x'):
+            a.write_text('@SYSTEM_TITLE\nWAIT\n' + body, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=body):
+                compile_pack(source, profile=p)
+
     def test_ir15_text_conditions_and_origins(self):
         profile = Profile.native_rules()
         entry, extra = self.root / 'a.erb', self.root / 'b.erb'
@@ -239,7 +287,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.23', 15))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.24', 16))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

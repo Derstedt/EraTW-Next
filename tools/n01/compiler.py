@@ -8,13 +8,13 @@ from enum import IntEnum
 from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
-from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, StyleRead,
+from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 15
-COMPILER = 'n01.23'
+IR_VERSION = 16
+COMPILER = 'n01.24'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -61,6 +61,14 @@ class Private(NamedTuple):
     at: Span
 
 
+class PrivateText(NamedTuple):
+    name: str
+    size: int
+    dynamic: bool
+    at: Span
+    initial: tuple[str, ...]
+
+
 class CaseTest(NamedTuple):
     operator: str
     bound: int
@@ -90,10 +98,12 @@ class Unit:
     issues: tuple[Issue, ...]
     params: tuple[Parameter, ...] = ()
 
-    private: tuple[Private, ...] = ()
+    private: tuple[Private | PrivateText, ...] = ()
     method: Span | None = None
     source_name: str = ''
     returns: str | None = None
+    empty_candidate: bool = False
+    adapted_return: bool = False
 
     @property
     def state(self) -> State:
@@ -106,7 +116,8 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '赋值': 'SET', '若式': 'IF',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
-          '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
+          '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '私有字符串': '#DIMS',
+          '占位': 'PLACEHOLDER', '前跳': 'FORWARD', '执行方法': 'CALLF', '清空整列': 'CLEAR_TEXT', '恢复字色': 'RESETCOLOR',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
           '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
@@ -334,12 +345,65 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     return None if active else result
 
 
+def _forward_ops(ops: list[Op]) -> list[Op] | None:
+    """Resolve exact, local forward labels after SIF and output expansion."""
+    result = []
+    labels = {}
+    folded = set()
+    used = set()
+    destinations = set()
+    depth = 0
+    for op in ops:
+        kind = op.kind
+        if kind in LOOPS or kind in ('try-catch-form', 'break', 'continue'):
+            return None
+        if kind == 'local-label':
+            if depth or op.value.casefold() in folded:
+                return None
+            labels[op.value] = len(result)
+            folded.add(op.value.casefold())
+            continue
+        if not depth and kind not in ('if', 'if-flag', 'select', 'forward', 'local-goto',
+                                  'newline', 'fallthrough', 'placeholder'):
+            destinations.add(len(result))
+        if kind in ('if', 'if-flag', 'select'):
+            depth += 1
+        elif kind in ('end', 'end-select'):
+            depth -= 1
+        result.append(op)
+    # IF a: GOTO L; ELSEIF b: GOTO M; ENDIF; RETURN; $L; IF ...
+    # The first jump would land on a block opener. Move the terminal RETURN
+    # into ELSE instead: identical short-circuit order and no new jump target.
+    for i, op in enumerate(result):
+        if (op.kind != 'local-goto' or not i or i + 5 >= len(result)
+                or labels.get(op.value) != i + 5 or result[i + 5].kind not in ('if', 'if-flag')
+                or result[i - 1].kind not in ('if', 'if-flag')
+                or [v.kind for v in result[i + 1:i + 5]] != ['elseif', 'local-goto', 'end', 'return']):
+            continue
+        branch, jump, end, ret = result[i + 1:i + 5]
+        result[i:i + 5] = [branch, jump, Op('else', None, op.at), ret, end]
+        destinations.discard(i + 4)
+        used.add(op.value)
+    for i, op in enumerate(result):
+        if op.kind == 'local-goto':
+            used.add(op.value)
+            dest = labels.get(op.value)
+        elif op.kind == 'forward':
+            dest = op.value
+        else:
+            continue
+        if dest not in destinations or dest <= i:
+            return None
+        result[i] = Op('forward', dest, op.at)
+    return result if used == labels.keys() else None
+
+
 def _text_assignment(line: str, symbols: Symbols):
     match = TEXT_ASSIGN.fullmatch(line)
     if match:
         bank = match[1]
         decl = symbols.shared.get(bank)
-        if (bank.isascii() and bank.upper() in TEXT_BANKS) or (decl and decl.kind == 'str'):
+        if bank.upper() in symbols.private_text or (bank.isascii() and bank.upper() in TEXT_BANKS) or (decl and decl.kind == 'str'):
             return match
     return None
 
@@ -420,8 +484,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
-    symbols = replace(symbols, private={}, private_parameters=()) if symbols is not None else Symbols()
-    private: list[Private] = []
+    symbols = replace(symbols, private={}, private_text={}, private_parameters=()) if symbols is not None else Symbols()
+    private: list[Private | PrivateText] = []
+    pure_body = True
     style_slots: set[str] = set()
     method: Span | None = None
     returns = None
@@ -448,9 +513,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         # Close the header once, even if the first statement subsequently fails.
         targets, pending = pending, ()
-        scalar = {d.name for d in private if d.size == 1 and not d.dynamic}
+        scalar = {d.name for d in private if isinstance(d, Private) and d.size == 1 and not d.dynamic}
         folded = {target.casefold() for target in targets}
-        if (not method and not errors and scalar.issuperset(targets)
+        allowed = not method or (symbols.native and returns == 'int' and not params and len(targets) == 1)
+        if (allowed and not errors and scalar.issuperset(targets)
                 and not any(key.casefold() in folded for key in symbols.reserved)):
             symbols.private_parameters = targets
             params += tuple(Parameter(slot(target, symbols), 0) for target in targets)
@@ -467,13 +533,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if blocks:
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
         if transfer:
-            structured = None if errors else _structure_retries(ops)
+            structured = None
+            if not errors:
+                if symbols.native:
+                    structured = _forward_ops(ops)
+                if structured is None and not author:
+                    structured = _structure_retries(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
                 ops[:] = structured
             transfer = None
-        if not ops and not errors:
+        empty_candidate = pure_body and not author and not ops and not errors
+        if not ops and not errors and not (method and symbols.native):
             # Process.ScriptProc ends an ordinary function at the next label or EOF.
             if name and not author and not method and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name):
                 ops.append(Op('fallthrough', 0, header))
@@ -482,14 +554,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
             reject('invalid-fallthrough', ops[0].at)
         return_kind = 'return-text-method' if returns == 'str' else 'return-method'
-        if method and not errors and (ops[-1].kind != return_kind or blocks):
-            if symbols.native and not blocks and ops[-1].kind == 'end' and _returns_on_all_branches(ops):
-                # The native loader requires a final RETURNF. Its span belongs to the closing ENDIF.
-                ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at))
+        if ops and ops[0].kind == 'placeholder' and len(ops) != 1:
+            reject('invalid-placeholder', ops[0].at)
+        adapted_return = False
+        if method and not errors and (not ops or ops[-1].kind != return_kind):
+            if symbols.native:
+                # A native adaptation, not a claim about historical fallthrough.
+                adapted_return = not _returns_on_all_branches(ops)
+                ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at if ops else method))
             else:
                 reject('method-fallthrough', method)
-        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name, returns))
+        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
+                          source_name, returns, empty_candidate, adapted_return))
         symbols.private.clear()
+        symbols.private_text.clear()
         symbols.private_parameters = ()
         style_slots.clear()
         private.clear()
@@ -503,7 +581,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
-        if key in ('#DIM', '#FUNCTION') or (symbols.native and key == '#FUNCTIONS'):
+        if key in ('#DIM', '#FUNCTION') or (symbols.native and key in ('#FUNCTIONS', '#DIMS')):
             if ops or single or blocks:
                 raise Invalid('late-declaration')
             if key in ('#FUNCTION', '#FUNCTIONS'):
@@ -516,7 +594,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         or (symbols.native and not NAME.fullmatch(source_name))):
                     reject('method-policy', at)
                 return
-            dim = DECL.fullmatch(arg.strip(' \t'))
+            text_decl = key == '#DIMS'
+            left, sep, initial = arg.partition('=') if text_decl else (arg, '', '')
+            dim = DECL.fullmatch(left.strip(' \t'))
             if not dim:
                 reject('directive', at, State.BLOCKED if author else State.LEGACY)
                 return
@@ -526,9 +606,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or bank in symbols.private or not symbols.headers_known
                     or (pending and (bank in SYSTEM_VARIABLES or dim[2].casefold().upper() in SYSTEM_VARIABLES))):
                 raise Invalid('private-declaration')
+            dynamic = (dim[1] or '').upper() == 'DYNAMIC'
+            if text_decl:
+                if (bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
+                        or dim[2].casefold() in symbols.methods or len(dim[2]) > 512 or (dynamic and sep)):
+                    raise Invalid('private-text-declaration')
+                values = arguments(',' + initial) if sep else ()
+                if not all(QUOTED.fullmatch(item) for item in values):
+                    raise Unsupported('private-text-initial')
+                size = int(dim[3]) if dim[3] else max(1, len(values))
+                if not len(values) <= size <= 65536:
+                    raise Invalid('private-text-size')
+                symbols.private_text[bank] = dim[2]
+                symbols.private[bank] = size
+                private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values)))
+                return
             spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size
-            dynamic = (dim[1] or '').upper() == 'DYNAMIC'
             private.append(Private(spelling, size, dynamic, at))
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
                     and dim[2].casefold().upper() not in SYSTEM_VARIABLES | BUILTINS):
@@ -624,11 +718,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             label = line.startswith('$')
             target = line[1:] if label else arg
             if (method or (label and single) or not symbols.headers_known
-                    or not re.fullmatch(r'[A-Za-z_]\w*', target, re.ASCII)
+                    or not re.fullmatch(r'[^\W\d]\w*', target, 0 if symbols.native else re.ASCII)
                     or target.upper() in symbols.reserved or target.upper() in symbols.private):
                 raise Invalid('unsupported-transfer')
             transfer = transfer or at
             op = Op('local-label' if label else 'local-goto', target, at)
+        elif author and symbols.native and key == 'FORWARD':
+            if method or not NUMBER.fullmatch(arg) or len(arg) > 9:
+                raise Invalid('unsupported-transfer')
+            transfer = transfer or at
+            op = Op('forward', int(arg), at)
+        elif author and symbols.native and key == 'PLACEHOLDER':
+            if (arg or method or params or private or ops or blocks or single or name in SYSTEM
+                    or SYSTEM_NUMBER.fullmatch(name)):
+                raise Invalid('invalid-placeholder')
+            op = Op('placeholder', None, at)
         elif key in ('IF', 'SIF', 'ELSEIF'):
             if key == 'ELSEIF':
                 if not top or top.kind != 'if' or top.fallback:
@@ -706,9 +810,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             value = symbols.constant(arg) if symbols.native else None
             if value is not None:
                 value = color(str(value))
-            elif symbols.native and '(' in arg:
+            elif symbols.native and ('(' in arg or re.fullmatch(r'[^\W\d]\w*(?::\w+)*', arg)):
                 value = expression(arg, symbols)
-                if not isinstance(value, (Builtin, StyleRead)):
+                if not isinstance(value, (Builtin, StyleRead, Method, Slot)):
                     raise Unsupported('color-value')
             else:
                 value = color(arg)
@@ -759,10 +863,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
             op = Op('reset-foreground', None, at)
+        elif symbols.native and key == 'CALLF':
+            if not re.fullmatch(r'[^\W\d]\w*[ \t]*\(.*\)', arg):
+                raise Unsupported('call-method')
+            value = expression(arg, symbols, actual=True)
+            if not isinstance(value, Method):
+                raise Invalid('call-method')
+            op = Op('call-method', value, at)
+        elif symbols.native and (key == 'VARSET' or author and key == 'CLEAR_TEXT') and arg in ('LOCALS', 'ARGS'):
+            if arg in symbols.reserved or not symbols.headers_known:
+                raise Unsupported('fill-target')
+            op = Op('clear-text', arg, at)
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
             bank = bank_name(bank.strip(' \t'), symbols.private_parameters)
-            if bank not in ARRAYS and bank.upper() not in symbols.private:
+            if bank.upper() in symbols.private_text or (bank not in ARRAYS and bank.upper() not in symbols.private):
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
         elif key == 'RETURNF':
@@ -774,7 +889,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('return-type')
                 op = Op('return-text-method', result, at)
             else:
-                op = Op('return-method', expression(arg, symbols), at)
+                # Accept the host's 24-bit hex literals in color-returning methods.
+                result = (int(arg, 16) if symbols.native and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', arg)
+                          else expression(arg, symbols))
+                op = Op('return-method', result, at)
         elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
             try:
                 if key == 'RETURN':
@@ -847,6 +965,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
+                pure_body = False
                 if skip:
                     reject('nested-skip', at)
                 skip = at
@@ -870,6 +989,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if name or errors:
                 finish()
             header = at
+            pure_body = True
             method = None
             returns = None
             params = ()
@@ -900,6 +1020,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 header = at
             reject('orphan', at)
             continue
+        pure_body = False
         closing = single
         try:
             statement(line, at)
