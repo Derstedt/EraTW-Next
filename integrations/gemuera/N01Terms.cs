@@ -17,6 +17,9 @@ namespace MinorShift.Emuera.GameData
             new FunctionMethodTerm(value.IsInteger ? formatCurlyBrace : formatPercent,
                 new IOperandTerm[] { value, width, left });
 
+        internal static IOperandTerm NativeConditional(IOperandTerm test, IOperandTerm yes, IOperandTerm no) =>
+            new FunctionMethodTerm(formatYenAt, new[] { test, yes, no });
+
         internal static StrFormTerm NativeFormat(string[] literals, IOperandTerm[] parts) =>
             new StrFormTerm(new StrForm { strs = literals, terms = parts });
     }
@@ -95,6 +98,13 @@ namespace MinorShift.Emuera.GameProc
             return term;
         }
 
+        private IOperandTerm ColorValue(J value, bool foreground)
+        {
+            if (value.ValueKind == JsonValueKind.Object && Text(value.GetProperty("type")) is "Builtin" or "StyleRead")
+                return Integer(value);
+            return foreground ? StyleValue(value, 0xffffff) : new SingleTerm(Number(value, 0xffffff));
+        }
+
         private IOperandTerm StyleValue(J value, int max)
         {
             if (value.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(value, max));
@@ -169,8 +179,8 @@ namespace MinorShift.Emuera.GameProc
                     var read = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, Array.Empty<IOperandTerm>(), false);
                     Require(read is FunctionMethodTerm && read.IsInteger, "style builtin");
                     return read;
-                case "Method":
-                    var (label, actuals) = Bind(x, true);
+                case "Method": case "TextMethod":
+                    var (label, actuals) = Bind(x, x.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
                     return UserDefinedMethodTerm.Create(label, actuals, out _) ?? throw Reject("method binding");
                 case "Draw":
                     Typed(x, "Draw", "bound", "modulo");
@@ -208,8 +218,14 @@ namespace MinorShift.Emuera.GameProc
 
         private IOperandTerm FormPart(J part)
         {
-            if (part.ValueKind != JsonValueKind.Object || Text(part.GetProperty("type")) != "PaddedLiteral")
-                return StrForm.NativePart(Operand(part));
+            string kind = part.ValueKind == JsonValueKind.Object ? Text(part.GetProperty("type")) : null;
+            if (kind == "ConditionalText")
+            {
+                Typed(part, kind, "test", "yes", "no");
+                return StrForm.NativeConditional(Integer(part.GetProperty("test")),
+                    Form(part.GetProperty("yes")), Form(part.GetProperty("no")));
+            }
+            if (kind != "PaddedLiteral") return StrForm.NativePart(Operand(part));
             Typed(part, "PaddedLiteral", "text", "width", "align");
             string text = Text(part.GetProperty("text"));
             Require(text.All(c => c == ' ' || (c is not ('"' or '\\' or '%' or '{' or '}' or '[' or ']') && !char.IsSeparator(c)

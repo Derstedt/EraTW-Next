@@ -12,12 +12,13 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
-    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, bool method, J exact = default)
+    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default)
     {
-        Typed(value, method ? "Method" : "Call", "name", "args", "target");
+        bool method = result != EraType.Void;
+        Typed(value, result switch { EraType.String => "TextMethod", EraType.Integer => "Method", _ => "Call" }, "name", "args", "target");
         int index = Number(value.GetProperty("target"), nativeLabels.Length - 1);
         var label = nativeLabels[index];
-        Require(!label.IsEvent && label.IsMethod == method, "dispatch");
+        Require(!label.IsEvent && label.IsMethod == method && (!method || label.MethodType == result), "dispatch");
         string spelling = Id(nativeUnits[index].GetProperty("name"));
         Require(Id(value.GetProperty("name")) == spelling.ToLowerInvariant() && (method || Nil(exact) || Id(exact) == spelling), "call spelling");
         var args = Items(value.GetProperty("args"), label.Arg.Length).Select(Operand).ToArray();
@@ -29,7 +30,7 @@ internal sealed partial class ErbLoader
 
     private SpCallArgment BindCall(J value, J exact)
     {
-        var (label, args) = Bind(value, false, exact);
+        var (label, args) = Bind(value, EraType.Void, exact);
         return new SpCallArgment(new SingleTerm(label.LabelName), Array.Empty<IOperandTerm>(), args)
             { IsConst = true, ConstStr = label.LabelName };
     }
@@ -39,7 +40,7 @@ internal sealed partial class ErbLoader
         // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
         {
-            "Slot" or "Method" or "Draw" or "StyleRead" or "CsvText" => true,
+            "Slot" or "Method" or "TextMethod" or "Draw" or "StyleRead" or "CsvText" => true,
             "Expr" or "Builtin" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
             "Choice" => Dynamic(part.GetProperty("test")) || Dynamic(part.GetProperty("yes")) || Dynamic(part.GetProperty("no")),
             _ => false
@@ -201,7 +202,11 @@ internal sealed partial class ErbLoader
                     Require(top?.Kind == "try-catch-form" && top.Fallback, "missing catch");
                     blocks.Pop(); Emit("ENDCATCH"); break;
                 case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
-                case "return-method": Require(label.IsMethod); Emit("RETURNF", new ExpressionArgument(Integer(v))); break;
+                case "return-method": case "return-text-method":
+                    var result = Operand(v);
+                    Require(label.IsMethod && label.MethodType == (kind == "return-method" ? EraType.Integer : EraType.String)
+                            && result.GetEraType() == label.MethodType, "method result");
+                    Emit("RETURNF", new ExpressionArgument(result)); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
                 case "store": Emit("SET", Store(v)); break;
                 case "text-store": case "string-store": case "append-text": Emit("SET", TextStore(v, kind)); break;
@@ -214,8 +219,8 @@ internal sealed partial class ErbLoader
                     Typed(v, "BitWrite", "dest", "bits");
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
                         Items(v.GetProperty("bits"), 64, 1).Select(i => (IOperandTerm)new SingleTerm(Number(i, 63))).ToArray())); break;
-                case "foreground": Emit("SETCOLOR", new SpColorArgument(StyleValue(v, 0xffffff))); break;
-                case "background": Emit("SETBGCOLOR", new SpColorArgument(new SingleTerm(Number(v, 0xffffff)))); break;
+                case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v, foreground: true))); break;
+                case "background": Emit("SETBGCOLOR", new SpColorArgument(ColorValue(v, foreground: false))); break;
                 case "reset-background": Emit("RESETBGCOLOR"); break;
                 case "reset-foreground": Emit("RESETCOLOR"); break;
                 case "add-bold": Emit("FONTBOLD"); break;
@@ -228,7 +233,7 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
-        Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) == "return-method", "method return");
+        Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);
     }
 }

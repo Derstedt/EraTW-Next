@@ -161,7 +161,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT'.split())
 BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
-_DECLARATION = re.compile(r'(?:[@#]|方法$|场景[ \t]|私有[ \t]|;[!#];)')
+_DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 # LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name
 # may contain non-ASCII punctuation. Keep its entire spelling as a possible
@@ -191,6 +191,7 @@ class PackageNames:
     # not represented in the linked table is not equivalent to a missing name.
     labels: Counter[str] = field(default_factory=Counter)
     integer: set[str] = field(default_factory=set)
+    strings: set[str] = field(default_factory=set)
     declarations: Counter[str] = field(default_factory=Counter)
     opaque: bool = False
     builtins: frozenset[str] = frozenset()  # granted only after the complete manifest scan
@@ -198,7 +199,7 @@ class PackageNames:
     def methods(self, reserved: set[str]) -> frozenset[str]:
         if self.opaque:
             return frozenset()
-        return frozenset(k for k in self.integer if self.labels[k] == 1
+        return frozenset(k for k in self.integer ^ self.strings if self.labels[k] == 1
                          and k.upper() not in HOST_FUNCTIONS and k.upper() not in reserved)
 
 
@@ -307,6 +308,8 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                     current = None  # not an admissible method declaration
             elif current and code.upper() in ('#FUNCTION', '方法'):
                 package.integer.add(current)
+            elif current and code.upper() in ('#FUNCTIONS', '字符串方法'):
+                package.strings.add(current)
             elif code.startswith((';!;', ';#;')) and '@' in code:
                 package.opaque = True
         if package is not None and re.match(r'(?:#(?:DIMS?F?|DEFINE|FUNCTIONS?_REF)|私有)[ \t]', code, re.I):
@@ -330,6 +333,7 @@ class Symbols:
     system_no_target: bool | None = None
     compati_rand: bool | None = None
     methods: tuple[str, ...] | frozenset[str] = ()
+    text_methods: frozenset[str] = frozenset()
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     private: dict[str, int] = field(default_factory=dict)

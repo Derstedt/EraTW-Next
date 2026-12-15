@@ -75,7 +75,38 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir14", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir15", Number(span[0], int.MaxValue, 1));
+        }
+
+        // Aliases carry positions only. They must never enter the executable label dictionary.
+        private static void CheckOrigins(J unit, FunctionLabelLine label, HashSet<int> executable,
+                                         HashSet<(int, int)> headers)
+        {
+            int source = unit.GetProperty("source").GetInt32();
+            int offset = unit.GetProperty("header")[1].GetInt32();
+            Require(headers.Add((source, offset)), "duplicate header");
+            var origins = Items(unit.GetProperty("origins"), 100000);
+            if (origins.Length == 0) return;
+            Require(!label.IsSystem && !label.IsEvent && !label.IsMethod && unit.GetProperty("private").GetArrayLength() == 0,
+                    "non-ordinary origin");
+            int count = unit.GetProperty("ops").GetArrayLength();
+            foreach (var origin in origins)
+            {
+                Fields(origin, "source", "header", "ops");
+                int src = Number(origin.GetProperty("source"), int.MaxValue);
+                J header = origin.GetProperty("header");
+                Position(src, header);
+                int start = header[1].GetInt32();
+                Require(executable.Contains(src) && (src > source || src == source && start > offset)
+                        && headers.Add((src, start)), "origin order");
+                foreach (var span in Items(origin.GetProperty("ops"), count, count))
+                {
+                    Position(src, span);
+                    Require(span[0].GetInt32() >= header[0].GetInt32() && span[1].GetInt32() >= start, "origin position");
+                }
+                source = src;
+                offset = start;
+            }
         }
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
@@ -132,8 +163,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.22"
-                        && root.GetProperty("ir").GetInt32() == 14, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.23"
+                        && root.GetProperty("ir").GetInt32() == 15, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -162,10 +193,11 @@ namespace MinorShift.Emuera.GameProc
                 names.Clear();
                 int previous = -1, lastOffset = -1, cells = 0;
                 DeclareShared(root.GetProperty("shared"), sources, builtins, ref cells);
+                var headers = new HashSet<(int, int)>();
                 for (int i = 0; i < units.Length; ++i)
                 {
                     J u = units[i];
-                    Fields(u, "source", "name", "header", "params", "private", "method", "ops");
+                    Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "ops");
                     int src = Number(u.GetProperty("source"), sources.Length - 1);
                     J header = u.GetProperty("header");
                     var pos = Position(src, header);
@@ -179,15 +211,19 @@ namespace MinorShift.Emuera.GameProc
                     var label = labels[i] = new FunctionLabelLine(pos, key, null) { Depth = 0 };
                     label.IsEvent = IdentifierDictionary.IsEventLabelName(key);
                     label.IsSystem = label.IsEvent || IdentifierDictionary.IsSystemLabelName(key);
-                    J method = u.GetProperty("method");
-                    if (!Nil(method))
+                    J method = u.GetProperty("method"), returns = u.GetProperty("returns");
+                    if (Nil(method)) Require(Nil(returns), "procedure return type");
+                    else
                     {
                         Position(src, method);
                         Require(!label.IsSystem && !builtins.Contains(key) && GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null,
                                 "method conflict");
                         label.IsMethod = true;
-                        label.MethodType = EraType.Integer;
+                        label.MethodType = Text(returns) switch {
+                            "int" => EraType.Integer, "str" => EraType.String, _ => throw Reject("method type")
+                        };
                     }
+                    CheckOrigins(u, label, executable, headers);
                     label.ParentLabelLine = label;
                     parentProcess.scaningLine = label;
                     Declare(u, label, src, ref cells);

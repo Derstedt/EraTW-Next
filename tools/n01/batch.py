@@ -12,11 +12,11 @@ from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
+from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Builtin, Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
-                    Store, TextStore, calls, is_text, render)
+                    Store, TextMethod, TextStore, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -126,14 +126,14 @@ class Build:
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
         terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
-                 'load': '读档', 'return-method': '方法返回', 'while': '当', 'loop': '循环若',
+                 'load': '读档', 'return-method': '方法返回', 'return-text-method': '方法返回', 'while': '当', 'loop': '循环若',
                  'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)
             lines.append(f'场景 {unit.source_name}' + (f'({params})' if params else ''))
             if unit.method:
-                lines.append('方法')
+                lines.append('字符串方法' if unit.returns == 'str' else '方法')
             for decl in unit.private:
                 mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
                 lines.append(f'私有 {mode} {decl.name}, {decl.size}')
@@ -188,7 +188,7 @@ class Build:
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.source_name, u.params, bool(u.method), [d[:3] for d in u.private],
+            return [(u.source_name, u.params, u.returns, [d[:3] for d in u.private],
                      [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
@@ -269,6 +269,29 @@ def _explicit_methods(value, tails: dict[int, tuple]):
     return replace(value, **changes) if changes else value
 
 
+def same_body(first: Unit, other: Unit) -> bool:
+    """Compare all semantic fields, never coordinates. Named tuples of
+    distinct IR types can otherwise compare equal as plain tuples.
+    """
+    if (first.name != other.name or first.source_name != other.source_name
+            or first.name in SYSTEM or SYSTEM_NUMBER.fullmatch(first.name)
+            or first.method or other.method or first.private or other.private
+            or first.issues or other.issues or not first.ops or len(first.ops) != len(other.ops)):
+        return False
+
+    def equal(a, b):
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, tuple):
+            return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
+        if is_dataclass(a):
+            return all(equal(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+        return a == b
+
+    return (equal(first.params, other.params) and first.returns is other.returns is None
+            and all(equal(a._replace(at=b.at), b) for a, b in zip(first.ops, other.ops)))
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     names = defaultdict(list)
@@ -289,6 +312,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 names[unit.name].append((path, slot))
             if unit.issues:
                 pending.append((path, slot))
+    # Keep every occurrence in files, but resolve references through one
+    # representative only after checking the entire possible declaration set.
+    # Propagate failures both ways, including failures discovered through cycles.
+    equivalent = set()
+    if package and not package.opaque:
+        for key, locations in names.items():
+            if len(locations) < 2 or len(locations) != package.labels[key]:
+                continue
+            primary, *others = locations
+            first = files[primary[0]][primary[1]]
+            if all(same_body(first, files[p][j]) for p, j in others):
+                equivalent.add(key)
+                for p, j in others:
+                    callers[primary].append(((p, j), files[p][j].header))
+                    callers[p, j].append((primary, first.header))
+                names[key] = [primary]
     # Rebuilt on every bind, including a cache hit for the caller. Include
     # declarations lower() could not materialize, never just successful units.
     index_names = sorted((k.upper(), k) for k in names.keys() | package.labels.keys()) if package else []
@@ -303,7 +342,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             templates[template] = tuple(_candidates(template, index_names))
         for name in templates[template]:
             targets = names.get(name, ())
-            if package.labels[name] != 1 or len(targets) != 1:
+            if (package.labels[name] != 1 and name not in equivalent) or len(targets) != 1:
                 fail(loc, Issue('dynamic-coverage', op.at))
                 return
             dest, i = targets[0]
@@ -341,14 +380,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         if call is op.value and op.exact_target and op.exact_target != target.source_name:
                             # No evidence that the host would fold case for this label.
                             fail(loc, Issue('target-spelling', op.at, via=(dest, index)))
-                        elif call.name in EVENTS or isinstance(call, Method) != bool(target.method):
+                        elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
+                              or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
                         elif not target.issues:
                             try:
                                 method = isinstance(call, Method)
                                 if method and package is None and len(call.args) != len(target.params):
                                     raise Invalid('arity')
-                                # Only native integer methods can opt into integer -> string.
+                                # Only native methods can opt into integer -> string.
                                 # Validate a temporary signature, then apply conversions to the
                                 # rewritten children (not to stale pre-link operands).
                                 args = call.args
@@ -453,8 +493,9 @@ class Session:
                         raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
                     del symbols.shared[name]
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
+            symbols.text_methods = symbols.methods & package.strings
         context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
-                   tuple(symbols.shared.values()))
+                   symbols.text_methods, tuple(symbols.shared.values()))
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0

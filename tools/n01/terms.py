@@ -83,6 +83,11 @@ class Method:
 
 
 @dataclass(frozen=True, slots=True)
+class TextMethod(Method):
+    """An expression call with all Method binding checks and a string result."""
+
+
+@dataclass(frozen=True, slots=True)
 class Literal:
     text: str
 
@@ -126,7 +131,7 @@ _SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RE
 
 
 def is_text(value: Operand) -> bool:
-    return (isinstance(value, (Literal, CsvText, SharedTextSlot))
+    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod))
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
@@ -359,7 +364,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if tokens[pos] != ')':
                     raise Invalid('method-arguments')
                 pos += 1
-                left = _builtin(token, tuple(actual)) if pure else Method(token.casefold(), tuple(actual))
+                method = TextMethod if token.casefold() in symbols.text_methods else Method
+                left = _builtin(token, tuple(actual)) if pure else method(token.casefold(), tuple(actual))
             elif key in READONLY:
                 if symbols and (not symbols.headers_known or key in symbols.reserved):
                     raise Unsupported('scalar-binding')
@@ -560,13 +566,27 @@ class PaddedLiteral:
     align: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ConditionalText:
+    test: Operand
+    yes: Format | str
+    no: Format | str
+
+    def render(self) -> str:
+        def arm(value):
+            return (value if isinstance(value, Format) else Format((value,))).render()
+        return r'\@' + render(self.test) + '?' + arm(self.yes) + '#' + arm(self.no) + r'\@'
+
+
 class Format(NamedTuple):
-    fragments: tuple[str | Operand | PaddedLiteral, ...]
+    fragments: tuple[str | Operand | PaddedLiteral | ConditionalText, ...]
 
     def render(self) -> str:
         def part(item):
             if isinstance(item, str):
                 return ''.join(ENCODE.get(c, c) for c in item)
+            if isinstance(item, ConditionalText):
+                return item.render()
             if isinstance(item, PaddedLiteral):
                 suffix = ',' + item.align if item.align else ''
                 return f'%"{item.text}",{item.width}{suffix}%'
@@ -593,7 +613,7 @@ def calls(value):
     """Find calls even inside short-circuited terms without evaluating either arm."""
     if isinstance(value, (Method, Call)):
         yield value
-    if isinstance(value, Choice):
+    if isinstance(value, (Choice, ConditionalText)):
         for child in (value.test, value.yes, value.no):
             yield from calls(child)
     elif isinstance(value, (Expr, Method, Call, Builtin)):
@@ -637,6 +657,41 @@ def _unicode_text(match: re.Match, symbols: Symbols | None) -> str:
     return char * count
 
 
+def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:
+    # ff3ce7e AnalyseYenAt: delimiters inside interpolations and quoted
+    # operands are not arm separators. A second yen-at closes the current arm.
+    pos = start
+    parts = []
+    quoted = False
+    stop = None
+    while pos < len(text):
+        char = text[pos]
+        if char == '\\':
+            if text.startswith(r'\@', pos):
+                if not parts or stop or quoted:
+                    raise Invalid('conditional-boundary')
+                parts.append(text[start:pos])
+                test = expression(parts[0], symbols)
+                yes = formatted(parts[1], symbols, trim=True)
+                no = formatted(parts[2], symbols, trim=True) if len(parts) == 3 else ''
+                return ConditionalText(test, yes, no), pos + 2
+            pos += 2
+            continue
+        if char == '"' and (not parts or stop):
+            quoted = not quoted
+        elif not quoted:
+            if stop:
+                if char == stop:
+                    stop = None
+            elif parts and char in '%{':
+                stop = '%' if char == '%' else '}'
+            elif (not parts and char == '?') or (len(parts) == 1 and char == '#'):
+                parts.append(text[start:pos])
+                start = pos + 1
+        pos += 1
+    raise Invalid('conditional-boundary')
+
+
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
@@ -647,7 +702,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
     # SP_SET trims only the outer literal buffers after decoding escapes,
     # before interpolation. A folded UNICODE space is still interpolated.
     protected = 0
-    parts: list[str | Operand | PaddedLiteral] = []
+    parts: list[str | Operand | PaddedLiteral | ConditionalText] = []
     literal: list[str] = []
     pos = 0
     while pos < len(text):
@@ -656,6 +711,14 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
         if char == '\\':
             if pos == len(text):
                 raise Invalid('trailing-escape')
+            if text[pos] == '@' and symbols and symbols.native:
+                conditional, pos = _conditional(text, pos + 1, symbols)
+                if literal:
+                    parts.append(''.join(literal))
+                    literal.clear()
+                protected = 0
+                parts.append(conditional)
+                continue
             if text[pos] not in ESCAPES:
                 raise Unsupported('format-mode')
             decoded = ESCAPES[text[pos]]
@@ -692,7 +755,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
             elif re.fullmatch(r'\w+[ \t]*\(.*\)', body):
                 value = expression(body, symbols, actual=True)
-                if not isinstance(value, (Builtin, CsvText)) or not is_text(value):
+                if not isinstance(value, (Builtin, CsvText, TextMethod)) or not is_text(value):
                     raise Unsupported('format-type')
                 parts.append(value)
             elif re.search(r':[ \t]*\(', body):

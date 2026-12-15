@@ -8,13 +8,13 @@ from enum import IntEnum
 from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
-from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
+from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, StyleRead,
                     Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 14
-COMPILER = 'n01.22'
+IR_VERSION = 15
+COMPILER = 'n01.23'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -93,6 +93,7 @@ class Unit:
     private: tuple[Private, ...] = ()
     method: Span | None = None
     source_name: str = ''
+    returns: str | None = None
 
     @property
     def state(self) -> State:
@@ -105,7 +106,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '赋值': 'SET', '若式': 'IF',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
-          '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
+          '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
           '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
@@ -376,7 +377,7 @@ def _returns_on_all_branches(ops: list[Op]) -> bool:
             complete, fallback = branches.pop()
             returned = complete and fallback and returned
         else:
-            returned = op.kind == 'return-method'
+            returned = op.kind in ('return-method', 'return-text-method')
     return returned and not branches
 
 
@@ -423,6 +424,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     private: list[Private] = []
     style_slots: set[str] = set()
     method: Span | None = None
+    returns = None
     units: list[Unit] = []
     header = Span(1, offset, offset)
     name = source_name = ''
@@ -479,13 +481,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('empty', header)
         if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
             reject('invalid-fallthrough', ops[0].at)
-        if method and not errors and (ops[-1].kind != 'return-method' or blocks):
+        return_kind = 'return-text-method' if returns == 'str' else 'return-method'
+        if method and not errors and (ops[-1].kind != return_kind or blocks):
             if symbols.native and not blocks and ops[-1].kind == 'end' and _returns_on_all_branches(ops):
                 # The native loader requires a final RETURNF. Its span belongs to the closing ENDIF.
-                ops.append(Op('return-method', 0, ops[-1].at))
+                ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at))
             else:
                 reject('method-fallthrough', method)
-        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
+        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name, returns))
         symbols.private.clear()
         symbols.private_parameters = ()
         style_slots.clear()
@@ -496,18 +499,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         errors.clear()
 
     def statement(line: str, at: Span) -> None:
-        nonlocal single, method, transfer
+        nonlocal single, method, transfer, returns
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
-        if key in ('#DIM', '#FUNCTION'):
+        if key in ('#DIM', '#FUNCTION') or (symbols.native and key == '#FUNCTIONS'):
             if ops or single or blocks:
                 raise Invalid('late-declaration')
-            if key == '#FUNCTION':
+            if key in ('#FUNCTION', '#FUNCTIONS'):
                 if arg.strip() or method or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                     raise Invalid('method-header')
                 method = at
-                if (name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known
+                returns = 'str' if key == '#FUNCTIONS' else 'int'
+                if ((returns == 'str') != (name in symbols.text_methods)
+                        or name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known
                         or (symbols.native and not NAME.fullmatch(source_name))):
                     reject('method-policy', at)
                 return
@@ -698,7 +703,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # Only an exact declaration spelling, optionally followed by literal index zero.
             op = Op('foreground' if key == 'SETCOLOR' else 'font-style', slot(arg, symbols), at)
         elif key in ('SETCOLOR', 'SETBGCOLOR'):
-            op = Op('foreground' if key == 'SETCOLOR' else 'background', color(arg), at)
+            value = symbols.constant(arg) if symbols.native else None
+            if value is not None:
+                value = color(str(value))
+            elif symbols.native and '(' in arg:
+                value = expression(arg, symbols)
+                if not isinstance(value, (Builtin, StyleRead)):
+                    raise Unsupported('color-value')
+            else:
+                value = color(arg)
+            op = Op('foreground' if key == 'SETCOLOR' else 'background', value, at)
         elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
             # Replacement uses just the low four bits. Negative constants warn;
             # do not fold arbitrary expressions or erase their effects.
@@ -754,7 +768,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'RETURNF':
             if not method:
                 raise Invalid('not-method')
-            op = Op('return-method', expression(arg, symbols), at)
+            if returns == 'str':
+                result = call_value(arg, symbols)
+                if not is_text(result):
+                    raise Invalid('return-type')
+                op = Op('return-text-method', result, at)
+            else:
+                op = Op('return-method', expression(arg, symbols), at)
         elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
             try:
                 if key == 'RETURN':
@@ -851,6 +871,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 finish()
             header = at
             method = None
+            returns = None
             params = ()
             label = (line[3:] if author else line[1:]).strip(' \t')
             match = NAME.match(label)
