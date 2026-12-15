@@ -115,8 +115,14 @@ def render(value: Operand) -> str:
     return f'({render(left)} {value.op} {render(right)})'
 
 
+def integer_literal(token: str) -> bool:
+    # The host reads the magnitude as Int64 before applying unary minus.
+    digits = token.removeprefix('-')
+    return NUMBER.fullmatch(digits) is not None and int(digits) < 2**63
+
+
 def unsigned(token: str) -> int:
-    if not NUMBER.fullmatch(token) or int(token) > 2**63 - 1:
+    if token.startswith('-') or not integer_literal(token):
         raise Invalid('integer')
     return int(token)
 
@@ -203,14 +209,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 raise Invalid('parentheses')
             pos += 1
         elif token in ('!', '~', '+', '-'):
-            if token == '-' and tokens[pos] == '9223372036854775808':
-                left = -(2**63)
-                pos += 1
-            else:
-                child = parse(8)
-                if is_text(child):
-                    raise Invalid('unary-type')
-                left = Expr(token, (child,))
+            child = parse(8)
+            if is_text(child):
+                raise Invalid('unary-type')
+            left = Expr(token, (child,))
         elif QUOTED.fullmatch(token):
             left = Literal(token[1:-1])
         elif token.isascii() and token.isdigit():
@@ -363,7 +365,7 @@ def parameters(text: str) -> tuple[Parameter, ...]:
             default = Literal('') if string else 0
         elif string and QUOTED.fullmatch(source):
             default = Literal(source[1:-1])
-        elif not string and re.fullmatch(r'-?(?:0|[1-9][0-9]{0,18})', source) and -(2**63) <= int(source) < 2**63:
+        elif not string and integer_literal(source):
             default = int(source)
         else:
             raise Invalid('parameter-default')

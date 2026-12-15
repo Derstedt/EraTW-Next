@@ -524,6 +524,60 @@ class NarrativeTests(unittest.TestCase):
             self.assertNotEqual(unit.state, State.GENERATED, line)
             self.assertFalse(unit.ops, line)
 
+    def test_review_separator_and_case_limits(self):
+        self.write('ok.erb', '@ok\nINPUT ;7\nINPUTS\t;abc\nFONTSTYLE ;3\nfontstyle;3 ; tail\n'
+                   'PRINT ;abc\nSELECTCASE ARGS\nCASE "x;y" ; tail\nENDSELECT\n'
+                   'SELECTCASE ARG\nCASE IS >= -9223372036854775807, 0 TO 9223372036854775807\nENDSELECT')
+        bad = ['INPUT;7', 'INPUTS;abc', 'FONTSTYLE;ARG', 'INPUT;!;7', 'INPUT ;#;7', 'PRINT;abc']
+        for bound in ('IS >= {0}', '{0}', '{0} TO 1', '0 TO {0}'):
+            for n in (-2**63, 2**63):
+                bad.append('SELECTCASE ARG\nCASE ' + bound.format(n) + '\nENDSELECT')
+        for i, line in enumerate(bad):
+            self.write(f'{i}.erb', f'@bad{i}\n{line}')
+        build = self.session.build(self.root)
+        self.assertIn('输入整数\n输入文本\n字形 0\n字形 3\n接写 ;abc\n', build.draft('ok.erb'))
+        for i, line in enumerate(bad):
+            self.assertNotEqual(build.files[f'{i}.erb'][0].state, State.GENERATED, line)
+
+    def test_integer_literal_before_unary_minus(self):
+        self.write('ok.erb', '@ok(ARG = -9223372036854775807)\nLOCAL:0 = - 9223372036854775807\n'
+                   'RETURN -9223372036854775807 - 1\n@direct\nRETURN -9223372036854775807')
+        bad = ('@param(ARG = -9223372036854775808)\nWAIT', '@store\nLOCAL:0 = - 9223372036854775808',
+               '@directbad\nRETURN -9223372036854775808')
+        for i, text in enumerate(bad):
+            self.write(f'{i}.erb', text)
+        build = self.session.build(self.root)
+        draft = build.draft('ok.erb')
+        self.assertIn('返回 ((-9223372036854775807) - 1)', draft)
+        self.assertIn('返回 -9223372036854775807\n', draft)
+        for i, code in enumerate(('parameter-default', 'integer', 'integer')):
+            unit, = build.files[f'{i}.erb']
+            self.assertEqual(unit.state, State.BLOCKED)
+            self.assertEqual(unit.issues[0].code, code)
+
+    def test_archive_callee_severity(self):
+        from dataclasses import replace
+        from tools.n01.review import archive, input_id
+
+        self.write('a.erb', '@caller\nCALL bad')
+        self.write('b.erb', '@bad\nUNKNOWN')
+        self.write('c.erb', '@ok(ARG)\nWAIT\n@late\nCALLFORM %target%\n@wrong\nCALL ok,"x"')
+        build = self.session.build(self.root)
+        expected = input_id(build.manifest)
+        caller, = build.files['a.erb']
+        issue, = caller.issues
+        self.assertEqual(issue.code, 'callee')
+
+        def changed(**fields):
+            unit = replace(caller, issues=(issue._replace(**fields),))
+            return replace(build, files={**build.files, 'a.erb': (unit,)})
+
+        for via in (None, ('c.erb', 0), ('c.erb', 1)):
+            with self.assertRaises(ValueError, msg=via):
+                archive(changed(via=via), expected)
+        report = archive(changed(state=State.LEGACY), expected)
+        self.assertEqual(report['by_reason']['BLOCKED']['argument-type'], [2])
+
     def test_archive_after_full_link(self):
         from tools.n01.review import archive, input_id
 

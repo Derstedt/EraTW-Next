@@ -52,10 +52,17 @@ def archive(build: Build, expected: str, profile: Profile = Profile()) -> dict:
             for slot, unit in enumerate(group):
                 for issue in unit.issues:
                     entry = {'unit': slot, 'at': issue.at, 'code': issue.code, 'state': issue.state.name}
+                    if issue.code == 'callee' and issue.via is None:
+                        raise ValueError('missing callee dependency')
                     if issue.via is not None:
                         target, index = issue.via
                         if target not in ids or not 0 <= index < len(build.files[target]):
                             raise ValueError('invalid diagnostic dependency')
+                        if issue.code == 'callee':
+                            # Later propagation may have raised the target's severity.
+                            final = build.files[target][index].state
+                            if final == State.GENERATED or final < issue.state:
+                                raise ValueError('inconsistent callee dependency')
                         entry['via'] = (ids[target], index)
                     record['issues'].append(entry)
         queues[bucket].append(record)

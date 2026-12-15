@@ -10,10 +10,10 @@ from typing import NamedTuple
 from .symbols import Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
                     Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
-                    arguments, expression, formatted, is_text, parameters, slot, strip_comment)
+                    arguments, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 9
-COMPILER = 'n01.10'
+COMPILER = 'n01.11'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -178,7 +178,7 @@ def case_values(arg: str, text: bool) -> tuple[int | Inclusive | CaseTest | Lite
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
         bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
-        if len(bounds) > 2 or not all(INTEGER.fullmatch(v) and -(2**63) <= int(v) < 2**63 for v in bounds):
+        if len(bounds) > 2 or not all(map(integer_literal, bounds)):
             raise Unsupported('case-value')
         first = int(bounds[0])
         if match:
@@ -490,7 +490,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
             try:
                 if key == 'RETURN':
-                    if not arg or (INTEGER.fullmatch(arg) and -(2**63) <= int(arg) < 2**63):
+                    if not arg or integer_literal(arg):
                         op = Op('return', int(arg or '0'), at)
                     else:
                         op = Op('return', expression(arg, symbols), at)
@@ -551,6 +551,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if ';!;' in line or ';#;' in line:
                     reject('conditional-comment', at)
                     continue
+                # The host consumes one command separator before lexing comments.
+                # A space before ';' has already served as that separator.
+                if command.partition(';')[0] in ('INPUT', 'INPUTS', 'FONTSTYLE') and ';' in command:
+                    line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
