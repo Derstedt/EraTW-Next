@@ -13,7 +13,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 9
-COMPILER = 'n01.13'
+COMPILER = 'n01.14'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -154,6 +154,18 @@ DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
     'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
     'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
+# ff3ce7e VariableData.cs:158–360: union of both registration tables, by key
+# (including aliases), not just the subset we support as operands.
+SYSTEM_VARIABLES = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | frozenset('''
+    ARGF LOCALF RESULTF RAND RANDDATA NO CSTR ISASSI SAVEDATA_TEXT CDFLAG DITEMTYPE DA DB DC DD DE TA TB
+    ITEMPRICE BASENAME CDFLAGNAME1 CDFLAGNAME2 CSTRNAME DAYNAME EQUIPNAME EXNAME EXPNAME GLOBALNAME
+    GLOBALSNAME MARKNAME MONEYNAME PALAMNAME SAVESTRNAME SOURCENAME STAINNAME STRNAME TCVARNAME
+    TEQUIPNAME TIMENAME TSTRNAME
+    GAMEBASE_ALLOWVERSION GAMEBASE_AUTHER GAMEBASE_AUTHOR GAMEBASE_DEFAULTCHARA GAMEBASE_GAMECODE
+    GAMEBASE_INFO GAMEBASE_NOITEM GAMEBASE_TITLE GAMEBASE_URL GAMEBASE_VERSION GAMEBASE_VERSIONNAME GAMEBASE_YEAR
+    DRAWLINESTR EMUERA_VERSION LASTLOAD_TEXT LASTLOAD_VERSION MONEYLABEL WINDOW_TITLE
+    __FILE__ __FUNCTION__ __INT_MAX__ __INT_MIN__ __LINE__
+'''.split())
 # Additional reserved words for the narrow private-parameter path only.
 PRIVATE_RESERVED = RESERVED | FORM_TRANSFERS.keys() | {
     'INT', 'REFFUNC', 'PRIVATE', 'REFF', '__DEBUG__', '__SKIP__', '_', 'VARIADIC', 'ARGF', 'LOCALF', 'RESULTF'}
@@ -343,7 +355,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             bank = dim[2].upper()
             size = int(dim[3] or '1')
             if (size > 1_000_000 or bank in RESERVED or bank in symbols.reserved
-                    or bank in symbols.private or not symbols.headers_known):
+                    or bank in symbols.private or not symbols.headers_known
+                    or (pending and (bank in SYSTEM_VARIABLES or dim[2].casefold().upper() in SYSTEM_VARIABLES))):
                 raise Invalid('private-declaration')
             spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size

@@ -379,6 +379,33 @@ class NarrativeTests(unittest.TestCase):
         for group in Session().build(self.root / 'copy', drafts=True).files.values():
             self.assertEqual(group[0].state, State.BLOCKED)
 
+    def test_private_parameter_system_variables(self):
+        from tools.n01.review import archive, input_id
+
+        self.write('boat.erb', '@Boat\nCALL Harbor(37)\nRETURN RESULT')
+        self.write('copy/boat.story', '场景 boat\n调用 harbor(37)\n返回 RESULT:0')
+        for target, extra in (('RANDDATA', ''), ('itemPrice', ''), ('GAMEBASE_AUTHER', ''),
+                              ('gamebase_author', ''), ('cargo', 'ITEMPRICE'), ('cargo', 'rAnDdAtA'),
+                              ('cargo', '__LINE__'), ('cargo', 'CDFLAGNAME2')):
+            with self.subTest(target=target, extra=extra):
+                names = [target, extra] if extra else [target]
+                dims = ''.join(f'#DIM {name}\n' for name in names)
+                self.write('harbor.erb', f'@Harbor({target})\n{dims}RETURN {target}')
+                private = ''.join(f'私有 STATIC {name}, 1\n' for name in reversed(names))
+                self.write('copy/harbor.story', f'场景 harbor({target}:0 = 0)\n{private}返回 {target}:0')
+                build = self.session.build(self.root)
+                draft = Session().build(self.root / 'copy', drafts=True)
+                for result, ext in ((build, 'erb'), (draft, 'story')):
+                    dest = 'harbor.' + ext
+                    self.assertEqual(result.files[dest][0].state, State.BLOCKED)
+                    issue, = result.files['boat.' + ext][0].issues
+                    self.assertEqual((issue.code, issue.via, issue.state), ('callee', (dest, 0), State.BLOCKED))
+                queues = archive(build, input_id(build.manifest))['queues']
+                self.assertEqual((len(queues['BLOCKED']), queues['GENERATED']), (2, []))
+        self.write('harbor.erb', '@Harbor(itemPriceLocal)\n#DIM itemPriceLocal\n#DIM cargo\nRETURN itemPriceLocal')
+        safe = self.session.build(self.root)
+        self.assertEqual(len(archive(safe, input_id(safe.manifest))['queues']['GENERATED']), 2)
+
     def test_typed_refusals(self):
         for n, tail in enumerate(('(ARGS, ARGS:0)', '(REF ARG)', '(ARGF)', '(ARG = RAND:3)',
                                   '(ARGS = 0)', '(ARG = "1")', '(ARG:LOCAL)', '(ARGS,)',
