@@ -449,10 +449,17 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # Propagate failures both ways, including failures discovered through cycles.
     equivalent = set()
     placeholders = set()
+    repeated_procedures = {}
     if package and not package.opaque:
         for key, locations in names.items():
             if len(locations) < 2 or len(locations) != package.labels[key]:
                 continue
+            # Preserve every spelling before any representative replaces the group.
+            # Never infer procedure status from absence in the admitted method set.
+            if key not in package.integer and key not in package.strings:
+                peers = [files[p][j] for p, j in locations]
+                if all(not u.method and not u.issues and u.ops and u.source_name.casefold() == key for u in peers):
+                    repeated_procedures[key] = tuple(dict.fromkeys(u.source_name for u in peers))
             primary, *others = locations
             if len(locations) == 2 and primary[0] == others[0][0]:
                 path = primary[0]
@@ -480,6 +487,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     index_names = sorted((k.upper(), k) for k in names.keys() | package.labels.keys()) if package else []
     templates = {}
     exact_templates = {}
+    procedure_guards = {}
 
     def link_form(loc, op):
         if not package or package.opaque:
@@ -492,13 +500,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             templates[template] = tuple(_candidates(template, index_names))
         candidates = templates[template]
         if method:
-            # PackageMethodName uses ordinal matching. Keep the entire folded
-            # envelope for ambiguity checks, then match original spellings.
+            # PackageMethodName is ordinal. A possible wrong-kind hit is still
+            # an error. Cache spellings, never this site's exclusion decision.
+            if repeated_procedures:
+                if template not in procedure_guards:
+                    procedure_guards[template] = tuple(s for k in candidates if k in repeated_procedures
+                                                       for s in repeated_procedures[k])
+                if any(may_name(op.value.form, s) for s in procedure_guards[template]):
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
             exact = _template(op.value.form, exact=True)
             if exact not in exact_templates:
                 original = []
                 spellings = {}
                 for name in candidates:
+                    if name in repeated_procedures:
+                        continue  # every spelling proved unreachable above
                     locations = names.get(name, ())
                     if package.labels[name] != 1 or len(locations) != 1:
                         fail(loc, Issue('dynamic-coverage', op.at))
@@ -728,6 +745,7 @@ class Session:
                         raise ValueError(f'{definition.path}:{definition.line}: constant name conflict')
                     symbols.constants.pop(name, None)
             resolve_aliases(symbols, package, forbidden, strict=native)
+            symbols.resolve_time_macros(package, forbidden, strict=native)
             for name, decl in list(symbols.shared.items()):
                 key = name.casefold().upper()
                 if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
@@ -739,7 +757,8 @@ class Session:
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
             symbols.text_methods = symbols.methods & package.strings
         context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
-                   symbols.text_methods, tuple(symbols.shared.values()), frozenset(symbols.constants))
+                   symbols.text_methods, tuple(symbols.shared.values()), frozenset(symbols.constants),
+                   frozenset(symbols.time_macros.items()))
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0

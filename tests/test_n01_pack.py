@@ -18,6 +18,45 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0136_live_range_and_same_arm_forward(self):
+        from tools.n01.terms import calls
+
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        (source / 'band.erh').write_bytes(b'#DIM SAVEDATA BandLimit')
+        entry = source / 'band.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nFOR LOCAL, 0, 1\nNEXT\nSELECTCASE ARG\n'
+                          b'CASE BandStart() TO BandLimit - 1\nGOTO Found\nWAIT\n$Found\nRETURN 1\n'
+                          b'CASEELSE\nRETURN 0\nENDSELECT\n@BandStart\n#FUNCTION\nRETURNF 2')
+        ops = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+        interval, = ops[3]['value']
+        self.assertEqual(interval['type'], 'Inclusive')
+        self.assertEqual(interval['low'], dict(type='Method', name='bandstart', args=[], target=1))
+        self.assertEqual(interval['high'], dict(type='Expr', op='-', args=[
+            dict(type='Slot', bank='BandLimit', indices=[0]), 1]))
+        self.assertEqual((ops[4]['kind'], ops[4]['value']), ('forward', 6))
+        build = Session().build(source, profile)
+        self.assertEqual([c.name for c in calls(build.files[entry.name][0].ops[3].value)], ['bandstart'])
+        (draft / 'band.erh').write_text(build.shared_header(), encoding='utf-8')
+        story = build.draft(entry.name)
+        copy = draft / 'band.story'
+        copy.write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(draft, profile=profile, drafts=True))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+        copy.write_text(story.replace('前跳 6', '前跳 8'), encoding='utf-8')
+        with self.assertRaises(ValueError):  # forged destination in CASEELSE
+            compile_pack(draft, profile=profile, drafts=True)
+        for bad in ('SELECTCASE ARG\nCASE ARGS TO BandLimit\nWAIT\nENDSELECT',
+                    'SELECTCASE ARG\nCASE 1 TO BandLimit TO 3\nWAIT\nENDSELECT',
+                    'GOTO Tail\nFOR LOCAL, 0, 1\nNEXT\n$Tail\nWAIT',
+                    'FOR LOCAL, 0, 1\nNEXT\nIF ARG\nGOTO Tail\nELSE\n$Tail\nWAIT\nENDIF',
+                    'FOR LOCAL, 0, 1\nNEXT\nGOTO Tail\nIF ARG\n$Tail\nWAIT\nENDIF'):
+            entry.write_bytes(('@SYSTEM_TITLE\n' + bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0135_debug_and_bound_try_forms(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -39,7 +78,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.35', 24))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.36', 25))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -272,7 +311,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.35', 24))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.36', 25))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -396,7 +435,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.35', 24))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.36', 25))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -440,7 +479,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.35', 24))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.36', 25))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -968,7 +1007,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.35', 24))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.36', 25))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

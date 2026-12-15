@@ -200,7 +200,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW'.split())
+                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -409,6 +409,9 @@ class Symbols:
     builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
     macros: dict[str, Definition] = field(default_factory=dict)
+    # The number here is a TIME subscript, never the value of the clock.
+    time_rows: list[tuple[str, Definition]] = field(default_factory=list)
+    time_macros: dict[str, Definition] = field(default_factory=dict)
     constants: dict[str, Definition] = field(default_factory=dict)  # exact spelling
     constant_keys: dict[str, str] = field(default_factory=dict)
     alias_rows: list[tuple[str, str, str, int]] = field(default_factory=list)
@@ -422,6 +425,23 @@ class Symbols:
         if self.headers_known and token in self.constants and token.upper() not in self.private:
             return self.constants[token].number
         return None
+
+    def resolve_time_macros(self, package: PackageNames, forbidden: set[str] | frozenset[str],
+                            *, strict: bool) -> None:
+        """Grant exact read aliases only after scanning every active source."""
+        self.time_macros.clear()
+        if not self.native or not self.time_rows:
+            return
+        labels = {k.upper() for k in package.labels}
+        for name, definition in self.time_rows:
+            key = name.casefold().upper()
+            if (not self.headers_known or package.opaque or key in forbidden or name.upper() in forbidden
+                    or key in labels or package.declarations[key] != 1 or 'TIME' in self.reserved
+                    or 'TIME' in labels or package.declarations['TIME'] or name in self.numeric_renames):
+                if strict:
+                    raise ValueError(f'{definition.path}:{definition.line}: conflicting TIME macro')
+                continue
+            self.time_macros[name] = definition
 
     def header(self, path: str, raw: bytes, *, strict: bool = False, source: int = 0) -> None:
         lines = _dependency_lines(path, raw, strict)
@@ -450,6 +470,22 @@ class Symbols:
                     continue
                 code = _header_code(' '.join(joined)).strip()
                 joined = None
+            elif shared_ok and (clock := re.fullmatch(
+                    r'#DEFINE[ \t]+([^\W\d]\w{0,511})[ \t]+TIME:(0|[1-9][0-9]{0,4})', code)):
+                # Unconditional single-line declarations only, no token splicing,
+                # arguments, arithmetic, chains or configuration-dependent comments.
+                name = clock[1]
+                key = name.casefold().upper()
+                if int(clock[2]) <= 65535 and name.casefold() == name.lower():
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate TIME macro')
+                    self.time_rows.append((name, Definition(path, row, int(clock[2]))))
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    self.reserved.add(key)
+                    continue
+                if strict:
+                    raise ValueError(f'{path}:{row}: unsupported TIME macro')
             elif shared_ok and (decl := _SHARED.fullmatch(code)):
                 modifiers = (decl[2] or '').split()
                 name = decl[3]

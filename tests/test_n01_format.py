@@ -50,6 +50,54 @@ RETURNF "z"
 
 
 class NativeFormatTests(unittest.TestCase):
+    def test_native_base_search_and_integer_calls(self):
+        from tools.n01.compiler import Inclusive
+        from tools.n01.terms import Method, calls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = root / 'garden.erb'
+            entry.write_bytes(b'@SYSTEM_TITLE\n#DIM Found\n#DIM Scores, 5\n'
+                              b'Found = FINDELEMENT(BASENAME, ARGS)\n'
+                              b'CALL Echo(@"%BASENAME:Found%:{ABS(Found)}:%CALLNAME:ARG%:%LOCALS%")\n'
+                              b'IF MATCH(Scores, ARG, 0)\nRETURN POWER(2, ARG)\nENDIF\n'
+                              b'RETURN CSVABL(ARG, GETNUM(ABL, "leaf"))\n@Echo(ARGS)\nRETURN')
+            build = Session().build(root, Profile.native_rules())
+            draft = build.draft(entry.name)
+            self.assertIn('FINDELEMENT(BASENAME:0, ARGS:0)', draft)
+            self.assertIn('BASENAME:', draft)
+            self.assertEqual([c.name for c in calls((Inclusive(Method('low', ()), Method('high', ())),))],
+                             ['low', 'high'])
+            self.assertTrue(Session().build(root).files[entry.name][0].issues)
+            for bad in ('FINDELEMENT(BASENAME, 1)', 'FINDELEMENT(BASENAME:1, ARGS)', 'POWER(1)',
+                        'CSVABL(1, "leaf")', 'MATCH(Scores:2, 1)', 'MATCH(Scores, ARGS)', 'MATCH(2, 1)'):
+                with self.assertRaises((Invalid, Unsupported), msg=bad):
+                    expression(bad, Symbols(native=True, private={'SCORES': 5}, builtins=build.symbols.builtins))
+            entry.write_bytes(b'@SYSTEM_TITLE\nBASENAME:0 = change')
+            with self.assertRaises(ValueError):
+                compile_pack(root, profile=Profile.native_rules())
+
+    def test_time_macro_is_a_live_read(self):
+        raw = b'#DEFINE Dawn TIME:3\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'clock.erh').write_bytes(raw)
+            (root / 'clock.erb').write_bytes(b'@SYSTEM_TITLE\nRETURN GROUPMATCH(Dawn, 1, 2)')
+            profile, session = Profile.native_rules(), Session()
+            build = session.build(root, profile)
+            self.assertIn('GROUPMATCH(TIME:3, 1, 2)', build.draft('clock.erb'))
+            self.assertIsNone(build.symbols.constant('Dawn'))
+            for token in ('DAWN', 'Dawn:0', 'Dawn()'):
+                with self.assertRaises((Invalid, Unsupported)):
+                    expression(token, build.symbols)
+            (root / 'extra.erb').write_bytes(b'@Dawn\nRETURN')
+            self.assertTrue(session.build(root, profile).files['clock.erb'][0].issues)
+            with self.assertRaises(ValueError):
+                compile_pack(root, profile=profile)
+        for bad in (b'#DEFINE Dawn TIME:3+1', b'#DEFINE Dawn TIME:3;!; +1', b'[IF_DEBUG]\n' + raw + b'[ENDIF]'):
+            with self.assertRaises(ValueError):
+                Symbols(native=True).header('bad.erh', bad, strict=True)
+
     def test_live_case_and_padded_slots(self):
         from tools.n01.compiler import case_values
         from tools.n01.terms import dynamic_name
@@ -73,7 +121,8 @@ class NativeFormatTests(unittest.TestCase):
         for bad in ('{DAY,ARG}', '{DAY,4097}', '{DAY+1,3}', '{BASE:ARGS:0}', '{MAXBASE:0:("")}'):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 formatted(bad, symbols)
-        for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark', '0 TO TideMark'):
+        self.assertEqual(str(case_values('0 TO TideMark', False, symbols)[0]), '0 TO TideMark:0')
+        for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark', '0 TO ARGS'):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 case_values(bad, False, symbols)
 

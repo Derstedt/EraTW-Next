@@ -23,7 +23,9 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
         raise ValueError(f'{location}: JSON depth exceeds 64')
     if isinstance(value, Span):
         return list(value)
-    if isinstance(value, Inclusive) and value.low > value.high:
+    # Only literal bounds are comparable here. The host evaluates live bounds at CASE.
+    if (isinstance(value, Inclusive) and type(value.low) is type(value.high) is int
+            and value.low > value.high):
         raise ValueError(f'{location}: reversed CASE bounds')
     if isinstance(value, BitWrite) and not 1 <= len(value.bits) <= 64:
         raise ValueError(f'{location}: expected 1 to 64 bit positions')

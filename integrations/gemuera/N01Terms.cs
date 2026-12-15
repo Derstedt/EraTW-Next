@@ -34,7 +34,7 @@ namespace MinorShift.Emuera.GameProc
             "NEXTCOM ASSIPLAY ITEM GLOBAL UP DOWN PALAMLV EXPLV EJAC NOITEM LOSEBASE ITEMSALES PBAND BOUGHT " +
             "BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP SOURCE EX JUEL STAIN " +
             "GOTJUEL NOWEX DOWNBASE CUP CDOWN NAME CALLNAME NICKNAME MASTERNAME CSTR NO LOCALS ARGS RESULTS " +
-            "STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME " +
+            "STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME " +
             "CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO A B C D E F G H I J K L M N O P Q R S T U V W X Y Z").Split(' '));
 
         private static SingleTerm Literal(J x)
@@ -163,7 +163,7 @@ namespace MinorShift.Emuera.GameProc
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "CSVEXP", "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
+            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "POWER", "MATCH", "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
         };
 
         private IOperandTerm GetNum(J x)
@@ -193,11 +193,18 @@ namespace MinorShift.Emuera.GameProc
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
-                "GETPALAMLV" => args.Length == 2 && args.All(a => a.IsInteger),
+                "GETPALAMLV" or "POWER" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" => args.Length == 1 && args[0].IsString,
-                "CSVEXP" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVEXP" or "CSVABL" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
-                "FINDELEMENT" => args[0] is VariableTerm { Identifier.IsCharacterData: false },
+                "MATCH" => args.Length is >= 2 and <= 4 && args.All(a => a.IsInteger)
+                           && args[0] is VariableTerm { Identifier: { IsPrivate: true, IsArray1D: true, IsCharacterData: false },
+                               isAllConst: true, getEl1forArg: 0 },
+                "FINDELEMENT" => args.Length is >= 2 and <= 5 && args[0] is VariableTerm {
+                                    Identifier: { IsArray1D: true, IsCharacterData: false }, isAllConst: true, getEl1forArg: 0 }
+                               && Id(x.GetProperty("args")[0].GetProperty("bank")) is ("BASENAME" or "LOCALS" or "ARGS" or "RESULTS"
+                                    or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
+                               && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
                 "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
                                && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),

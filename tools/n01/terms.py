@@ -25,7 +25,7 @@ CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELA
                         'SOURCE EX JUEL STAIN GOTJUEL NOWEX DOWNBASE CUP CDOWN'.split())
 NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
 STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME '
-                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME'.split())
+                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
 # ConstantData.GetKeywordDictionary reuses tables, not necessarily dimensions.
 KEYWORDS = {
     'EQUIPNAME': 'EQUIP', 'UP': 'PALAM', 'DOWN': 'PALAM', 'JUEL': 'PALAM', 'GOTJUEL': 'PALAM',
@@ -241,6 +241,7 @@ TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
+    'POWER': ('ii',), 'CSVABL': ('ii', 'iii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
@@ -249,7 +250,7 @@ _SIGNATURES = {
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
 # Verified non-character 1D heads only (VariableData and VariableCode).
-_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
+_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
                           'SOURCE EX STAIN CSTR ITEM'.split())
 
@@ -264,7 +265,7 @@ def is_text(value: Operand) -> bool:
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
 
-def _builtin(name: str, args: tuple[Operand, ...]) -> Builtin:
+def _builtin(name: str, args: tuple[Operand, ...], symbols: Symbols) -> Builtin:
     kinds = ''.join('s' if is_text(arg) else 'i' for arg in args)
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
@@ -274,6 +275,11 @@ def _builtin(name: str, args: tuple[Operand, ...]) -> Builtin:
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
     elif name in ('GROUPMATCH', 'NOSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
+    elif name == 'MATCH':
+        # MatchMethod reads the array identity and range, not a scalar value.
+        # The private declaration establishes a one-dimensional integer bank.
+        valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot) and args[0].indices == (0,)
+                 and args[0].bank.upper() in symbols.private and 's' not in kinds)
     elif name == 'FINDELEMENT':
         valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot)
                  and args[0].bank in _SEARCH_ARRAYS and args[0].indices == (0,)
@@ -383,8 +389,8 @@ def stable_index(value) -> bool:
 
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
-    if bank == 'EQUIPNAME' and not (symbols and symbols.native and symbols.headers_known
-                                    and bank not in symbols.reserved):
+    if bank in ('EQUIPNAME', 'BASENAME') and not (
+            symbols and symbols.native and symbols.headers_known and bank not in symbols.reserved):
         raise Unsupported('symbol')
     if bank == 'RAND':
         raise Unsupported('random-policy')
@@ -651,7 +657,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Invalid('method-arguments')
                 pos += 1
                 method = TextMethod if token.casefold() in symbols.text_methods else Method
-                left = _builtin(token, tuple(actual)) if pure else method(token.casefold(), tuple(actual))
+                left = _builtin(token, tuple(actual), symbols) if pure else method(token.casefold(), tuple(actual))
             elif key in READONLY:
                 if symbols and (not symbols.headers_known or key in symbols.reserved):
                     raise Unsupported('scalar-binding')
@@ -668,6 +674,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Invalid('random-bound')
                 else:
                     left = Draw(bound)
+            elif (symbols and symbols.native and symbols.headers_known and token in symbols.time_macros
+                  and key not in symbols.private and 'TIME' not in symbols.reserved):
+                left = Slot('TIME', (symbols.time_macros[token].number,))
             elif symbols and (constant := symbols.constant(token)) is not None:
                 # Match the draft parser's tree for a signed decimal.
                 left = constant if constant >= 0 else Expr('-', (-constant,))
@@ -997,9 +1006,6 @@ def calls(value):
     elif isinstance(value, SplitText):
         yield from calls(value.text)
         yield from calls(value.delimiter)
-    elif type(value) is tuple:
-        for item in value:
-            yield from calls(item)
     elif isinstance(value, Counted):
         yield from calls(value.counter)
         yield from calls(value.start)
@@ -1010,6 +1016,11 @@ def calls(value):
     elif isinstance(value, Format):
         for part in value.fragments:
             yield from calls(part)
+    elif isinstance(value, tuple):
+        # Includes compiler.Inclusive: both bounds can contain method calls.
+        # Keep this after specialized NamedTuples so no child is visited twice.
+        for item in value:
+            yield from calls(item)
 
 
 # LexicalAnalyzer.AnalyseFormattedString: these escape forms do not depend on

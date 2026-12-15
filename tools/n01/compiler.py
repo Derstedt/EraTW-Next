@@ -10,13 +10,13 @@ from typing import NamedTuple
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
+                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
-                    interpolation_end, is_text, parameters, slot, strip_comment)
+                    interpolation_end, is_text, parameters, render, slot, strip_comment)
 
-IR_VERSION = 24
-COMPILER = 'n01.35'
+IR_VERSION = 25
+COMPILER = 'n01.36'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -49,11 +49,11 @@ class Issue(NamedTuple):
 
 
 class Inclusive(NamedTuple):
-    low: int
-    high: int
+    low: Operand
+    high: Operand
 
     def __str__(self) -> str:
-        return f'{self.low} TO {self.high}'
+        return f'{render(self.low)} TO {render(self.high)}'
 
 
 class Private(NamedTuple):
@@ -276,6 +276,57 @@ class _PrintData:
         return None
 
 
+_CASE_TO = re.compile(r'(?<=[ \t])TO(?=[ \t])', re.I | re.ASCII)
+
+
+def _case_range(item: str) -> tuple[str, str] | None:
+    # arguments() already checked balance. Only a single outer TO separates bounds.
+    if not _CASE_TO.search(item):
+        return None
+    split = None
+    pos = depth = 0
+    while pos < len(item):
+        if item.startswith(('"', '@"', r'\@'), pos):
+            pos = _quoted_end(item, pos)
+            continue
+        if item[pos] == '(':
+            depth += 1
+        elif item[pos] == ')':
+            depth -= 1
+        elif not depth and _CASE_TO.match(item, pos):
+            if split is not None:
+                raise Unsupported('case-value')
+            split = pos
+        pos += 1
+    if split is not None:
+        return item[:split].rstrip(' \t'), item[split + 2:].lstrip(' \t')
+    return None
+
+
+def _case_integer(token: str, symbols: Symbols) -> int | None:
+    if (fixed := symbols.constant(token)) is not None:
+        token = str(fixed)
+    return int(token) if integer_literal(token) else None
+
+
+def _case_bound(token: str, symbols: Symbols) -> Operand:
+    if (fixed := _case_integer(token, symbols)) is not None:
+        return fixed
+    if not symbols.native:
+        raise Unsupported('case-value')
+    # Preserve runtime order. Do not turn a static reversed interval into two
+    # unchecked expression nodes by adding parentheses or constant arithmetic.
+    def constant_tree(value):
+        if isinstance(value, Expr):
+            return all(map(constant_tree, value.args))
+        return isinstance(value, (int, Literal))
+
+    value = expression(token, symbols)
+    if constant_tree(value):
+        raise Unsupported('case-value')
+    return value
+
+
 def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum | Slot, ...]:
     values: list[int | Inclusive | CaseTest | Literal | GetNum | Slot] = []
     # ReduceCaseExpressions stops at EOL after consuming the last separator.
@@ -287,6 +338,10 @@ def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive
             if not QUOTED.fullmatch(item):
                 raise Unsupported('case-value')
             values.append(Literal(item[1:-1]))
+            continue
+        if bounds := _case_range(item):
+            low, high = bounds
+            values.append(Inclusive(_case_bound(low, symbols), _case_bound(high, symbols)))
             continue
         # A shared cell is read when this arm is tested, regardless of persistence.
         if symbols.native and symbols.headers_known and (decl := symbols.shared.get(item.partition(':')[0])):
@@ -304,15 +359,10 @@ def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive
             values.append(term)
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
-        bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
-        bounds = [str(n) if (n := symbols.constant(token)) is not None else token for token in bounds]
-        if len(bounds) > 2 or not all(map(integer_literal, bounds)):
+        fixed = _case_integer(match[2] if match else item, symbols)
+        if fixed is None:
             raise Unsupported('case-value')
-        first = int(bounds[0])
-        if match:
-            values.append(CaseTest(match[1], first))
-        else:
-            values.append(first if len(bounds) == 1 else Inclusive(first, int(bounds[1])))
+        values.append(CaseTest(match[1], fixed) if match else fixed)
     return tuple(values)
 
 
@@ -489,22 +539,24 @@ def _forward_ops(ops: list[Op]) -> list[Op] | None:
     labels = {}
     folded = set()
     used = set()
-    destinations = set()
+    roots = set()
     depth = 0
+    has_for = False
     for op in ops:
         kind = op.kind
-        if kind in LOOPS or kind in ('try-catch-form', 'try-catch-form-args', 'break', 'continue'):
+        if kind in ('repeat', 'while', 'do', 'try-catch-form', 'try-catch-form-args', 'debug-if'):
             return None
         if kind == 'local-label':
-            if depth or op.value.casefold() in folded:
+            if op.value.casefold() in folded:
                 return None
             labels[op.value] = len(result)
+            if not depth:
+                roots.add(len(result))
             folded.add(op.value.casefold())
             continue
-        if not depth and kind not in ('if', 'if-flag', 'select', 'forward', 'local-goto',
-                                  'newline', 'fallthrough', 'placeholder'):
-            destinations.add(len(result))
-        if kind in ('if', 'if-flag', 'select'):
+        if kind == 'for':
+            has_for = True
+        elif kind in ('if', 'if-flag', 'select'):
             depth += 1
         elif kind in ('end', 'end-select'):
             depth -= 1
@@ -513,26 +565,50 @@ def _forward_ops(ops: list[Op]) -> list[Op] | None:
     # The first jump would land on a block opener. Move the terminal RETURN
     # into ELSE instead: identical short-circuit order and no new jump target.
     for i, op in enumerate(result):
-        if (op.kind != 'local-goto' or not i or i + 5 >= len(result)
+        if (has_for or op.kind != 'local-goto' or not i or i + 5 not in roots or i + 5 >= len(result)
                 or labels.get(op.value) != i + 5 or result[i + 5].kind not in ('if', 'if-flag')
                 or result[i - 1].kind not in ('if', 'if-flag')
                 or [v.kind for v in result[i + 1:i + 5]] != ['elseif', 'local-goto', 'end', 'return']):
             continue
         branch, jump, end, ret = result[i + 1:i + 5]
         result[i:i + 5] = [branch, jump, Op('else', None, op.at), ret, end]
-        destinations.discard(i + 4)
         used.add(op.value)
+
+    # Each arm's opening PC uniquely identifies its entire ancestry. A FOR
+    # boundary is a barrier even if a jump would skip the whole balanced loop.
+    # Validate the final stream, including numeric destinations from drafts.
+    arms = [-1]
+    pending: dict[int, int | None] = {}
     for i, op in enumerate(result):
-        if op.kind == 'local-goto':
-            used.add(op.value)
-            dest = labels.get(op.value)
-        elif op.kind == 'forward':
-            dest = op.value
-        else:
-            continue
-        if dest not in destinations or dest <= i:
+        kind = op.kind
+        if kind in ('for', 'next') and pending:
             return None
-        result[i] = Op('forward', dest, op.at)
+        if i in pending:
+            source = pending.pop(i)
+            # Keep IR24's loop-free exits to root. All new edges require the
+            # exact same arm, not just the same depth or the same opener.
+            if (has_for or arms[-1] != -1) and source != arms[-1]:
+                return None
+            if kind in ('if', 'if-flag', 'select', 'elseif', 'else', 'case', 'default', 'end', 'end-select',
+                        'break', 'continue', 'forward', 'local-goto', 'newline', 'fallthrough', 'placeholder'):
+                return None
+        if kind in ('if', 'if-flag', 'select', 'for'):
+            arms.append(i)
+        elif kind in ('elseif', 'else', 'case', 'default'):
+            arms[-1] = i
+        elif kind in ('end', 'end-select', 'next'):
+            arms.pop()
+        elif kind in ('local-goto', 'forward'):
+            if kind == 'local-goto':
+                used.add(op.value)
+                dest = labels.get(op.value)
+            else:
+                dest = op.value
+            if dest is None or not i < dest < len(result):
+                return None
+            if pending.setdefault(dest, arms[-1]) != arms[-1]:
+                pending[dest] = None  # mixed origins are legal only at a legacy root exit
+            result[i] = Op('forward', dest, op.at)
     return result if used == labels.keys() else None
 
 

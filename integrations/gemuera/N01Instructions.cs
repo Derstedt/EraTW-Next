@@ -234,9 +234,22 @@ internal sealed partial class ErbLoader
         if (Text(v.GetProperty("type")) == "Inclusive")
         {
             Typed(v, "Inclusive", "low", "high");
-            long low = v.GetProperty("low").GetInt64(), high = v.GetProperty("high").GetInt64();
-            Require(low <= high, "case bounds");
-            return new CaseExpression { CaseType = CaseExpressionType.To, LeftTerm = new SingleTerm(low), RightTerm = new SingleTerm(high) };
+            // The front end encodes static bounds as integers, never as arithmetic trees.
+            static bool ConstantTree(J x) => x.ValueKind == JsonValueKind.Number || Text(x.GetProperty("type")) switch {
+                "Literal" => true,
+                "Expr" => x.GetProperty("args").EnumerateArray().All(ConstantTree),
+                _ => false
+            };
+            IOperandTerm Bound(J x)
+            {
+                Require(x.ValueKind == JsonValueKind.Number || !ConstantTree(x), "static case expression");
+                return Integer(x);
+            }
+            var low = Bound(v.GetProperty("low"));
+            var high = Bound(v.GetProperty("high"));
+            if (low is SingleTerm first && high is SingleTerm last) Require(first.Int <= last.Int, "case bounds");
+            // CaseExpression.GetBool evaluates low first and skips high when low exceeds the selector.
+            return new CaseExpression { CaseType = CaseExpressionType.To, LeftTerm = low, RightTerm = high };
         }
         Typed(v, "CaseTest", "operator", "bound");
         string op = Text(v.GetProperty("operator"));
@@ -249,6 +262,8 @@ internal sealed partial class ErbLoader
     {
         internal readonly string Kind = kind;
         internal readonly bool Numeric = numeric;
+        // The opening op index uniquely identifies a live arm and all of its parents.
+        internal int Arm;
         internal bool HasCase, Fallback;
     }
 
@@ -261,8 +276,8 @@ internal sealed partial class ErbLoader
         privateNames = unit.GetProperty("private").EnumerateArray()
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
-        HashSet<int> targets = null;
-        bool forbidForward = false;
+        Dictionary<int, int?> pending = null;
+        bool forbidForward = false, hasFor = false, legacyExit = false;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -274,12 +289,17 @@ internal sealed partial class ErbLoader
             var top = blocks.Count == 0 ? null : blocks.Peek();
             Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
             if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
-            if (kind is "for" or "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args")
+            if (kind is "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args")
                 forbidForward = true;
-            if (targets?.Contains(index) == true)
+            // No outstanding edge may enter, leave or skip even a complete FOR.
+            if (kind is "for" or "next") Require(pending is not { Count: > 0 }, "forward across for");
+            if (pending != null && pending.Remove(index, out int? sourceArm))
             {
-                Require(top == null && kind is not ("if" or "if-flag" or "debug-if" or "select" or "forward" or "newline" or "fallthrough"),
-                        "forward destination");
+                // IR24 allowed conditional exits to the root in loop-free procedures only.
+                if (top == null) legacyExit |= sourceArm != -1;
+                else Require(top.Arm == sourceArm, "forward arm");
+                Require(kind is not ("if" or "if-flag" or "else" or "elseif" or "end" or "select" or "case" or "default"
+                        or "end-select" or "break" or "continue" or "forward" or "newline" or "fallthrough"), "forward destination");
                 // JumpTo advances to the next line. Put a native local label immediately before the target.
                 var anchor = new GotoLabelLine(pos, Anchor(index)) { ParentLabelLine = label };
                 Require(labelDic.AddLabelDollar(anchor), "forward label");
@@ -366,10 +386,11 @@ internal sealed partial class ErbLoader
                     Emit("SAVEDATA", new SpSaveDataArgument(new SingleTerm(Number(v[0], 9)), new SingleTerm(Text(v[1])))); break;
                 case "load": Emit("LOADDATA", new ExpressionArgument(new SingleTerm(Number(v, 9)))); break;
                 case "if": case "if-flag":
-                    blocks.Push(new Scope("if"));
+                    blocks.Push(new Scope("if") { Arm = index });
                     Emit("IF", new ExpressionArgument(kind == "if" ? Integer(v) : Variable("FLAG", new IOperandTerm[] { new SingleTerm(Number(v, int.MaxValue)) }, false))); break;
                 case "else": case "elseif":
                     Require(top?.Kind == "if" && !top.Fallback, "branch");
+                    top.Arm = index;
                     if (kind == "else") { top.Fallback = true; Emit("ELSE"); }
                     else Emit("ELSEIF", new ExpressionArgument(Integer(v)));
                     break;
@@ -381,12 +402,14 @@ internal sealed partial class ErbLoader
                 case "case": case "default":
                     Require(top?.Kind == "select" && !top.Fallback, "case");
                     top.HasCase = true;
+                    top.Arm = index;
                     if (kind == "default") { top.Fallback = true; Emit("CASEELSE"); }
                     else Emit("CASE", new CaseArgument(Items(v, 4096, 1).Select(x => Test(x, top.Numeric)).ToArray()));
                     break;
                 case "end-select": Require(blocks.Pop().Kind == "select"); Emit("ENDSELECT"); break;
                 case "for": case "repeat":
-                    blocks.Push(new Scope(kind)); Emit(kind.ToUpperInvariant(), Counted(v, kind == "repeat")); break;
+                    hasFor |= kind == "for";
+                    blocks.Push(new Scope(kind) { Arm = index }); Emit(kind.ToUpperInvariant(), Counted(v, kind == "repeat")); break;
                 case "while": blocks.Push(new Scope(kind)); Emit("WHILE", new ExpressionArgument(Integer(v))); break;
                 case "do": blocks.Push(new Scope(kind)); Emit("DO"); break;
                 case "next": case "rend": case "wend": case "loop":
@@ -399,10 +422,12 @@ internal sealed partial class ErbLoader
                     Require(loop != null && loop.Kind == Text(v), "loop target");
                     Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
                 case "forward":
-                    // Both top-level and conditional jumps land on a later top-level instruction.
-                    Require(!label.IsMethod && (top == null || top.Kind is "if" or "select"), "forward source");
+                    Require(!label.IsMethod && !forbidForward, "forward source");
                     int target = Number(v, ops.Length - 1, index + 1);
-                    (targets ??= new HashSet<int>()).Add(target);
+                    pending ??= new Dictionary<int, int?>();
+                    // -1 denotes the root; null denotes multiple distinct incoming arms.
+                    int arm = top?.Arm ?? -1;
+                    if (!pending.TryAdd(target, arm) && pending[target] != arm) pending[target] = null;
                     Emit("GOTO", new VoidArgument { IsConst = true, ConstStr = Anchor(target) }); break;
                 case "call": case "jump": case "trycall": case "tryjump":
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
@@ -472,7 +497,7 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
-        Require(targets == null || !forbidForward, "forward in loop, catch or debug procedure");
+        Require(pending == null || (!forbidForward && pending.Count == 0 && !(hasFor && legacyExit)), "forward scope");
         Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);
     }
