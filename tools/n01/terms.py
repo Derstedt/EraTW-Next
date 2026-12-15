@@ -793,10 +793,10 @@ class Counted(NamedTuple):
     counter: Slot
     start: Operand
     limit: Operand
-    step: int
+    step: int | Slot
 
     def render(self) -> str:
-        return ', '.join((self.counter.render(), render(self.start), render(self.limit), str(self.step)))
+        return ', '.join((self.counter.render(), render(self.start), render(self.limit), render(self.step)))
 
 
 class Call(NamedTuple):
@@ -964,8 +964,10 @@ def calls(value):
         for item in value:
             yield from calls(item)
     elif isinstance(value, Counted):
+        yield from calls(value.counter)
         yield from calls(value.start)
         yield from calls(value.limit)
+        yield from calls(value.step)
     elif isinstance(value, (Store, Fill, TextStore)):
         yield from calls(value.value)
     elif isinstance(value, Format):

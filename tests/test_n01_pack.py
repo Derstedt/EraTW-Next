@@ -18,6 +18,45 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0133_step_and_skip_display(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        (source / 'limit.erh').write_bytes(b'#DIM CONST Stride = 2')
+        entry = source / 'scene.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\n#DIM DYNAMIC Delta\n#DIM DYNAMIC FirstCell\n#DIM DYNAMIC StopCell\n'
+                          b'FirstCell = CHARANUM - 1\nStopCell = 0\nDelta = -1\nSKIPDISP ARG + 1\n'
+                          b'FOR LOCAL, FirstCell, StopCell, Delta,\nDelta = 1\nCONTINUE\nNEXT\nSKIPDISP 0\n'
+                          b'FOR LOCAL, 1, 4, (+Stride)\nNEXT\nFOR LOCAL, 5, 1, -(2)\nNEXT\n'
+                          b'FOR LOCAL, 0, 4, ARG:1\nNEXT\nFOR LOCAL, 0, 4, LOCAL:2\nNEXT\n'
+                          b'FOR LOCAL, 0, 2,\nNEXT')
+        def operations(root, **kwargs):
+            packet = json.loads(compile_pack(root, profile=profile, **kwargs))
+            return [(op['kind'], op['value']) for op in packet['units'][0]['ops']]
+        ops = operations(source)
+        steps = [value['step'] for kind, value in ops if kind == 'for']
+        self.assertEqual((steps[0]['type'], steps[0]['bank'].upper(), steps[0]['indices']), ('Slot', 'DELTA', [0]))
+        self.assertEqual(steps[1:3], [2, -2])
+        self.assertEqual([s['indices'] for s in steps[3:5]], [[1], [2]])
+        self.assertEqual(steps[-1], 1)
+        self.assertEqual([v for k, v in ops if k == 'skip-display'][0]['op'], '+')
+        story = Session().build(source, profile).draft(entry.name)
+        self.assertIn('跳过显示 0', story)
+        (draft / 'scene.story').write_text(story, encoding='utf-8')
+        self.assertEqual(operations(draft, drafts=True), ops)
+        for step in ('0', '(+0)', '-0', 'ARGS', 'NO:0', 'CFLAG:0:1', 'FLAG:ARG', 'RAND:3', 'ARG + 1', '1,,'):
+            entry.write_text('@SYSTEM_TITLE\nFOR LOCAL, 0, 4, ' + step + '\nNEXT', encoding='utf-8')
+            with self.assertRaises(ValueError, msg=step):
+                compile_pack(source, profile=profile)
+        for cmd in ('SKIPDISP;1', 'SKIPDISP "x"', 'SKIPDISP'):
+            entry.write_text('@SYSTEM_TITLE\n' + cmd, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=cmd):
+                compile_pack(source, profile=profile)
+        for cmd in ('SKIPDISP 1', 'FOR LOCAL, 1, 2, ARG\nNEXT', 'FOR LOCAL, 1, 2, (+1)\nNEXT'):
+            entry.write_text('@SYSTEM_TITLE\n' + cmd, encoding='utf-8')
+            self.assertTrue(Session().build(source).files[entry.name][0].issues)
+
     def test_n0132_review_semicolon(self):
         entry = self.root / 'scene.erb'
         profile = Profile.native_rules()
@@ -99,7 +138,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.32', 21))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.33', 22))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -223,7 +262,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.32', 21))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.33', 22))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -267,7 +306,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.32', 21))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.33', 22))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -795,7 +834,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.32', 21))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.33', 22))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

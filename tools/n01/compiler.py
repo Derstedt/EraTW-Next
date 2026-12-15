@@ -9,14 +9,14 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    Button, CopyArray, DataGroups, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    Button, CopyArray, DataGroups, Expr, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 21
-COMPILER = 'n01.32'
+IR_VERSION = 22
+COMPILER = 'n01.33'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -131,7 +131,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
           '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
           '字形': 'FONTSTYLE', '加粗': 'FONTBOLD', '倾斜': 'FONTITALIC', '恢复字形': 'FONTREGULAR',
-          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE', '自定分隔线': 'DRAWLINEFORM',
+          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE', '自定分隔线': 'DRAWLINEFORM', '跳过显示': 'SKIPDISP',
           '存档': 'SAVEDATA', '读档': 'LOADDATA',
           '输入整数': 'INPUT', '输入文本': 'INPUTS', '置位': 'SETBIT', '清位': 'CLEARBIT', '翻位': 'INVERTBIT'}
 # Keep D output atomic: skip/style scope includes interpolation, newline and wait.
@@ -156,7 +156,7 @@ DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PR
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
 PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys()
-                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA'})
+                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
 OUTPUT_WORDS.update({'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
@@ -341,16 +341,35 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
         if not isinstance(count, int) or count <= 0:
             raise Unsupported('repeat-bound')
         return Counted(Slot('COUNT', (0,)), 0, count, 1)
+    # A single trailing separator terminates the list; internal holes and
+    # repeated trailing commas still fail the regular argument parser.
+    if symbols.native:
+        arg = arg.rstrip(' \t').removesuffix(',')
     fields = arguments(',' + arg)
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
     if (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private) or not isinstance(dest.indices[0], int):
         raise Unsupported('for-counter')
-    step = fields[3] if len(fields) == 4 else '1'
-    if not INTEGER.fullmatch(step) or not 0 < abs(int(step)) < 2**63:
+    raw = fields[3] if len(fields) == 4 else '1'
+    if INTEGER.fullmatch(raw):
+        step = int(raw)
+    elif symbols.native:
+        # Preserve a slot read until FOR entry, after the counter and limit.
+        # Only a sign applied to an already proved integer can be folded.
+        step = expression(raw, symbols)
+        if (isinstance(step, Expr) and step.op in ('+', '-') and len(step.args) == 1
+                and type(step.args[0]) is int):
+            step = -step.args[0] if step.op == '-' else step.args[0]
+    else:
         raise Unsupported('for-step')
-    return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), int(step))
+    if isinstance(step, Slot):
+        if (is_text(step) or step.bank in CHAR_ARRAYS or step.bank == 'NO'
+                or any(type(i) is not int or not 0 <= i <= 2147483647 for i in step.indices)):
+            raise Unsupported('for-step')
+    elif type(step) is not int or not 0 < abs(step) < 2**63:
+        raise Unsupported('for-step')
+    return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), step)
 
 
 def color(arg: str) -> int:
@@ -1172,6 +1191,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('FONTBOLD', 'FONTITALIC') and not arg:
             # These modify the current style, which may come from a caller.
             op = Op('add-bold' if key == 'FONTBOLD' else 'add-italic', None, at)
+        elif symbols.native and key == 'SKIPDISP':
+            op = Op('skip-display', expression(arg, symbols), at)
         elif key == 'CLEARLINE':
             op = Op('clear-lines', expression(arg, symbols), at)
         elif key == 'DRAWLINE' and not arg:

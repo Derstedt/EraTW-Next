@@ -183,7 +183,8 @@ class Build:
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
-        terms = {'set-font': '设置字体', 'print-string': '输出字符串', 'print-string-line': '输出字符串行',
+        terms = {'skip-display': '跳过显示', 'set-font': '设置字体',
+                 'print-string': '输出字符串', 'print-string-line': '输出字符串行',
                  'print-string-wait': '输出字符串等待', 'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
                  'load': '读档', 'return-method': '方法返回', 'return-text-method': '方法返回', 'while': '当', 'loop': '循环若',
                  'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}

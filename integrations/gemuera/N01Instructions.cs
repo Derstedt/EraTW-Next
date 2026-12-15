@@ -155,11 +155,28 @@ internal sealed partial class ErbLoader
         var counter = Slot(value.GetProperty("counter"), true);
         var start = Integer(value.GetProperty("start"));
         var limit = Integer(value.GetProperty("limit"));
-        long step = value.GetProperty("step").GetInt64();
-        Require(step != 0 && counter.isAllConst && !counter.Identifier.IsCharacterData, "loop counter");
-        if (repeat) Require(counter.Identifier.Name == "COUNT" && counter.getEl1forArg == 0 && step == 1
+        Require(counter.isAllConst && !counter.Identifier.IsCharacterData, "loop counter");
+        J rawStep = value.GetProperty("step");
+        IOperandTerm step;
+        if (rawStep.ValueKind == JsonValueKind.Number)
+        {
+            long stride = rawStep.GetInt64();
+            Require(stride != 0 && stride != long.MinValue, "loop step range");
+            step = new SingleTerm(stride);
+        }
+        else
+        {
+            // FOR samples this slot once, after assigning the counter and reading the limit.
+            // A zero read skips the body; do not read or normalize it during assembly.
+            Require(!repeat && Items(rawStep.GetProperty("indices"), 2).All(i => i.ValueKind == JsonValueKind.Number),
+                    "loop step indices");
+            var source = Slot(rawStep);
+            Require(source.IsInteger && !source.Identifier.IsCharacterData, "loop step slot");
+            step = source;
+        }
+        if (repeat) Require(counter.Identifier.Name == "COUNT" && counter.getEl1forArg == 0 && step is SingleTerm { Int: 1 }
                 && start is SingleTerm a && a.Int == 0 && limit is SingleTerm b && b.Int > 0, "repeat");
-        return new SpForNextArgment(counter, start, limit, new SingleTerm(step));
+        return new SpForNextArgment(counter, start, limit, step);
     }
 
     private CaseExpression Test(J v, bool numeric)
@@ -285,6 +302,7 @@ internal sealed partial class ErbLoader
                 case "input-int": case "input-text":
                     Require(Nil(v)); Emit(kind == "input-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null)); break;
                 case "wait": Emit("WAIT"); break;
+                case "skip-display": Emit("SKIPDISP", new ExpressionArgument(Integer(v))); break;
                 case "save":
                     Require(v.GetArrayLength() == 2 && Text(v[1]).IndexOfAny(new[] { '\r', '\n' }) < 0, "save note");
                     Emit("SAVEDATA", new SpSaveDataArgument(new SingleTerm(Number(v[0], 9)), new SingleTerm(Text(v[1])))); break;
