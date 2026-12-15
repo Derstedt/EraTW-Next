@@ -539,6 +539,21 @@ class NarrativeTests(unittest.TestCase):
         for i, line in enumerate(bad):
             self.assertNotEqual(build.files[f'{i}.erb'][0].state, State.GENERATED, line)
 
+    def test_return_separator(self):
+        for line, value in (('RETURN;7', 7), ('reTurn; 17 ;end', 17), ('RETURN ;7', 0)):
+            with self.subTest(line=line):
+                self.write('a.erb', '@probe\n' + line)
+                build = self.session.build(self.root)
+                self.assertEqual(build.files['a.erb'][0].ops[0][:2], ('return', value))
+                self.assertEqual(build.draft('a.erb'), f'场景 probe\n返回 {value}\n')
+        for line in ('RETURN;-9223372036854775808', 'RETURN;7,8', 'RETURN;"x;y"'):
+            with self.subTest(line=line):
+                self.write('a.erb', '@probe\n' + line)
+                build = self.session.build(self.root)
+                self.assertNotEqual(build.files['a.erb'][0].state, State.GENERATED)
+                with self.assertRaises(ValueError):
+                    build.draft('a.erb')
+
     def test_integer_literal_before_unary_minus(self):
         self.write('ok.erb', '@ok(ARG = -9223372036854775807)\nLOCAL:0 = - 9223372036854775807\n'
                    'RETURN -9223372036854775807 - 1\n@direct\nRETURN -9223372036854775807')

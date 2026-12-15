@@ -13,7 +13,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     arguments, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 9
-COMPILER = 'n01.11'
+COMPILER = 'n01.12'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -553,7 +553,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
                 # The host consumes one command separator before lexing comments.
                 # A space before ';' has already served as that separator.
-                if command.partition(';')[0] in ('INPUT', 'INPUTS', 'FONTSTYLE') and ';' in command:
+                if command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;')):
                     line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
