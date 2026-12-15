@@ -127,12 +127,22 @@ def unsigned(token: str) -> int:
     return int(token)
 
 
+def bank_name(token: str, exact: str | None) -> str:
+    """Do not assume case-insensitive private binding for a parameter."""
+    if exact and (token.upper() == exact.upper() or token.casefold() == exact.casefold()):
+        if token != exact:
+            raise Invalid('private-spelling')
+        return exact
+    return token.upper()
+
+
 def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> Slot:
     base, *parts = text.split(':')
-    return _resolve_slot(base.upper(), parts, symbols, string)
+    return _resolve_slot(base, parts, symbols, string)
 
 
-def _resolve_slot(bank: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
+def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
+    bank = bank_name(token, symbols.private_parameter if symbols else None)
     if bank == 'RAND':
         raise Unsupported('random-policy')
     # VariableParser inserts TARGET only under the verified permissive policy.
@@ -164,10 +174,10 @@ def _resolve_slot(bank: str, parts: list[str | Index], symbols: Symbols | None, 
             indices.append(symbols.names[table, part].number)
         else:
             raise Unsupported('index')
-    if not string and symbols and bank in symbols.private:
+    if not string and symbols and bank.upper() in symbols.private:
         if not indices:
             indices.append(0)
-        if len(indices) != 1 or not isinstance(indices[0], int) or indices[0] >= symbols.private[bank]:
+        if len(indices) != 1 or not isinstance(indices[0], int) or indices[0] >= symbols.private[bank.upper()]:
             raise Invalid('private-index')
         # Identity is relative to the owning Unit, never to the caller.
         return Slot(bank, tuple(indices))
@@ -234,7 +244,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     subs.append(tokens[pos])
                 pos += 1
             if subs and key != 'RAND':
-                left = _resolve_slot(key, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+                left = _resolve_slot(token, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
             elif not subs and tokens[pos] == '(':
                 if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
                     raise Unsupported('function')
@@ -270,7 +280,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
             else:
-                left = _resolve_slot(key, [], symbols, key in STRINGS | NAMES | {'CSTR'})
+                left = _resolve_slot(token, [], symbols, key in STRINGS | NAMES | {'CSTR'})
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:

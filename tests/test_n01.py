@@ -327,6 +327,58 @@ class NarrativeTests(unittest.TestCase):
         issue = changed.files['caller.erb'][0].issues[0]
         self.assertEqual((issue.code, issue.at.line, issue.via), ('argument-type', 3, ('body.erb', 0)))
 
+    def test_private_parameter_round_trip_and_relink(self):
+        from tools.n01.terms import Parameter, Slot
+
+        self.write('caller.erb', '@start\n#DIM boxKey\nCALL echo(17)\nCALL echo()\nRETURN boxKey')
+        self.write('bad.erb', '@wrong\nCALL echo("text")')
+        self.write('body.erb', '@echo(boxKey)\n#DIM boxKey\nboxKey++\nRETURN boxKey:0')
+        build = self.session.build(self.root)
+        target, = build.files['body.erb']
+        caller, = build.files['caller.erb']
+        dest = Slot('boxKey', (0,))
+        self.assertEqual(target.params, (Parameter(dest, 0),))
+        self.assertEqual(target.private[0][:3], ('boxKey', 1, False))
+        self.assertEqual((target.header.line, target.private[0].at.line), (1, 2))
+        self.assertEqual((target.ops[0].value.dest, target.ops[1].value), (dest, dest))
+        self.assertEqual([op.value.values_for(target.params) for op in caller.ops[:2]], [(17,), (0,)])
+        self.assertEqual(caller.ops[-1].value, Slot('BOXKEY', (0,)))
+        self.assertEqual(build.files['bad.erb'][0].issues[0].code, 'argument-type')
+        draft = build.draft('body.erb')
+        self.assertIn('场景 echo(boxKey:0 = 0)\n私有 STATIC boxKey, 1\n', draft)
+        self.write('copy/body.story', draft)
+        self.assertEqual(Session().build(self.root / 'copy', drafts=True).draft('body.story'), draft)
+        self.write('body.erb', '@echo(boxKey)\nRETURN 0')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 2)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['caller.erb'][0].issues[0].code, 'callee')
+
+    def test_private_parameter_limits(self):
+        self.write('defs.erh', '#DEFINE Taken 1')
+        self.write('ok.erb', '@ok(容器)\n#DIM STATIC 容器, 1\nRETURN 容器')
+        bad = ('(boxKey)\n#DIM BOXKEY', '(BOXKEY)\n#DIM boxKey', '(boxKey)\n#DIM boxKey\n#DIM BOXKEY',
+               '(boxKey)\n#DIM boxKey\n#DIM boxKey', '(INT)\n#DIM INT', '(boxKey)\nUNKNOWN\n#DIM boxKey',
+               '(boxKey)\nWAIT\n#DIM boxKey', '(boxKey)\n[SKIPSTART]\n#DIM boxKey\n[SKIPEND]',
+               '(boxKey)\n#DIM DYNAMIC boxKey', '(boxKey)\n#DIM boxKey, 2', '(boxKey)\n#DIM boxKey, 1, 1',
+               '(boxKey)\n#DIM REF boxKey', '(boxKey)\n#DIMS boxKey', '(boxKey)\n#DIM CONST boxKey = 1',
+               '(boxKey, ARG)\n#DIM boxKey', '(boxKey:0 = 0)\n#DIM boxKey', '(Taken)\n#DIM Taken',
+               '(LOCAL)\n#DIM LOCAL', '(K)\n#DIM K', '(boxKey)\n#DIM boxKey\nRETURN BOXKEY')
+        for i, body in enumerate(bad):
+            self.write(f'{i}.erb', f'@probe{i}{body}\nRETURN 0')
+        self.write('extra.erb', '@EVENTSHOP(boxKey)\n#DIM boxKey\nWAIT\n'
+                   '@score(boxKey)\n#FUNCTION\n#DIM boxKey\nRETURNF 1\n@other(boxKey)\nWAIT')
+        build = self.session.build(self.root, Profile(config='fixture', verified_methods=('score',)))
+        self.assertIn('容器:0 = 0', build.draft('ok.erb'))
+        for path, group in build.files.items():
+            if path != 'ok.erb':
+                for unit in group:
+                    self.assertNotEqual(unit.state, State.GENERATED, path)
+        for i, spec in enumerate(('BoxKey:0 = 0', 'boxKey:1 = 0', 'boxKey:0 = 1')):
+            self.write(f'copy/{i}.story', f'场景 tail{i}({spec})\n私有 STATIC boxKey, 1\n返回 0')
+        for group in Session().build(self.root / 'copy', drafts=True).files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+
     def test_typed_refusals(self):
         for n, tail in enumerate(('(ARGS, ARGS:0)', '(REF ARG)', '(ARGF)', '(ARG = RAND:3)',
                                   '(ARGS = 0)', '(ARG = "1")', '(ARG:LOCAL)', '(ARGS,)',

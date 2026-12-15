@@ -26,6 +26,7 @@ class Symbols:
     compati_rand: bool | None = None
     methods: tuple[str, ...] = ()
     private: dict[str, int] = field(default_factory=dict)
+    private_parameter: str | None = None  # Exact spelling, scoped to one Unit.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
     macros: dict[str, Definition] = field(default_factory=dict)
     reserved: set[str] = field(default_factory=set)

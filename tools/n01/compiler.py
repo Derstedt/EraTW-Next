@@ -10,10 +10,10 @@ from typing import NamedTuple
 from .symbols import Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
                     Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
-                    arguments, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
+                    arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 9
-COMPILER = 'n01.12'
+COMPILER = 'n01.13'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -154,6 +154,9 @@ DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
     'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
     'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
+# Additional reserved words for the narrow private-parameter path only.
+PRIVATE_RESERVED = RESERVED | FORM_TRANSFERS.keys() | {
+    'INT', 'REFFUNC', 'PRIVATE', 'REFF', '__DEBUG__', '__SKIP__', '_', 'VARIADIC', 'ARGF', 'LOCALF', 'RESULTF'}
 INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
 
 
@@ -208,7 +211,7 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
-    if (dest.bank not in ARRAYS and dest.bank not in symbols.private) or not isinstance(dest.indices[0], int):
+    if (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private) or not isinstance(dest.indices[0], int):
         raise Unsupported('for-counter')
     step = fields[3] if len(fields) == 4 else '1'
     if not INTEGER.fullmatch(step) or not 0 < abs(int(step)) < 2**63:
@@ -257,13 +260,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
-    symbols = replace(symbols, private={}) if symbols is not None else Symbols()
+    symbols = replace(symbols, private={}, private_parameter=None) if symbols is not None else Symbols()
     private: list[Private] = []
     method: Span | None = None
     units: list[Unit] = []
     header = Span(1, offset, offset)
     name = source_name = ''
     params: tuple[Parameter, ...] = ()
+    pending: str | None = None
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -275,8 +279,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             errors[code] = Issue(code, at, state)
             ops.clear()
 
+    def bind_parameter() -> None:
+        nonlocal pending, params
+        if pending is None:
+            return
+        # Close the header once, even if the first statement subsequently fails.
+        target, pending = pending, None
+        if (not method and not errors
+                and any(d.name == target and d.size == 1 and not d.dynamic for d in private)
+                and not any(key.casefold() == target.casefold() for key in symbols.reserved)):
+            symbols.private_parameter = target
+            params = (Parameter(slot(target, symbols), 0),)
+        else:
+            reject('signature', header, State.BLOCKED if author else State.LEGACY)
+
     def finish() -> None:
         nonlocal single
+        bind_parameter()
         if single:
             reject('dangling-sif', single)
         if skip:
@@ -295,6 +314,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('method-fallthrough', method)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
         symbols.private.clear()
+        symbols.private_parameter = None
         private.clear()
         single = None
         blocks.clear()
@@ -325,9 +345,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if (size > 1_000_000 or bank in RESERVED or bank in symbols.reserved
                     or bank in symbols.private or not symbols.headers_known):
                 raise Invalid('private-declaration')
+            spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size
-            private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
+            private.append(Private(spelling, size, (dim[1] or '').upper() == 'DYNAMIC', at))
             return
+        bind_parameter()
         output = TEXT.get(key)
         if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
                        or key in FORM_TRANSFERS or output in ('pause-line', 'default-pause-line')):
@@ -479,8 +501,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('reset-foreground', None, at)
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
-            bank = bank.strip(' \t').upper()
-            if bank not in ARRAYS and bank not in symbols.private:
+            bank = bank_name(bank.strip(' \t'), symbols.private_parameter)
+            if bank not in ARRAYS and bank.upper() not in symbols.private:
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
         elif key == 'RETURNF':
@@ -591,11 +613,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 try:
                     if name in EVENTS:
                         raise Invalid('event-signature')
-                    params = parameters(label[match.end():])
+                    tail = label[match.end():]
+                    params = parameters(tail)
                 except Invalid as exc:
                     reject(str(exc), at)
                 except Unsupported:
-                    reject('signature', at, State.BLOCKED if author else State.LEGACY)
+                    # Only the canonical draft can spell the implicit index and default.
+                    suffix = r':0[ \t]*=[ \t]*0' if author else ''
+                    candidate = re.fullmatch(r'\([ \t]*([^\W\d]\w*)' + suffix + r'[ \t]*\)', tail.strip(' \t'))
+                    if (candidate and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
+                            and candidate[1].upper() not in PRIVATE_RESERVED
+                            and candidate[1].casefold().upper() not in PRIVATE_RESERVED
+                            and candidate[1].casefold() not in symbols.methods):
+                        pending = candidate[1]
+                    else:
+                        reject('signature', at, State.BLOCKED if author else State.LEGACY)
             continue
         if not name:
             if not errors:
