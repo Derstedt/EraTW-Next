@@ -98,11 +98,12 @@ class Build:
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
+                  'add-bold': '加粗', 'add-italic': '倾斜',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
         terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
                  'return-method': '方法返回', 'while': '当', 'loop': '循环若',
-                 'clear-lines': '清行', 'foreground': '字色', 'background': '底色'}
+                 'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)

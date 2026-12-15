@@ -9,11 +9,11 @@ from typing import NamedTuple
 
 from .symbols import Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
-                    NAME, Operand, Parameter, Slot, Store, Unsupported,
+                    NAME, NUMBER, Operand, Parameter, Slot, Store, Unsupported,
                     arguments, expression, formatted, parameters, slot, strip_comment)
 
-IR_VERSION = 7
-COMPILER = 'n01.8'
+IR_VERSION = 8
+COMPILER = 'n01.9'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -95,6 +95,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
           '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
+          '字形': 'FONTSTYLE', '加粗': 'FONTBOLD', '倾斜': 'FONTITALIC', '恢复字形': 'FONTREGULAR',
           '分隔线': 'DRAWLINE', '清行': 'CLEARLINE'}
 # Keep D output atomic: skip/style scope includes interpolation, newline and wait.
 DEFAULT_OUTPUT = {
@@ -397,6 +398,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op(key.lower(), enclosing.kind, at)
         elif key in ('SETCOLOR', 'SETBGCOLOR'):
             op = Op('foreground' if key == 'SETCOLOR' else 'background', color(arg), at)
+        elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
+            # Replacement uses just the low four bits. Negative constants warn;
+            # do not fold arbitrary expressions or erase their effects.
+            mask = arg or '0'
+            if not NUMBER.fullmatch(mask) or int(mask) >= 2**63:
+                raise Unsupported('font-style')
+            op = Op('font-style', int(mask) & 15, at)
+        elif key in ('FONTBOLD', 'FONTITALIC') and not arg:
+            # These modify the current style, which may come from a caller.
+            op = Op('add-bold' if key == 'FONTBOLD' else 'add-italic', None, at)
         elif key == 'CLEARLINE':
             op = Op('clear-lines', expression(arg, symbols), at)
         elif key == 'DRAWLINE' and not arg:

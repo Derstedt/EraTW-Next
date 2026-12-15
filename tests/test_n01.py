@@ -424,6 +424,31 @@ class NarrativeTests(unittest.TestCase):
             self.assertEqual(caller.issues[0].code, code)
             self.assertFalse(caller.ops)
 
+    def test_font_style_replacement_and_addition(self):
+        raw = ('@caption\r\nFONTSTYLE 28\r\nFONTBOLD\r\nFONTITALIC\r\nPRINTL 标题\r\n'
+               'FONTREGULAR\r\nFONTSTYLE\r\nSIF ARG\r\nFONTSTYLE 9223372036854775807').encode()
+        self.write('style.erb', raw)
+        build = self.session.build(self.root)
+        unit, = build.files['style.erb']
+        self.assertEqual(unit.state, State.GENERATED)
+        self.assertEqual([op[:2] for op in unit.ops[:3]],
+                         [('font-style', 12), ('add-bold', None), ('add-italic', None)])
+        self.assertEqual([op.value for op in unit.ops if op.kind == 'font-style'], [12, 0, 0, 15])
+        at = unit.ops[5].at
+        self.assertEqual(raw[at.start:at.stop], b'FONTREGULAR')
+        draft = build.draft('style.erb')
+        self.assertIn('字形 12\n加粗\n倾斜\n', draft)
+        self.write('copy/style.story', draft.replace('字形 0', '恢复字形', 1))
+        self.assertEqual(self.session.build(self.root / 'copy', drafts=True).draft('style.story'), draft)
+        for line in ('FONTSTYLE -1', 'FONTSTYLE 9223372036854775808', 'FONTSTYLE 1,2',
+                     'FONTSTYLE RAND:2', 'FONTSTYLE ARG', 'FONTREGULAR 0', 'FONTBOLD 1', 'FONTITALIC A'):
+            with self.subTest(line=line):
+                self.write('style.erb', '@caption\nPRINTL 标题\n' + line)
+                rejected = self.session.build(self.root)
+                self.assertFalse(rejected.files['style.erb'][0].ops)
+                with self.assertRaises(ValueError):
+                    rejected.draft('style.erb')
+
     def test_index_expression_closure_and_refusals(self):
         from tools.n01.terms import Index, Slot
 
