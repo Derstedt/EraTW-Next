@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .compiler import COMPILER, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
 from .symbols import Symbols
-from .terms import Call, Counted, Fill, Format, Method, NAME, Store, calls, render
+from .terms import Call, Counted, Fill, Format, Invalid, Method, NAME, Store, calls, render
 
 
 @dataclass(frozen=True)
@@ -208,8 +208,15 @@ def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
                         target = files[dest][index]
                         if call.name in EVENTS or isinstance(call, Method) != bool(target.method):
                             fail(loc, Issue('dispatch', op.at))
-                        elif not target.issues and len(call.args) != len(target.params):
-                            fail(loc, Issue('arity', op.at))
+                        elif not target.issues:
+                            # Methods retain exact arity. Only ordinary by-value calls
+                            # and jumps can use this subset's trailing defaults.
+                            try:
+                                if isinstance(call, Method) and len(call.args) != len(target.params):
+                                    raise Invalid('arity')
+                                Call(call.name, call.args).values_for(target.params)
+                            except Invalid as exc:
+                                fail(loc, Issue(str(exc), op.at, via=(dest, index)))
                         callers[targets[0]].append((loc, op.at))
     while pending:
         path, slot = pending.popleft()

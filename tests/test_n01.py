@@ -110,7 +110,9 @@ class NarrativeTests(unittest.TestCase):
 
     def test_refuse_incomplete_semantics(self):
         self.write('callee.erb', '@echo, ARG\nRETURN ARG')
-        for n, body in enumerate(('CALL echo()', 'SIF LOCAL\nIF 1\nENDIF', 'SIF 1',
+        # ARG has an implicit zero default. Excess arguments, not omission,
+        # require an unverified compatibility option.
+        for n, body in enumerate(('CALL echo(1, 2)', 'SIF LOCAL\nIF 1\nENDIF', 'SIF 1',
                                   'LOCAL = 2 +', 'PRINTFORML %NAME:TARGET', 'IF 1\nELSE\nELSEIF 1\nENDIF',
                                   'SELECTCASE 1\nCASE 2\nENDIF', '[SKIPSTART]\nWAIT',
                                   'IF 1\nLOCAL = MISSING\nENDIF', 'WAIT\n;!; UNKNOWN')):
@@ -289,6 +291,53 @@ class NarrativeTests(unittest.TestCase):
                                        'PRINTFORM {CSTR:TARGET:2}', 'UP:1:2 = 3', 'ITEMNAME:3 = 1')):
             self.write(f'bad/{i}.erb', f'@bad{i}\n{statement}')
         for group in self.session.build(self.root / 'bad').files.values():
+            self.assertFalse(group[0].ops)
+            self.assertNotEqual(group[0].state, State.GENERATED)
+
+    def test_typed_parameters_and_defaults(self):
+        from tools.n01.terms import Literal, Slot
+
+        self.write('caller.erb', '@start(ARGS, ARG)\nCALL echo()\nCALL echo, "a,b;C", ARG\n'
+                   'JUMP echo(ARGS, ARG:1, ARG)')
+        body = ('@echo(ARGS, ARG:1, ARG = -3)\r\nIF ARGS == "a,b;C" && ARG:1 != 0 ; tail\r\n'
+                'RETURN ARG\r\nELSEIF ARGS != ""\r\nRETURN 2\r\nENDIF').encode('utf-8-sig')
+        self.write('body.erb', body)
+        result = self.session.build(self.root)
+        self.assertEqual(result.summary()['inventory']['files']['GENERATED'], 2)
+        callee, = result.files['body.erb']
+        caller, = result.files['caller.erb']
+        self.assertEqual([p.dest for p in callee.params], [Slot('ARGS', (0,)), Slot('ARG', (1,)), Slot('ARG', (0,))])
+        empty, partial, jump = (o.value for o in caller.ops)
+        self.assertEqual(empty.values_for(callee.params), (Literal(''), 0, -3))
+        self.assertEqual(partial.values_for(callee.params), (Literal('a,b;C'), Slot('ARG', (0,)), -3))
+        self.assertEqual(jump.values_for(callee.params), jump.args)
+        guard = callee.ops[0]
+        self.assertEqual(guard.value.args[0].args[1], Literal('a,b;C'))
+        self.assertEqual(body[guard.at.start:guard.at.stop], body.split(b'\r\n')[1])
+        for key in ('body.erb', 'caller.erb'):
+            self.write('copy/' + key + '.story', result.draft(key))
+        # Keep the one-generation source cache intact during the independent draft check.
+        restored = Session().build(self.root / 'copy', drafts=True)
+        self.assertEqual(restored.draft('body.erb.story'), result.draft('body.erb'))
+        self.assertEqual(restored.draft('caller.erb.story'), result.draft('caller.erb'))
+        self.write('body.erb', '@echo(ARG, ARG:1, ARG:2)\nRETURN ARG')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        issue = changed.files['caller.erb'][0].issues[0]
+        self.assertEqual((issue.code, issue.at.line, issue.via), ('argument-type', 3, ('body.erb', 0)))
+
+    def test_typed_refusals(self):
+        for n, tail in enumerate(('(ARGS, ARGS:0)', '(REF ARG)', '(ARGF)', '(ARG = RAND:3)',
+                                  '(ARGS = 0)', '(ARG = "1")', '(ARG:LOCAL)', '(ARGS,)',
+                                  '(ARG = 9223372036854775808)', '(ARGS = "open)')):
+            self.write(f'sig{n}.erb', f'@fn{n}{tail}\nRETURN 0')
+        for n, guard in enumerate(('ARGS == 0', 'ARGS < "z"', 'ARGS', 'ARGS == "open',
+                                   'ARGS == "x" trailing', '!ARGS', 'ARG == "1"')):
+            self.write(f'cond{n}.erb', f'@guard{n}(ARGS, ARG)\nIF {guard}\nRETURN 1\nENDIF')
+        self.write('event.erb', '@EVENTSHOP(ARGS)\nWAIT')
+        result = self.session.build(self.root)
+        for group in result.files.values():
             self.assertFalse(group[0].ops)
             self.assertNotEqual(group[0].state, State.GENERATED)
 

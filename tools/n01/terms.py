@@ -38,7 +38,8 @@ NAME = re.compile(r'[^\W\d]\w*')
 # From OperatorCode's priority mask; equal priority reduces left-to-right.
 LEVEL = {op: level for level, group in enumerate((
     '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
-TOKEN = re.compile(r'\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+QUOTED = re.compile(r'"[^"\\\r\n]*"')
+TOKEN = re.compile(QUOTED.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
 
 
 class Slot(NamedTuple):
@@ -68,12 +69,32 @@ class Method:
     args: tuple[Operand, ...]
 
 
-Operand = int | Slot | Expr | Draw | Method
+@dataclass(frozen=True, slots=True)
+class Literal:
+    text: str
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal
+
+
+def is_text(value: Operand) -> bool:
+    return isinstance(value, Literal) or (isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+
+
+class Parameter(NamedTuple):
+    dest: Slot
+    default: int | Literal
+
+    def render(self) -> str:
+        return f'{self.dest.render()} = {render(self.default)}'
+
 
 
 def render(value: Operand) -> str:
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, Literal):
+        return '"' + value.text + '"'
     if isinstance(value, Draw):
         return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
     if isinstance(value, Method):
@@ -147,8 +168,8 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     return Slot(bank, tuple(indices))
 
 
-def expression(text: str, symbols: Symbols | None = None) -> Operand:
-    """Integer AST, preserving short-circuit subtrees and operand order, even for literals."""
+def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False) -> Operand:
+    """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = TOKEN.findall(text)
     if len(tokens) > 128:
         raise Unsupported('complexity')
@@ -172,7 +193,12 @@ def expression(text: str, symbols: Symbols | None = None) -> Operand:
                 left = -(2**63)
                 pos += 1
             else:
-                left = Expr(token, (parse(8),))
+                child = parse(8)
+                if is_text(child):
+                    raise Invalid('unary-type')
+                left = Expr(token, (child,))
+        elif QUOTED.fullmatch(token):
+            left = Literal(token[1:-1])
         elif token.isascii() and token.isdigit():
             left = unsigned(token)
         elif NAME.fullmatch(token):
@@ -215,20 +241,41 @@ def expression(text: str, symbols: Symbols | None = None) -> Operand:
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
             else:
-                left = slot(token, symbols)
+                bank = key.partition(':')[0]
+                left = slot(token, symbols, string=bank in STRINGS | NAMES | {'CSTR'})
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:
             operator = tokens[pos]
             pos += 1
             right = parse(LEVEL[operator] + 1)
+            if is_text(left) or is_text(right):
+                if not (is_text(left) and is_text(right)):
+                    raise Invalid('mixed-types')
+                # Ordered string comparisons require SCExpression; equality does not.
+                if operator not in ('==', '!='):
+                    raise Unsupported('string-operator')
             left = Expr(operator, (left, right))
         return left
 
     tree = parse(1)
     if tokens[pos]:
         raise Unsupported('trailing')
+    if not actual and is_text(tree):
+        raise Invalid('expected-integer')
     return tree
+
+
+def strip_comment(line: str) -> str:
+    if '"' not in line:
+        return line.partition(';')[0]
+    quoted = False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            quoted = not quoted
+        elif ch == ';' and not quoted:
+            return line[:i]
+    return line
 
 
 def arguments(text: str) -> tuple[str, ...]:
@@ -244,21 +291,57 @@ def arguments(text: str) -> tuple[str, ...]:
         text = text[1:]
     else:
         raise Unsupported('arguments')
-    items = tuple(s.strip(' \t') for s in text.split(','))
+    # Commas inside a quoted literal or nested call are not separators.
+    depth = start = 0
+    quoted = False
+    items = []
+    for i, ch in enumerate(text):
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth < 0:
+                    raise Invalid('parentheses')
+            elif ch == ',' and depth == 0:
+                items.append(text[start:i].strip(' \t'))
+                start = i + 1
+    if quoted or depth:
+        raise Invalid('argument-boundary')
+    items.append(text[start:].strip(' \t'))
     if not all(items):
         raise Invalid('missing-argument')
-    return items
+    return tuple(items)
 
 
-def parameters(text: str) -> tuple[Slot, ...]:
+def parameters(text: str) -> tuple[Parameter, ...]:
+    """Function-relative, fixed index, by value. ErbLoader resolves defaults at load."""
     params = []
+    seen = set()
     for item in arguments(text):
-        if not re.fullmatch(r'ARG(?::[0-9]+)?', item, re.I | re.ASCII):
+        dest_text, sep, source = item.partition('=')
+        dest_text = dest_text.strip(' \t')
+        match = re.fullmatch(r'(ARGS?)(?::[0-9]+)?', dest_text, re.I | re.ASCII)
+        if not match:
             raise Unsupported('parameter')
-        dest = slot(item)
-        if dest in params:
+        string = match[1].upper() == 'ARGS'
+        dest = slot(dest_text, string=string)
+        if dest in seen:
             raise Invalid('duplicate-parameter')
-        params.append(dest)
+        seen.add(dest)
+        source = source.strip(' \t')
+        default: int | Literal
+        if not sep:
+            default = Literal('') if string else 0
+        elif string and QUOTED.fullmatch(source):
+            default = Literal(source[1:-1])
+        elif not string and re.fullmatch(r'-?(?:0|[1-9][0-9]{0,18})', source) and -(2**63) <= int(source) < 2**63:
+            default = int(source)
+        else:
+            raise Invalid('parameter-default')
+        params.append(Parameter(dest, default))
     return tuple(params)
 
 
@@ -275,6 +358,14 @@ class Counted(NamedTuple):
 class Call(NamedTuple):
     name: str
     args: tuple[Operand, ...]
+
+    def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
+        """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
+        if len(self.args) > len(params):
+            raise Invalid('arity')
+        if any(is_text(value) != is_text(p.dest) for p, value in zip(params, self.args)):
+            raise Invalid('argument-type')
+        return self.args + tuple(p.default for p in params[len(self.args):])
 
     def render(self) -> str:
         return self.name + '(' + ', '.join(map(render, self.args)) + ')'

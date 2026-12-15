@@ -9,11 +9,11 @@ from typing import NamedTuple
 
 from .symbols import Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
-                    NAME, Operand, Slot, Store, Unsupported,
-                    arguments, expression, formatted, parameters, slot)
+                    NAME, Operand, Parameter, Slot, Store, Unsupported,
+                    arguments, expression, formatted, parameters, slot, strip_comment)
 
-IR_VERSION = 4
-COMPILER = 'n01.5'
+IR_VERSION = 5
+COMPILER = 'n01.6'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -72,7 +72,7 @@ class Unit:
     header: Span
     ops: tuple[Op, ...]
     issues: tuple[Issue, ...]
-    params: tuple[Slot, ...] = ()
+    params: tuple[Parameter, ...] = ()
 
     private: tuple[Private, ...] = ()
     method: Span | None = None
@@ -182,7 +182,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     units: list[Unit] = []
     header = Span(1, offset, offset)
     name = ''
-    params: tuple[Slot, ...] = ()
+    params: tuple[Parameter, ...] = ()
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -378,7 +378,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     match = NAME.match(arg)
                     if not match:
                         raise Invalid('call-name')
-                    args = tuple(expression(item, symbols) for item in arguments(arg[match.end():]))
+                    args = tuple(expression(item, symbols, actual=True) for item in arguments(arg[match.end():]))
                     op = Op(key.lower(), Call(match[0].casefold(), args), at)
             except Unsupported as exc:
                 reject('operands-' + str(exc), at, State.BLOCKED if author or key == 'JUMP' else State.LEGACY)
@@ -429,7 +429,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if ';!;' in line or ';#;' in line:
                     reject('conditional-comment', at)
                     continue
-                line = line.partition(';')[0].rstrip(' \t')
+                line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
                 if skip:
@@ -462,6 +462,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('header', at)
             elif match.end() != len(label):
                 try:
+                    if name in EVENTS:
+                        raise Invalid('event-signature')
                     params = parameters(label[match.end():])
                 except Invalid as exc:
                     reject(str(exc), at)
