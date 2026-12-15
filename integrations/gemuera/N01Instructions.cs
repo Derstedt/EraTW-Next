@@ -41,6 +41,7 @@ internal sealed partial class ErbLoader
         {
             "Slot" or "Method" or "Draw" or "StyleRead" or "CsvText" => true,
             "Expr" or "Builtin" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
+            "Choice" => Dynamic(part.GetProperty("test")) || Dynamic(part.GetProperty("yes")) || Dynamic(part.GetProperty("no")),
             _ => false
         };
         var name = Form(value);
@@ -48,13 +49,15 @@ internal sealed partial class ErbLoader
         return new SpCallArgment(name, Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
     }
 
-    private SpSetArgument TextStore(J value, bool formatted)
+    private SpSetArgument TextStore(J value, string kind)
     {
         Typed(value, "TextStore", "dest", "value");
         var dest = Slot(value.GetProperty("dest"), textDestination: true);
         J source = value.GetProperty("value");
-        var rhs = formatted ? Form(source) : Operand(source);
+        var rhs = kind == "text-store" ? Form(source) : Operand(source);
         Require(rhs.GetEraType() == EraType.String, "string assignment");
+        // Destination indices are constants or direct integer slots, never effectful expressions.
+        if (kind == "append-text") rhs = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Plus, dest, rhs);
         return new SpSetArgument(dest, rhs);
     }
 
@@ -189,11 +192,19 @@ internal sealed partial class ErbLoader
                 case "call": case "jump": case "trycall": case "tryjump":
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
                 case "try-form": Emit("TRYCALLFORM", TryForm(v)); break;
+                case "try-catch-form":
+                    blocks.Push(new Scope(kind)); Emit("TRYCCALLFORM", TryForm(v)); break;
+                case "catch":
+                    Require(top?.Kind == "try-catch-form" && !top.Fallback, "catch pair");
+                    top.Fallback = true; Emit("CATCH"); break;
+                case "end-catch":
+                    Require(top?.Kind == "try-catch-form" && top.Fallback, "missing catch");
+                    blocks.Pop(); Emit("ENDCATCH"); break;
                 case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
                 case "return-method": Require(label.IsMethod); Emit("RETURNF", new ExpressionArgument(Integer(v))); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
                 case "store": Emit("SET", Store(v)); break;
-                case "text-store": case "string-store": Emit("SET", TextStore(v, kind == "text-store")); break;
+                case "text-store": case "string-store": case "append-text": Emit("SET", TextStore(v, kind)); break;
                 case "fill":
                     Typed(v, "Fill", "bank", "value");
                     var bank = Variable(Id(v.GetProperty("bank")), new IOperandTerm[] { new SingleTerm(0) }, true);

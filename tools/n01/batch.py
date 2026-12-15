@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
-from .symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
+from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
                     Store, TextStore, calls, is_text, render)
 
@@ -107,13 +107,20 @@ class Build:
                 'erb_subtree': inventory([s for s in self.manifest if s.path.casefold().startswith('erb/')]),
                 'reused': self.reused}
 
+    def shared_header(self) -> str:
+        """Companion declarations for reimport of the complete editable draft set."""
+        return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ') + ('SAVEDATA ' if d.save else '')
+                       + f'{d.name}, {d.size}\n'
+                       for d in self.symbols.shared.values())
+
     def draft(self, path: str) -> str:
         """Produce an editable copy only for a wholly lowered item. Never patch its source."""
         group = self.files[path]
         if any(u.state != State.GENERATED for u in group):
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
-        simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
+        simple = {'catch': '捕获', 'end-catch': '结束捕获',
+                  'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
@@ -138,8 +145,9 @@ class Build:
                         lines.append(f'{formatted} {value.render()}')
                     else:
                         lines.append(f'{plain} {value}')
-                elif op.kind == 'try-form':
-                    lines.append('尝试插值调用 ' + value.render())
+                elif op.kind in ('try-form', 'try-catch-form'):
+                    word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
+                    lines.append(word + ' ' + value.render())
                 elif op.kind == 'plain-format':
                     # Always re-escape literals: plain controls button parsing, not interpolation.
                     form = value if isinstance(value, Format) else Format((value,))
@@ -157,7 +165,7 @@ class Build:
                 elif isinstance(value, Counted):
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, TextStore):
-                    lines.append('赋值 ' + value.render())
+                    lines.append('赋值 ' + value.render(append=op.kind == 'append-text'))
                 elif isinstance(value, (Call, Store)):
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
                             'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
@@ -297,7 +305,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
             for op in unit.ops:
-                if op.kind == 'try-form':
+                if op.kind in ('try-form', 'try-catch-form'):
                     link_form(loc, op)
                 for call in calls(op.value):
                     targets = names.get(call.name, [])
@@ -379,7 +387,7 @@ class Session:
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
             if path.suffix.lower() == '.erh':
-                symbols.header(name, raw, strict=native)
+                symbols.header(name, raw, strict=native, source=len(snapshot))
             elif path.suffix.lower() == '.csv':
                 symbols.table(name, raw, strict=native)
             src = Source(name, sha256(raw).hexdigest(), encoding)
@@ -393,8 +401,19 @@ class Session:
         # An unrelated source may add/remove a shadow, even when its own lowering fails.
         symbols.builtins = BUILTINS - conflicts - symbols.reserved
         if package is not None:
+            forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
+            label_keys = {key.upper() for key in package.labels}
+            for name, decl in list(symbols.shared.items()):
+                key = name.casefold().upper()
+                if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
+                        or key in label_keys or package.declarations[key] != 1):
+                    if native:
+                        source = tuple(snapshot)[decl.source]
+                        raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
+                    del symbols.shared[name]
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
-        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods)
+        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
+                   tuple(symbols.shared.values()))
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0

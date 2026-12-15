@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from .batch import Profile, Session
 from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, Span
-from .terms import Call, Method
+from .terms import Call, Method, Slot
 
 
 def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: int = 3):
@@ -35,7 +35,7 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
         return [_encode(v, targets, location, depth + 1) for v in value]
     else:
         raise ValueError(f'{location}: unsupported IR operand')
-    result = {'type': type(value).__name__}
+    result = {'type': 'Slot' if isinstance(value, Slot) else type(value).__name__}
     for key in members:
         result[key] = _encode(getattr(value, key), targets, location, depth + 1)
     if isinstance(value, (Call, Method)):
@@ -59,6 +59,12 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
     for key, definition in build.symbols.macros.items():
         if key in SYSTEM_VARIABLES:
             raise ValueError(f'{definition.path}:{definition.line}: system variable macro')
+    cells = 0
+    for count, shared in enumerate(build.symbols.shared.values(), 1):
+        cells += shared.size
+        if count > 100_000 or cells > 8_000_000:
+            path = build.manifest[shared.source].path
+            raise ValueError(f'{path}:{shared.line}: shared limits')
     ordered = []
     targets = {}
     for index, source in enumerate(build.manifest):
@@ -71,6 +77,9 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
             if unit.name != unit.source_name.casefold() or unit.name in targets:
                 raise ValueError(f'{source.path}:{unit.header.line}: ambiguous label')
             for decl in unit.private:
+                cells += decl.size
+                if cells > 8_000_000:
+                    raise ValueError(f'{source.path}:{decl.at.line}: private limits')
                 if decl.name.upper() in SYSTEM_VARIABLES or decl.name.casefold().upper() in SYSTEM_VARIABLES:
                     raise ValueError(f'{source.path}:{decl.at.line}: system variable collision')
             targets[unit.name] = (len(ordered), unit.source_name)
@@ -87,7 +96,8 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                           params=_encode(unit.params, targets, header), private=_encode(unit.private, targets, header),
                           method=_encode(unit.method, targets, header), ops=ops))
     packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
-                  sources=[asdict(s) for s in build.manifest], units=units)
+                  sources=[asdict(s) for s in build.manifest], units=units,
+                  shared=[asdict(d) for d in build.symbols.shared.values()])
     return json.dumps(packet, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 

@@ -75,13 +75,46 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir13", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir14", Number(span[0], int.MaxValue, 1));
         }
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
         private J[] nativeUnits;
         private HashSet<string> nativeBuiltins;
+        private HashSet<string> sharedNames;
+
+        private void DeclareShared(J declarations, J[] sources, HashSet<string> builtins, ref int cells)
+        {
+            // Only keep spelling evidence during assembly. The host owns all storage, reset and save operations.
+            sharedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var locations = new HashSet<(int, int)>();
+            var ids = GlobalStatic.IdentifierDictionary;
+            foreach (var d in Items(declarations, 100000))
+            {
+                Fields(d, "name", "kind", "size", "save", "source", "line");
+                int source = Number(d.GetProperty("source"), sources.Length - 1);
+                int line = Number(d.GetProperty("line"), int.MaxValue, 1);
+                Require(Text(sources[source].GetProperty("path")).EndsWith(".erh", StringComparison.OrdinalIgnoreCase)
+                        && locations.Add((source, line)), "shared source");
+                string name = Id(d.GetProperty("name")), kind = Text(d.GetProperty("kind"));
+                int size = Number(d.GetProperty("size"), 65536, 1);
+                bool save = d.GetProperty("save").GetBoolean();
+                Require(kind is "int" or "str" && (cells += size) <= 8000000, "shared declaration");
+                Require(!save || Config.SystemSaveInBinary, "shared save format");
+                string error = "";
+                int severity = 0;
+                ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
+                Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()) && !builtins.Contains(name)
+                        && sharedNames.Add(name), "shared name conflict");
+                var token = parentProcess.VEvaluator.VariableData.CreateUserDefVariable(new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = kind == "str", Lengths = new[] { size }, Save = save
+                });
+                Require(token.IsStatic && token.IsArray1D && !token.IsPrivate && !token.IsCharacterData && token.IsSavedata == save
+                        && token.IsString == (kind == "str") && token.GetLength() == size, "shared storage");
+                ids.AddUseDefinedVariable(token);
+            }
+        }
 
         internal bool LoadN01(LabelDictionary dictionary)
         {
@@ -98,9 +131,9 @@ namespace MinorShift.Emuera.GameProc
                 stage = "packet";
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
-                Fields(root, "format", "compiler", "ir", "sources", "units");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.19"
-                        && root.GetProperty("ir").GetInt32() == 13, "version");
+                Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.20"
+                        && root.GetProperty("ir").GetInt32() == 14, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -128,6 +161,7 @@ namespace MinorShift.Emuera.GameProc
                 builtins.UnionWith(PureBuiltins);
                 names.Clear();
                 int previous = -1, lastOffset = -1, cells = 0;
+                DeclareShared(root.GetProperty("shared"), sources, builtins, ref cells);
                 for (int i = 0; i < units.Length; ++i)
                 {
                     J u = units[i];
@@ -140,7 +174,7 @@ namespace MinorShift.Emuera.GameProc
                     previous = src;
                     lastOffset = header[1].GetInt32();
                     string name = Id(u.GetProperty("name"));
-                    Require(names.Add(name), "duplicate label");
+                    Require(!sharedNames.Contains(name) && names.Add(name), "duplicate label");
                     string key = Config.ICFunction ? name.ToUpper() : name;
                     var label = labels[i] = new FunctionLabelLine(pos, key, null) { Depth = 0 };
                     label.IsEvent = IdentifierDictionary.IsEventLabelName(key);
@@ -181,9 +215,12 @@ namespace MinorShift.Emuera.GameProc
                     for (LogicalLine line = label.NextLine; line is InstructionLine op; line = line.NextLine)
                     {
                         Require(!line.IsError && op.Argument != null, "native link");
-                        if (op.FunctionCode == FunctionCode.TRYCALLFORM)
+                        if (op.FunctionCode is FunctionCode.TRYCALLFORM or FunctionCode.TRYCCALLFORM)
                         {
-                            // The host binds this one instruction at execution, against the sealed label dictionary.
+                            // Only the host resolves the name; nestCheck links both boundaries of a TRYC.
+                            if (op.FunctionCode == FunctionCode.TRYCCALLFORM)
+                                Require(op.JumpToEndCatch is InstructionLine { FunctionCode: FunctionCode.CATCH } handler
+                                        && handler.JumpToEndCatch is InstructionLine { FunctionCode: FunctionCode.ENDCATCH }, "catch link");
                             Require(op.Argument is SpCallArgment form && !form.IsConst && form.FuncnameTerm is StrFormTerm
                                     && form.RowArgs.Length == 0 && form.SubNames.Length == 0 && form.CallFunc == null
                                     && form.UDFArgument == null && op.JumpTo == null, "dynamic call");
@@ -208,7 +245,7 @@ namespace MinorShift.Emuera.GameProc
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;
             }
-            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; nativeBuiltins = null; }
+            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; nativeBuiltins = null; sharedNames = null; }
         }
 
         private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
@@ -221,7 +258,7 @@ namespace MinorShift.Emuera.GameProc
                 Position(source, d.GetProperty("at"));
                 var name = Id(d.GetProperty("name"));
                 int size = Number(d.GetProperty("size"), 1000000, 1);
-                Require(locals.Add(name) && (cells += size) <= 8000000, "private limits");
+                Require(!sharedNames.Contains(name) && locals.Add(name) && (cells += size) <= 8000000, "private limits");
                 if (!d.GetProperty("dynamic").GetBoolean() && size == 1) scalar.Add(name);
                 string error = "";
                 int severity = 0;

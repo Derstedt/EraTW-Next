@@ -159,7 +159,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
-                          'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT'.split())
+                          'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT'.split())
 BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|方法$|场景[ \t]|私有[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -169,12 +169,29 @@ _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 _PACKAGE_HEAD = re.compile(r'''(?:@|场景[ \t])[ \t]*([^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+)''')
 
 
+@dataclass(frozen=True, slots=True)
+class Shared:
+    name: str
+    kind: str
+    size: int
+    save: bool
+    source: int
+    line: int
+
+
+# Only bare or explicitly sized one-dimensional declarations. No override,
+# alias, initializer, character storage or conditional visibility is inferred.
+_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(SAVEDATA)[ \t]+)?([^\W\d]\w*)'
+                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
+
+
 @dataclass
 class PackageNames:
     # Include possible declarations in rejected and conditional units. A name
     # not represented in the linked table is not equivalent to a missing name.
     labels: Counter[str] = field(default_factory=Counter)
     integer: set[str] = field(default_factory=set)
+    declarations: Counter[str] = field(default_factory=Counter)
     opaque: bool = False
 
     def methods(self, reserved: set[str]) -> frozenset[str]:
@@ -250,6 +267,12 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None) -> set[st
                 package.integer.add(current)
             elif code.startswith((';!;', ';#;')) and '@' in code:
                 package.opaque = True
+        if package is not None and re.match(r'(?:#(?:DIMS?F?|DEFINE|FUNCTIONS?_REF)|私有)[ \t]', code, re.I):
+            # Count rejected declarations too. A private or macro in a different
+            # file can invalidate an otherwise unchanged shared-slot binding.
+            left = code.partition('=')[0].partition(',')[0]
+            for word in re.findall(r'\w+', left)[1:]:
+                package.declarations[word.casefold().upper()] += 1
         if re.match(r'#DIMS?[ \t]', code, re.ASCII | re.I):
             # One declaration; any joined initializer is a value, not a name.
             code = code.partition('=')[0]
@@ -266,6 +289,7 @@ class Symbols:
     compati_rand: bool | None = None
     methods: tuple[str, ...] | frozenset[str] = ()
     native: bool = False
+    shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     private: dict[str, int] = field(default_factory=dict)
     private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.
     builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
@@ -282,7 +306,7 @@ class Symbols:
             return self.constants[token].number
         return None
 
-    def header(self, path: str, raw: bytes, *, strict: bool = False) -> None:
+    def header(self, path: str, raw: bytes, *, strict: bool = False, source: int = 0) -> None:
         lines = _dependency_lines(path, raw, strict)
         if lines is None:
             self.headers_known = False
@@ -290,10 +314,30 @@ class Symbols:
         literals = _constant_rows(lines)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
+        shared_ok = self.native and not any(
+            '[[' in line or '\x00' in line or '\r' in line.removesuffix('\r')
+            or line.lstrip().startswith(('[', ';!;', ';#;')) for line in lines)
+        joined = False
         for row, line in enumerate(lines, 1):
             code = _header_code(line).strip()
             if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
                 raise ValueError(f'{path}:{row}: unsupported header')
+            if code in ('{', '}'):
+                joined = code == '{'
+            if shared_ok and not joined and (decl := _SHARED.fullmatch(code)):
+                name = decl[3]
+                size = int(decl[4] or '1')
+                if (size <= 65536 and len(name) <= 512 and name.casefold() == name.lower()
+                        and all(ord(ch) <= 0xffff and (ch.isalpha() or ch.isdecimal() or ch == '_') for ch in name)):
+                    # Binary save support is a native-loader requirement when this flag is set.
+                    self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',
+                                               size, bool(decl[2]), source, row)
+                    if strict and name.upper() in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    self.reserved.add(name.upper())
+                    self.macros.pop(name.upper(), None)
+                    self.constants.pop(self.constant_keys.pop(name.casefold().upper(), ''), None)
+                    continue
             # Any other header use of the same key defeats the single-definition
             # proof, even inside a continuation or an unsupported declaration.
             for token in re.findall(r'\w+', code):

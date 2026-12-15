@@ -9,12 +9,12 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
-                    Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
+                    Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 13
-COMPILER = 'n01.19'
+IR_VERSION = 14
+COMPILER = 'n01.20'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -129,7 +129,8 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
         AUTHOR[word] = command + suffix
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
-AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM'})
+AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
+               '捕获插值调用': 'TRYCCALLFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
 
@@ -151,9 +152,10 @@ def fixed_target(arg: str) -> tuple[str, str] | None:
 
 LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
-FLOW = {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
+CATCH_FLOW = {'TRYCCALLFORM', 'CATCH', 'ENDCATCH'}
+FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
-TEXT_ASSIGN = re.compile(r"(" + '|'.join(sorted(TEXT_BANKS)) + r")((?::\w+)*)[ \t]*('=|=(?!=))(.*)", re.I)
+TEXT_ASSIGN = re.compile(r"(\w+)((?::\w+)*|:\(ARG:[0-9]+\):[0-9]+)[ \t]*('=|\+=|=(?!=))(.*)")
 STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
@@ -282,7 +284,7 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     jumps: dict[int, int] = {}
     for i, op in enumerate(ops):
         kind = op.kind
-        if kind in LOOPS or kind in ('break', 'continue'):
+        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form'):
             return None  # never capture an existing loop transfer
         if kind in ('if', 'if-flag', 'select'):
             openings.append(i)
@@ -329,6 +331,33 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
             active.pop()
             result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
     return None if active else result
+
+
+def _text_assignment(line: str, symbols: Symbols):
+    match = TEXT_ASSIGN.fullmatch(line)
+    if match:
+        bank = match[1]
+        decl = symbols.shared.get(bank)
+        if (bank.isascii() and bank.upper() in TEXT_BANKS) or (decl and decl.kind == 'str'):
+            return match
+    return None
+
+
+def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
+    if not symbols.headers_known or (bank not in symbols.shared and bank.upper() in symbols.reserved):
+        raise Unsupported('text-destination')
+    if '(' in indices:
+        if bank.upper() != 'CSTR':
+            raise Unsupported('text-index')
+        target = expression(bank + indices, symbols, actual=True)
+        if (not isinstance(target, Slot) or not isinstance(target.indices[0], Index)
+                or target.indices[0].value.indices[0] > 2147483647):
+            raise Invalid('text-index')
+    else:
+        target = slot(bank + indices, symbols, string=True)
+    if any(isinstance(i, int) and i > 2147483647 for i in target.indices):
+        raise Invalid('text-index')
+    return target
 
 
 def _returns_on_all_branches(ops: list[Op]) -> bool:
@@ -503,7 +532,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         bind_parameter()
         output = TEXT.get(key)
         if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
-                       or key in ('SAVEDATA', 'LOADDATA') or key in FORM_TRANSFERS
+                       or key in ('SAVEDATA', 'LOADDATA') or key in FORM_TRANSFERS or key in CATCH_FLOW
                        or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
@@ -534,14 +563,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
 
         if symbols.native and (not author or key == 'SET'):
-            text_set = TEXT_ASSIGN.fullmatch(arg if author else line)
+            text_set = _text_assignment(arg if author else line, symbols)
             if text_set:
                 bank, indices, operator, rhs = text_set.groups()
-                if not bank.isascii() or bank.upper() in symbols.reserved or not symbols.headers_known:
-                    raise Unsupported('text-destination')
-                target = slot(bank + indices, symbols, string=True)
-                if any(isinstance(i, int) and i > 2147483647 for i in target.indices):
-                    raise Invalid('text-index')
+                target = _text_target(bank, indices, symbols)
                 if operator == '=':
                     # ERB treats the rest of the physical line as a form (even ';').
                     # Drafts consume one separator; all other spaces are significant.
@@ -551,17 +576,28 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     value = call_value(rhs.strip(' \t'), symbols)
                     if not is_text(value):
                         raise Invalid('expected-string')
-                    kind = 'string-store'
+                    kind = 'append-text' if operator == '+=' else 'string-store'
                 if not errors:
                     ops.append(Op(kind, TextStore(target, value), at))
                 return
 
         arg = arg.strip(' \t')
         exact_target = None
-        if key in FORM_TRANSFERS:
-            fixed = None if author else fixed_target(arg)
+        if symbols.native and key in ('CATCH', 'ENDCATCH'):
+            if not top or top.kind != 'try-catch' or arg or top.fallback != (key == 'ENDCATCH'):
+                raise Invalid('catch-boundary')
+            if key == 'CATCH':
+                top.fallback = True
+            else:
+                blocks.pop()
+            if not errors:
+                ops.append(Op('catch' if key == 'CATCH' else 'end-catch', None, at))
+            return
+        catching = symbols.native and key == 'TRYCCALLFORM'
+        if key in FORM_TRANSFERS or catching:
+            fixed = None if author or catching else fixed_target(arg)
             if not fixed:
-                if symbols.native and key == 'TRYCALLFORM' and arg and '\\' not in arg:
+                if symbols.native and (key == 'TRYCALLFORM' or catching) and arg and '\\' not in arg:
                     # Literal fragments must be identifier pieces. A top-level comma,
                     # subname or argument list cannot be consumed as part of the name.
                     try:
@@ -569,8 +605,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     except Unsupported:
                         form = None
                     if dynamic_name(form):
+                        if catching:
+                            blocks.append(Block('try-catch', at))
                         if not errors:
-                            ops.append(Op('try-form', form, at))
+                            ops.append(Op('try-catch-form' if catching else 'try-form', form, at))
                         return
                 reject('dynamic', at, State.LEGACY if arg and not author else State.BLOCKED)
                 return
@@ -774,7 +812,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 continue
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
-            text_set = TEXT_ASSIGN.fullmatch(line) if symbols.native else None
+            text_set = _text_assignment(line, symbols) if symbols.native else None
             if command not in TEXT and command != 'DRAWLINEFORM' and not (text_set and text_set[3] == '='):
                 if ';' in line and line.partition(';')[0].upper() in TEXT:
                     reject('print-separator', at)

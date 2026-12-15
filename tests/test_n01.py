@@ -84,10 +84,26 @@ class NarrativeTests(unittest.TestCase):
         self.write('duplicate.erb', '@NEXT\nWAIT')
         self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
 
+    def test_ir14_conflicts_and_closed_calls(self):
+        profile = Profile.native_rules()
+        self.write('vars.erh', '#DIM CurrentScore')
+        self.write('a.erb', '@Root\nCurrentScore = 4\nTRYCCALLFORM Leaf{ARG}\nCATCH\nWAIT\nENDCATCH')
+        self.assertTrue(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('b.erb', '@Leaf2\nUNKNOWN')
+        self.assertEqual(self.session.build(self.root, profile).files['a.erb'][0].issues[0].code, 'callee')
+        self.write('b.erb', '@Leaf2\n#DIM currentscore\nWAIT')
+        self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('b.erb', '@Leaf2\nWAIT')
+        for bad in ('CATCH', 'TRYCCALLFORM Leaf{ARG}\nENDCATCH', 'TRYCCALLFORM Leaf{ARG},2\nCATCH\nENDCATCH',
+                    'TRYCCALLFORM Leaf{ARG}\nCATCH\nCATCH\nENDCATCH', 'RETURN GROUPMATCH(1,"x")',
+                    'RETURN STRCOUNT(1,2)', 'CurrentScore:1 = 3', 'RETURN 1 ? "x" # 2'):
+            self.write('a.erb', '@Root\n' + bad)
+            self.assertTrue(self.session.build(self.root, profile).files['a.erb'][0].issues, bad)
+
     def test_text_store_limits_and_nested_dependencies(self):
         profile = Profile.native_rules()
         for n, statement in enumerate(("RESULTS '= 1", "ARGS '= 1,2", 'CALLNAME:TARGET = x',
-                                       'CSTR:(ARG:1):0 = x', 'STR:2147483648 = x', 'LOCALS += ARGS',
+                                       'CSTR:(ARG:1 + 2):0 = x', 'STR:2147483648 = x', 'LOCALS += ARG',
                                        'RETURN STRLEN(ARGS)', 'RETURN STRLENS(2)', 'RETURN GETBIT(1,64)',
                                        'RETURN FINDELEMENT(FLAG,"x")', 'RETURN FINDELEMENT(CHARANUM,1)',
                                        'RETURN FINDELEMENT(FLAG:1,2)', 'RETURN FINDCHAR(FLAG,2)')):

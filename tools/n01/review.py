@@ -81,4 +81,5 @@ def archive(build: Build, expected: str, profile: Profile = Profile()) -> dict:
                 index[code].append(row['id'])
         reasons[bucket] = dict(index)
     return {'inputSha256': expected, 'compiler': COMPILER, 'ir': IR_VERSION, 'profile': asdict(profile),
+            'shared': [asdict(d) for d in build.symbols.shared.values()],
             'inventory': inventory, 'queues': queues, 'by_reason': reasons}

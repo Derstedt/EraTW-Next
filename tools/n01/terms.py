@@ -58,6 +58,11 @@ class Slot(NamedTuple):
         return ':'.join((self.bank, *map(str, self.indices)))
 
 
+class SharedTextSlot(Slot):
+    # Type evidence only. Encoded as Slot; the packet declaration supplies the type.
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Expr:
     op: str
@@ -99,12 +104,19 @@ class Builtin:
     args: tuple[Operand, ...]
 
 
-Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText | Builtin
+@dataclass(frozen=True, slots=True)
+class Choice:
+    test: Operand
+    yes: Operand
+    no: Operand
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText | Builtin | Choice
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
-    'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
+    'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
@@ -114,7 +126,7 @@ _SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RE
 
 
 def is_text(value: Operand) -> bool:
-    return (isinstance(value, (Literal, CsvText))
+    return (isinstance(value, (Literal, CsvText, SharedTextSlot))
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
@@ -123,6 +135,8 @@ def _builtin(name: str, args: tuple[Operand, ...]) -> Builtin:
     kinds = ''.join('s' if is_text(arg) else 'i' for arg in args)
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
+    elif name == 'GROUPMATCH':
+        valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
     elif name == 'FINDELEMENT':
         valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot)
                  and args[0].bank in _SEARCH_ARRAYS and args[0].indices == (0,)
@@ -156,6 +170,8 @@ def render(value: Operand) -> str:
         return f'CSVCSTR({value.number}, {value.index})'
     if isinstance(value, StyleRead):
         return value.name + '()'
+    if isinstance(value, Choice):
+        return f'({render(value.test)} ? {render(value.yes)} # {render(value.no)})'
     if isinstance(value, (Method, Builtin)):
         return value.name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
@@ -226,6 +242,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(symbols.names[table, part].number)
         else:
             raise Unsupported('index')
+    if symbols and token in symbols.shared:
+        shared = symbols.shared[token]
+        if string != (shared.kind == 'str'):
+            raise Invalid('shared-type')
+        if not indices:
+            indices.append(0)
+        if len(indices) != 1 or not isinstance(indices[0], int) or not 0 <= indices[0] < shared.size:
+            raise Invalid('shared-index')
+        return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
         if not indices:
             indices.append(0)
@@ -253,12 +278,14 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = TOKEN.findall(text)
-    if len(tokens) > 128:
+    # GROUPMATCH may carry 256 arguments; retain the original depth limit.
+    if len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
+                              or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
         raise Unsupported('complexity')
     tokens.append('')
     pos = 0
 
-    def parse(minimum: int) -> Operand:
+    def parse(minimum: int, *, choice: bool = True) -> Operand:
         nonlocal pos
         token = tokens[pos]
         if not token or token == ')':
@@ -281,6 +308,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = unsigned(token)
         elif NAME.fullmatch(token):
             key = token.upper()
+            shared = symbols.shared.get(token) if symbols else None
+            string = shared.kind == 'str' if shared else key in STRINGS | NAMES | {'CSTR'}
             subs: list[str | Index] = []
             while tokens[pos] == ':':
                 pos += 1
@@ -296,7 +325,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     subs.append(tokens[pos])
                 pos += 1
             if subs and key != 'RAND':
-                left = _resolve_slot(token, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+                left = _resolve_slot(token, subs, symbols, string)
             elif not subs and tokens[pos] == '(' and token == 'CSVCSTR':
                 if (not symbols or token not in symbols.builtins or pos + 4 >= len(tokens)
                         or tokens[pos + 2] != ',' or tokens[pos + 4] != ')' or
@@ -353,7 +382,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
             else:
-                left = _resolve_slot(token, [], symbols, key in STRINGS | NAMES | {'CSTR'})
+                left = _resolve_slot(token, [], symbols, string)
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:
@@ -367,6 +396,18 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if operator not in ('==', '!='):
                     raise Unsupported('string-operator')
             left = Expr(operator, (left, right))
+        # ? and # both bind below logical operators. Do not fold either arm:
+        # the host evaluates only the selected value, linking checks both.
+        if choice and minimum == 1 and tokens[pos] == '?' and symbols and symbols.native:
+            pos += 1
+            yes = parse(1, choice=False)
+            if tokens[pos] != '#':
+                raise Invalid('choice')
+            pos += 1
+            no = parse(1, choice=False)
+            if any(map(is_text, (left, yes, no))):
+                raise Invalid('choice-type')
+            left = Choice(left, yes, no)
         return left
 
     tree = parse(1)
@@ -495,7 +536,9 @@ class TextStore(NamedTuple):
     dest: Slot
     value: Format | str | Operand
 
-    def render(self) -> str:
+    def render(self, *, append: bool = False) -> str:
+        if append:
+            return self.dest.render() + ' += ' + render(self.value)
         if isinstance(self.value, (str, Format)):
             form = self.value if isinstance(self.value, Format) else Format((self.value,))
             return self.dest.render() + ' = ' + form.render()
@@ -536,6 +579,8 @@ class Format(NamedTuple):
 def dynamic_name(form: Format | str) -> bool:
     # The host requires a genuinely dynamic name, not just a constant expression.
     def runtime(value):
+        if isinstance(value, Choice):
+            return any(map(runtime, (value.test, value.yes, value.no)))
         if isinstance(value, (Expr, Builtin)):
             return any(map(runtime, value.args))
         return isinstance(value, (Slot, Method, Draw, StyleRead, CsvText))
@@ -548,7 +593,10 @@ def calls(value):
     """Find calls even inside short-circuited terms without evaluating either arm."""
     if isinstance(value, (Method, Call)):
         yield value
-    if isinstance(value, (Expr, Method, Call, Builtin)):
+    if isinstance(value, Choice):
+        for child in (value.test, value.yes, value.no):
+            yield from calls(child)
+    elif isinstance(value, (Expr, Method, Call, Builtin)):
         for child in value.args:
             yield from calls(child)
     elif isinstance(value, Slot):

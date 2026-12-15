@@ -18,6 +18,37 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir14_shared_choice_catch_and_draft(self):
+        profile = Profile.native_rules()
+        header = self.root / '0.erh'
+        header.write_bytes(b'; declared once\n#DIM LastScore\n#DIMS SAVEDATA LastWord, 2')
+        source = self.root / 'one.erb'
+        source.write_bytes(b'@SYSTEM_TITLE\nLastScore = ARG == 0 ? 5 # 7 / ARG\n'
+                           b'LastWord:1 = yes;{LastScore}\nTRYCCALLFORM Item{LastScore}\n'
+                           b'IF GROUPMATCH(LastScore,5,7)\nLastWord:1 += "!"\nENDIF\n'
+                           b'CATCH\nRESULTS \'= LastWord:1\nENDCATCH\n'
+                           b'@Item5\nCSTR:(ARG:1):0 = %LastWord:1%\nCSTR:TARGET:0 += LOCALS\n'
+                           b'RETURN STRCOUNT(LastWord:1,"!")')
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        self.assertEqual(packet['shared'], [dict(name='LastScore', kind='int', size=1, save=False, source=0, line=2),
+                                            dict(name='LastWord', kind='str', size=2, save=True, source=0, line=3)])
+        ops = packet['units'][0]['ops']
+        self.assertEqual(ops[0]['value']['value']['type'], 'Choice')
+        self.assertEqual(ops[1]['value']['dest'], dict(type='Slot', bank='LastWord', indices=[1]))
+        self.assertEqual([o['kind'] for o in ops[2:]], ['try-catch-form', 'if', 'append-text', 'end',
+                                                        'catch', 'string-store', 'end-catch'])
+        self.assertEqual(packet['units'][1]['ops'][0]['value']['dest']['indices'][0]['type'], 'Index')
+        build = Session().build(self.root, profile)
+        copy = self.root / 'draft'
+        copy.mkdir()
+        (copy / '0.erh').write_text(build.shared_header(), encoding='utf-8')
+        (copy / 'one.story').write_text(build.draft(source.name), encoding='utf-8')
+        other = json.loads(compile_pack(copy, profile=profile, drafts=True))
+        self.assertTrue(other['shared'][1]['save'])
+        for pair in zip(packet['units'], other['units'], strict=True):
+            left, right = ([(op['kind'], op['value']) for op in u['ops']] for u in pair)
+            self.assertEqual(left, right)
+
     def test_native_text_stores_and_builtins(self):
         profile = Profile.native_rules()
         source = self.root / 'forms.erb'
@@ -117,7 +148,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.19', 13))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.20', 14))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

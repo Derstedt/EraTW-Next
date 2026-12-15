@@ -40,10 +40,11 @@ namespace MinorShift.Emuera.GameProc
             return new SingleTerm(Text(x.GetProperty("text")));
         }
 
-        private static VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false)
+        private static VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false, bool shared = false)
         {
-            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
-            Require(token != null && (Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, !shared);
+            if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }, "shared bank");
+            Require(token != null && (shared || Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
                     && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
             int dimensions = (token.IsArray1D ? 1 : 0) + (token.IsCharacterData ? 1 : 0);
             Require(!token.IsArray2D && !token.IsArray3D && dimensions == indices.Length, "slot dimension");
@@ -56,7 +57,11 @@ namespace MinorShift.Emuera.GameProc
         {
             Typed(value, "Slot", "bank", "indices");
             string bank = Id(value.GetProperty("bank"));
-            var args = Items(value.GetProperty("indices"), 2).Select<J, IOperandTerm>(i =>
+            var indices = Items(value.GetProperty("indices"), 2);
+            bool shared = sharedNames.TryGetValue(bank, out var spelling);
+            if (shared) Require(!parameter && spelling == bank && indices.Length == 1
+                                && indices[0].ValueKind == JsonValueKind.Number, "shared slot");
+            var args = indices.Select<J, IOperandTerm>((i, position) =>
             {
                 if (i.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(i, int.MaxValue));
                 if (i.ValueKind == JsonValueKind.String)
@@ -66,13 +71,21 @@ namespace MinorShift.Emuera.GameProc
                     return index;
                 }
                 Typed(i, "Index", "value");
-                Require(!write && !textDestination, "computed destination");
-                return Integer(i.GetProperty("value"));
+                Require(!write, "computed destination");
+                J expr = i.GetProperty("value");
+                if (textDestination)
+                {
+                    Require(bank == "CSTR" && position == 0 && indices.Length == 2 && indices[1].ValueKind == JsonValueKind.Number
+                            && Id(expr.GetProperty("bank")) == "ARG" && Items(expr.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
+                            "character destination");
+                    return Slot(expr);
+                }
+                return Integer(expr);
             }).ToArray();
-            var term = Variable(bank, args, write, parameter);
+            var term = Variable(bank, args, write, parameter, shared);
             if (textDestination)
             {
-                Require(bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
+                Require(shared || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
                         "string destination");
                 Require(term.Identifier is { IsString: true, IsArray1D: true, IsPrivate: false, IsConst: false, IsCalc: false }
                         && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
@@ -105,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
 
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
-            "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT"
+            "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT"
         };
 
         private IOperandTerm Builtin(J x)
@@ -135,6 +148,10 @@ namespace MinorShift.Emuera.GameProc
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
                 case "Builtin": return Builtin(x);
+                case "Choice":
+                    Typed(x, "Choice", "test", "yes", "no");
+                    return OperatorMethodManager.ReduceTernaryTerm(Integer(x.GetProperty("test")),
+                        Integer(x.GetProperty("yes")), Integer(x.GetProperty("no")));
                 case "CsvText":
                     Typed(x, "CsvText", "number", "index");
                     // Template lookup is not CSTR on a live character. Let the host handle absent data and bounds.
