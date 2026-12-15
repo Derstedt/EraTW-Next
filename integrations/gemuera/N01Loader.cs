@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir11", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir12", Number(span[0], int.MaxValue, 1));
         }
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
@@ -98,8 +98,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.17"
-                        && root.GetProperty("ir").GetInt32() == 11, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.18"
+                        && root.GetProperty("ir").GetInt32() == 12, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -123,7 +123,7 @@ namespace MinorShift.Emuera.GameProc
                 var units = nativeUnits = Items(root.GetProperty("units"), 100000, 1);
                 var labels = nativeLabels = new FunctionLabelLine[units.Length];
                 var builtins = new HashSet<string>(GlobalStatic.IdentifierDictionary.GetLegacyFunctionNames(), StringComparer.OrdinalIgnoreCase)
-                    { "GETCOLOR", "GETSTYLE" }; // Reserved even if hidden by the selected dialect.
+                    { "GETCOLOR", "GETSTYLE", "CSVCSTR" }; // Reserved even if hidden by the selected dialect.
                 names.Clear();
                 int previous = -1, lastOffset = -1, cells = 0;
                 for (int i = 0; i < units.Length; ++i)
@@ -169,18 +169,28 @@ namespace MinorShift.Emuera.GameProc
                     Assemble(units[i], label);
                 }
                 stage = "link";
+                bool hasTryForm = false;
                 foreach (var label in labels)
                 {
                     nestCheck(label);
                     setJumpTo(label);
                     for (LogicalLine line = label.NextLine; line is InstructionLine op; line = line.NextLine)
                     {
-                        Require(!line.IsError && op.Argument != null && !useCallForm, "native link");
-                        if (op.Argument is SpCallArgment call)
-                            Require(call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
+                        Require(!line.IsError && op.Argument != null, "native link");
+                        if (op.FunctionCode == FunctionCode.TRYCALLFORM)
+                        {
+                            // The host binds this one instruction at execution, against the sealed label dictionary.
+                            Require(op.Argument is SpCallArgment form && !form.IsConst && form.FuncnameTerm is StrFormTerm
+                                    && form.RowArgs.Length == 0 && form.SubNames.Length == 0 && form.CallFunc == null
+                                    && form.UDFArgument == null && op.JumpTo == null, "dynamic call");
+                            hasTryForm = true;
+                        }
+                        else if (op.Argument is SpCallArgment call)
+                            Require(call.IsConst && call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
                                     && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
                     }
                 }
+                Require(useCallForm == hasTryForm, "unexpected dynamic link");
                 Require(noError && !ParserMediator.HasWarning, "native validation");
                 labelDic.Initialized = true;
                 Console.WriteLine("N01: verified native package");

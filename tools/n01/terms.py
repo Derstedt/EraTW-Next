@@ -87,11 +87,17 @@ class StyleRead:
     name: str
 
 
-Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead
+@dataclass(frozen=True, slots=True)
+class CsvText:
+    number: int
+    index: int
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText
 
 
 def is_text(value: Operand) -> bool:
-    return isinstance(value, Literal) or (isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+    return isinstance(value, (Literal, CsvText)) or (isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
 
 class Parameter(NamedTuple):
@@ -110,6 +116,8 @@ def render(value: Operand) -> str:
         return '"' + value.text + '"'
     if isinstance(value, Draw):
         return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
+    if isinstance(value, CsvText):
+        return f'CSVCSTR({value.number}, {value.index})'
     if isinstance(value, StyleRead):
         return value.name + '()'
     if isinstance(value, Method):
@@ -253,6 +261,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 1
             if subs and key != 'RAND':
                 left = _resolve_slot(token, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+            elif not subs and tokens[pos] == '(' and token == 'CSVCSTR':
+                if (not symbols or token not in symbols.builtins or pos + 4 >= len(tokens)
+                        or tokens[pos + 2] != ',' or tokens[pos + 4] != ')' or
+                        not all(NUMBER.fullmatch(tokens[j]) and int(tokens[j]) <= 2147483647
+                                for j in (pos + 1, pos + 3))):
+                    raise Unsupported('csv-text')
+                left = CsvText(int(tokens[pos + 1]), int(tokens[pos + 3]))
+                pos += 5
             elif not subs and tokens[pos] == '(' and key in BUILTINS:
                 if (token not in ('GETCOLOR', 'GETSTYLE') or not symbols or token not in symbols.builtins
                         or tokens[pos + 1] != ')'):
@@ -260,7 +276,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 2
                 left = StyleRead(token)
             elif not subs and tokens[pos] == '(':
-                if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
+                if (not symbols or token.casefold() not in symbols.methods or key in symbols.reserved
+                        or (symbols.native and key in symbols.private)):
                     raise Unsupported('function')
                 pos += 1
                 actual = []
@@ -459,10 +476,23 @@ class Format(NamedTuple):
             if isinstance(item, PaddedLiteral):
                 suffix = ',' + item.align if item.align else ''
                 return f'%"{item.text}",{item.width}{suffix}%'
+            if isinstance(item, CsvText):
+                return '%' + render(item) + '%'
             if isinstance(item, Slot) and item.bank in NAMES | STRINGS | {'CSTR'}:
                 return '%' + item.render() + '%'
             return '{' + render(item) + '}'
         return ''.join(map(part, self.fragments))
+
+
+def dynamic_name(form: Format | str) -> bool:
+    # The host requires a genuinely dynamic name, not just a constant expression.
+    def runtime(value):
+        if isinstance(value, Expr):
+            return any(map(runtime, value.args))
+        return isinstance(value, (Slot, Method, Draw, StyleRead, CsvText))
+
+    return (isinstance(form, Format) and any(map(runtime, form.fragments))
+            and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
 
 
 def calls(value):
@@ -556,6 +586,11 @@ def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
+            elif re.fullmatch(r'CSVCSTR[ \t]*\(.*\)', body):
+                value = expression(body, symbols, actual=True)
+                if not isinstance(value, CsvText):
+                    raise Unsupported('csv-text')
+                parts.append(value)
             elif re.search(r':[ \t]*\(', body):
                 value = expression(body, symbols, actual=True)
                 if not isinstance(value, Slot) or not is_text(value):

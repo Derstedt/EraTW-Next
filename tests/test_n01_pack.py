@@ -18,6 +18,34 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_native_rules_package_and_draft(self):
+        profile = Profile.native_rules()
+        source = self.root / 'scene.erb'
+        source.write_bytes(b'@SYSTEM_TITLE\nTRYCALLFORM Scene{Judge(TALENT:4)}\n'
+                           b'TRYCALLFORM Absent%RESULTS%\nPRINTFORML %CSVCSTR(7, 2)%\n'
+                           b'@Judge(ARG)\n#FUNCTION\nIF ARG\nRETURNF RAND:5\n'
+                           b'ELSEIF FLAG:2\nRETURNF 1\nELSE\nRETURNF 0\nENDIF\n'
+                           b'@Scene1(ARG)\nRETURN ARG')
+        with self.assertRaises(ValueError):
+            compile_pack(self.root)
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        entry, method, _ = packet['units']
+        op = entry['ops'][0]
+        self.assertEqual((op['kind'], op['exact_target']), ('try-form', None))
+        term = op['value']['fragments'][1]
+        self.assertEqual((term['type'], term['target'], term['args'][0]['indices']), ('Method', 1, ['TARGET', 4]))
+        self.assertEqual(entry['ops'][2]['value']['fragments'], [dict(type='CsvText', number=7, index=2)])
+        self.assertEqual(method['ops'][1]['value'], dict(type='Draw', bound=5, modulo=None))
+        self.assertEqual([op['kind'] for op in method['ops'][-2:]], ['end', 'return-method'])
+        self.assertEqual(method['ops'][-1]['value'], 0)
+        draft = Session().build(self.root, profile).draft(source.name)
+        copy = self.root / 'copy'
+        copy.mkdir()
+        (copy / 'scene.story').write_bytes(draft.encode())
+        other = json.loads(compile_pack(copy, drafts=True, profile=profile))
+        for a, b in zip(packet['units'], other['units'], strict=True):
+            self.assertEqual([(x['kind'], x['value']) for x in a['ops']], [(x['kind'], x['value']) for x in b['ops']])
+
     def test_mixed_style_plain_wire_roundtrip(self):
         source = self.root / 'mix.erb'
         source.write_bytes(('@SYSTEM_TITLE\nCALL panel("x",7)\nCALL panel\nRETURN 0\n'
@@ -60,7 +88,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.17', 11))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.18', 12))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

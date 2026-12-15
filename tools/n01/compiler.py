@@ -10,10 +10,11 @@ from typing import NamedTuple
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
                     Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
-                    arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
+                    arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
+                    is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 11
-COMPILER = 'n01.17'
+IR_VERSION = 12
+COMPILER = 'n01.18'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -128,7 +129,7 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
         AUTHOR[word] = command + suffix
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
-AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP'})
+AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM'})
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
 
@@ -329,6 +330,26 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     return None if active else result
 
 
+def _returns_on_all_branches(ops: list[Op]) -> bool:
+    """Prove a terminal IF tree, without treating a loop body or SIF as exhaustive."""
+    branches = []
+    returned = False
+    for op in ops:
+        if op.kind in ('if', 'if-flag'):
+            branches.append((True, False))
+            returned = False
+        elif op.kind in ('else', 'elseif'):
+            complete, _ = branches.pop()
+            branches.append((complete and returned, op.kind == 'else'))
+            returned = False
+        elif op.kind == 'end':
+            complete, fallback = branches.pop()
+            returned = complete and fallback and returned
+        else:
+            returned = op.kind == 'return-method'
+    return returned and not branches
+
+
 def _private_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
     """Only the canonical draft spells out private index zero and its default."""
     if not tail.startswith('(') or not tail.endswith(')'):
@@ -429,7 +450,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
             reject('invalid-fallthrough', ops[0].at)
         if method and not errors and (ops[-1].kind != 'return-method' or blocks):
-            reject('method-fallthrough', method)
+            if symbols.native and not blocks and ops[-1].kind == 'end' and _returns_on_all_branches(ops):
+                # The native loader requires a final RETURNF. Its span belongs to the closing ENDIF.
+                ops.append(Op('return-method', 0, ops[-1].at))
+            else:
+                reject('method-fallthrough', method)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
         symbols.private.clear()
         symbols.private_parameters = ()
@@ -452,7 +477,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if arg.strip() or method or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                     raise Invalid('method-header')
                 method = at
-                if name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known:
+                if (name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known
+                        or (symbols.native and not NAME.fullmatch(source_name))):
                     reject('method-policy', at)
                 return
             dim = DECL.fullmatch(arg.strip(' \t'))
@@ -508,10 +534,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
         arg = arg.strip(' \t')
         exact_target = None
-        if not author and key in FORM_TRANSFERS:
-            fixed = fixed_target(arg)
+        if key in FORM_TRANSFERS:
+            fixed = None if author else fixed_target(arg)
             if not fixed:
-                reject('dynamic', at, State.LEGACY if arg else State.BLOCKED)
+                if symbols.native and key == 'TRYCALLFORM' and arg and '\\' not in arg:
+                    # Literal fragments must be identifier pieces. A top-level comma,
+                    # subname or argument list cannot be consumed as part of the name.
+                    try:
+                        form = formatted(arg, symbols)
+                    except Unsupported:
+                        form = None
+                    if dynamic_name(form):
+                        if not errors:
+                            ops.append(Op('try-form', form, at))
+                        return
+                reject('dynamic', at, State.LEGACY if arg and not author else State.BLOCKED)
                 return
             exact_target, rest = fixed
             key = FORM_TRANSFERS[key]

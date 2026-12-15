@@ -109,11 +109,13 @@ def main() -> int:
     parser.add_argument('root', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--drafts', action='store_true')
+    parser.add_argument('--native-rules', action='store_true')
     args = parser.parse_args()
     try:
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
-        _publish(args.output, compile_pack(args.root, drafts=args.drafts))
+        profile = Profile.native_rules() if args.native_rules else Profile()
+        _publish(args.output, compile_pack(args.root, drafts=args.drafts, profile=profile))
     except (ValueError, OSError, RecursionError) as exc:
         print(f'N01: pack failed: {exc}', file=sys.stderr)
         return 2

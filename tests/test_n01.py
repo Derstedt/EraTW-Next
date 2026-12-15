@@ -84,6 +84,34 @@ class NarrativeTests(unittest.TestCase):
         self.write('duplicate.erb', '@NEXT\nWAIT')
         self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
 
+    def test_native_rules_relink_and_refusals(self):
+        native = Profile.native_rules()
+        self.write('a.erb', '@Parent\nTRYCALLFORM Child{ARG}')
+        self.assertTrue(self.session.build(self.root, native).files['a.erb'][0].ops)
+        for target in ('@Child1\nUNKNOWN', '@Child1\n#FUNCTION\nRETURNF 1', '@Child1(bad)\nWAIT',
+                       '@Child1\nWAIT\n@child1\nWAIT', '@[[unresolved]]\nWAIT',
+                       '@Child1\nCALL Parent\nCALL Missing'):
+            self.write('b.erb', target)
+            self.assertFalse(self.session.build(self.root, native).files['a.erb'][0].ops, target)
+        self.write('b.erb', '@Child1(ARG)\nWAIT')
+        self.assertTrue(self.session.build(self.root, native).files['a.erb'][0].ops)
+        self.write('a.erb', '@Parent\nRETURN Score(1)')
+        self.write('b.erb', '@Score(ARG)\n#FUNCTION\nRETURNF ARG')
+        self.assertTrue(self.session.build(self.root, native).files['a.erb'][0].ops)
+        for target in ('@Score(ARG)\n#FUNCTION\nIF ARG\nRETURNF 1\nENDIF',
+                       '@Score(ARGS)\n#FUNCTION\nRETURNF 0', '@Score(ARG)\nRETURN 0',
+                       '@Score(ARG)\n#FUNCTION\nRETURNF ARG\n@score\nWAIT'):
+            self.write('b.erb', target)
+            self.assertFalse(self.session.build(self.root, native).files['a.erb'][0].ops, target)
+        for i, statement in enumerate(('TRYCALLFORM Child{ARG}, 1', 'TRYCALLFORM Child{ARG}()',
+                                       'TRYCALLFORM Child{1+1}', 'RETURN RAND:0',
+                                       'PRINTFORM %CSVCSTR(1,2147483648)%', 'PRINTFORM %CSVCSTR(1,ARG)%')):
+            self.write(f'bad/{i}.erb', f'@Bad{i}\n{statement}')
+        self.write('bad/host.erb', '@MAX(ARG)\n#FUNCTION\nRETURNF ARG')
+        self.write('bad/csv.erb', '@Read\nPRINTFORM %CSVCSTR(0,1)%\n@CsvCstr\nUNKNOWN')
+        for units in self.session.build(self.root / 'bad', native).files.values():
+            self.assertFalse(units[0].ops)
+
     def test_manifest_builtins_and_cached_shadows(self):
         from tools.n01.symbols import BUILTINS, builtin_conflicts
 

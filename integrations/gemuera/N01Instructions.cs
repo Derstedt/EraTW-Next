@@ -34,6 +34,20 @@ internal sealed partial class ErbLoader
             { IsConst = true, ConstStr = label.LabelName };
     }
 
+    private SpCallArgment TryForm(J value)
+    {
+        // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
+        static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
+        {
+            "Slot" or "Method" or "Draw" or "StyleRead" or "CsvText" => true,
+            "Expr" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
+            _ => false
+        };
+        var name = Form(value);
+        Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
+        return new SpCallArgment(name, Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+    }
+
     private SpSetArgument Store(J value)
     {
         Typed(value, "Store", "dest", "value", "operator");
@@ -164,6 +178,7 @@ internal sealed partial class ErbLoader
                     Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
                 case "call": case "jump": case "trycall": case "tryjump":
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
+                case "try-form": Emit("TRYCALLFORM", TryForm(v)); break;
                 case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
                 case "return-method": Require(label.IsMethod); Emit("RETURNF", new ExpressionArgument(Integer(v))); break;
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;

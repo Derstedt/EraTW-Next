@@ -1,9 +1,11 @@
 """Read-only N01 inventory. CLI prints counters only, never source or local names."""
 from __future__ import annotations
 
+import argparse
 import json
+import re
+from bisect import bisect_left
 import stat
-import sys
 from codecs import BOM_UTF8
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, replace
@@ -12,8 +14,9 @@ from pathlib import Path
 
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED,
                        SYSTEM_VARIABLES, Issue, Span, State, Unit, lower)
-from .symbols import BUILTINS, Symbols, builtin_conflicts
-from .terms import Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, Store, calls, render
+from .symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
+from .terms import (Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
+                    Store, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,20 @@ class Profile:
     # Explicitly verified non-event integer methods, with no reference/host override.
     verified_methods: tuple[str, ...] = ()
 
+    @classmethod
+    def native_rules(cls) -> Profile:
+        # An explicit authoring contract, never evidence for an unknown legacy install.
+        return cls(dialect='native-rules-v1', config='native-rules-v1',
+                   system_no_target=False, compati_rand=False)
+
+    @property
+    def adapted(self) -> bool:
+        return self.dialect == 'native-rules-v1'
+
     def __post_init__(self):
+        if self.adapted and (self.config != self.dialect or self.system_no_target is not False
+                             or self.compati_rand is not False or self.verified_methods):
+            raise ValueError('invalid native rules')
         switches = (self.system_no_target, self.compati_rand)
         if any(v is not None and type(v) is not bool for v in switches):
             raise ValueError('invalid dialect switch')
@@ -87,7 +103,7 @@ class Build:
                 'diagnostics': dict(Counter(i.code for g in groups for u in g for i in u.issues)),
             }
 
-        return {'stage': 'frontend-only', 'inventory': inventory(self.manifest),
+        return {'stage': 'frontend-only', 'dialect': self.profile.dialect, 'inventory': inventory(self.manifest),
                 'erb_subtree': inventory([s for s in self.manifest if s.path.casefold().startswith('erb/')]),
                 'reused': self.reused}
 
@@ -122,6 +138,8 @@ class Build:
                         lines.append(f'{formatted} {value.render()}')
                     else:
                         lines.append(f'{plain} {value}')
+                elif op.kind == 'try-form':
+                    lines.append('尝试插值调用 ' + value.render())
                 elif op.kind == 'plain-format':
                     # Always re-escape literals: plain controls button parsing, not interpolation.
                     form = value if isinstance(value, Format) else Format((value,))
@@ -193,7 +211,32 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
 
-def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
+def _template(form: Format) -> tuple[str, ...]:
+    # Only literal identifier runs are fixed. Integer holes are decimal; a text
+    # hole may be empty or consume any run, including separators in the name.
+    return tuple(part.casefold().upper() if isinstance(part, str) else
+                 '*' if isinstance(part, PaddedLiteral) or is_text(part) else '#'
+                 for part in form.fragments)
+
+
+def _candidates(template: tuple[str, ...], index: list[tuple[str, str]]):
+    prefix = '' if template[0] in ('#', '*') else template[0]
+    suffix = '' if template[-1] in ('#', '*') else template[-1]
+    # More holes: fall back to the conservative prefix/suffix envelope, not
+    # exponential wildcard backtracking. Empty candidate sets are meaningful.
+    matcher = None
+    if sum(p in ('#', '*') for p in template) <= 2:
+        matcher = re.compile(''.join('[0-9]+' if p == '#' else '.*' if p == '*' else re.escape(p)
+                                     for p in template))
+    for i in range(bisect_left(index, (prefix, '')), len(index)):
+        folded, name = index[i]
+        if not folded.startswith(prefix):
+            break
+        if folded.endswith(suffix) and (matcher is None or matcher.fullmatch(folded)):
+            yield name
+
+
+def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     names = defaultdict(list)
     callers = defaultdict(list)
@@ -213,12 +256,47 @@ def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
                 names[unit.name].append((path, slot))
             if unit.issues:
                 pending.append((path, slot))
+    # Rebuilt on every bind, including a cache hit for the caller. Include
+    # declarations lower() could not materialize, never just successful units.
+    index_names = sorted((k.upper(), k) for k in names.keys() | package.labels.keys()) if package else []
+    templates = {}
+
+    def link_form(loc, op):
+        if not package or package.opaque:
+            fail(loc, Issue('dynamic-coverage', op.at))
+            return
+        template = _template(op.value)
+        if template not in templates:
+            templates[template] = tuple(_candidates(template, index_names))
+        for name in templates[template]:
+            targets = names.get(name, ())
+            if package.labels[name] != 1 or len(targets) != 1:
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
+            dest, i = targets[0]
+            target = files[dest][i]
+            if name in EVENTS or target.method:
+                fail(loc, Issue('dispatch', op.at, via=(dest, i)))
+                return
+            # All accepted parameters are fixed by-value and have defaults.
+            # Signature/implementation failures travel through the same queue
+            # as ordinary calls. Do not turn a blocked match into a TRY miss.
+            if not target.issues:
+                try:
+                    Call(name, ()).values_for(target.params)
+                except Invalid as exc:
+                    fail(loc, Issue(str(exc), op.at, via=(dest, i)))
+                    return
+            callers[dest, i].append((loc, op.at))
+
     for path, group in files.items():
         for slot, unit in enumerate(group):
             loc = (path, slot)
             if unit.name and len(names[unit.name]) > 1:
                 fail(loc, Issue('ambiguous', unit.header))
             for op in unit.ops:
+                if op.kind == 'try-form':
+                    link_form(loc, op)
                 for call in calls(op.value):
                     targets = names.get(call.name, [])
                     if len(targets) != 1:
@@ -278,7 +356,8 @@ class Session:
                     raise ValueError(f'{name!r}:1: ambiguous source path')
                 seen.add(name.casefold())
         snapshot: dict[Source, bytes | None] = {}
-        symbols = Symbols(system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+        package = PackageNames() if profile.adapted else None
+        symbols = Symbols(native=profile.adapted, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
         conflicts = {n.upper() for n in symbols.methods}
         for path in paths:
@@ -290,9 +369,11 @@ class Session:
                     raise ValueError(f'{name}:1: unreadable input') from None
                 snapshot[Source(name, None, 'unreadable')] = None
                 conflicts.update(BUILTINS)
+                if package is not None:
+                    package.opaque = True
                 continue
             if path.suffix.lower() != '.csv':
-                conflicts.update(builtin_conflicts(raw))
+                conflicts.update(builtin_conflicts(raw, package))
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
             if path.suffix.lower() == '.erh':
@@ -309,7 +390,9 @@ class Session:
         dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
         # An unrelated source may add/remove a shadow, even when its own lowering fails.
         symbols.builtins = BUILTINS - conflicts - symbols.reserved
-        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins)
+        if package is not None:
+            symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
+        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods)
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0
@@ -325,7 +408,7 @@ class Session:
             else:
                 units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             fresh[src] = units
-        linked = bind({s.path: units for s, units in fresh.items()})
+        linked = bind({s.path: units for s, units in fresh.items()}, package=package)
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
@@ -335,11 +418,13 @@ class Session:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print('usage: python -m tools.n01.batch ROOT')
-        return 2
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--native-rules', action='store_true')
+    args = parser.parse_args()
     try:
-        report = Session().build(Path(sys.argv[1])).summary()
+        profile = Profile.native_rules() if args.native_rules else Profile()
+        report = Session().build(args.root, profile).summary()
     except (OSError, ValueError):
         print('inventory unavailable')
         return 2

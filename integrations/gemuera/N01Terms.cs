@@ -103,6 +103,15 @@ namespace MinorShift.Emuera.GameProc
             {
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
+                case "CsvText":
+                    Typed(x, "CsvText", "number", "index");
+                    // Template lookup is not CSTR on a live character. Let the host handle absent data and bounds.
+                    var csv = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "CSVCSTR", new IOperandTerm[] {
+                        new SingleTerm(Number(x.GetProperty("number"), int.MaxValue)),
+                        new SingleTerm(Number(x.GetProperty("index"), int.MaxValue))
+                    }, false);
+                    Require(csv is FunctionMethodTerm && csv.GetEraType() == EraType.String, "csv text builtin");
+                    return csv;
                 case "StyleRead":
                     Typed(x, "StyleRead", "name");
                     string name = Text(x.GetProperty("name"));
