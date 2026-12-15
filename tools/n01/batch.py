@@ -10,9 +10,9 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .compiler import COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
+from .compiler import BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
 from .symbols import Symbols
-from .terms import Call, Counted, Fill, Format, Invalid, Method, NAME, Store, calls, render
+from .terms import Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, Store, calls, render
 
 
 @dataclass(frozen=True)
@@ -98,7 +98,7 @@ class Build:
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
-                  'add-bold': '加粗', 'add-italic': '倾斜',
+                  'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
         terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
@@ -139,8 +139,13 @@ class Build:
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
                             'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
                     lines.append(f'{word} {value.render()}')
+                elif op.kind == 'custom-bar':
+                    lines.append(f'自定分隔线 {value}')
+                elif isinstance(value, BitWrite):
+                    word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
+                    lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
                 elif op.kind == 'case':
-                    lines.append('取值 ' + ', '.join(map(str, value)))
+                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, Literal) else str(v) for v in value))
                 elif op.kind in terms:
                     lines.append(f'{terms[op.kind]} {render(value)}')
                 elif op.kind != 'newline':

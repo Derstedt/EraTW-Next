@@ -480,6 +480,50 @@ class NarrativeTests(unittest.TestCase):
             self.assertFalse(unit.ops)
             self.assertNotEqual(unit.state, State.GENERATED)
 
+    def test_review_input_bits_and_cases(self):
+        from tools.n01.compiler import CaseTest, Inclusive
+        from tools.n01.terms import Literal, Slot
+
+        raw = ('@first\r\nSIF ARG\r\nINPUT\r\nDRAWLINEFORM ─\r\nINPUTS\r\n'
+               'SELECTCASE RESULTS\nCASE "a,b;c", "A"\nSELECTCASE RESULT\n'
+               'CASE IS >= -2, 3 TO 7, 9\nINVERTBIT FLAG:ARG, 63, 0, 63\n'
+               'CASEELSE\nSETBIT LOCAL, 5\nENDSELECT\nCASE "a"\nCLEARBIT LOCAL, 5\nENDSELECT\n'
+               'CALL show(@"A,B;C", "D")\n').encode()
+        self.write('a.erb', raw)
+        self.write('b.erb', '@show(ARGS, ARGS:1)\nWAIT')
+        build = self.session.build(self.root)
+        ops = build.files['a.erb'][0].ops
+        self.assertEqual([op.kind for op in ops[:5]], ['if', 'input-int', 'end', 'custom-bar', 'input-text'])
+        self.assertEqual(raw[ops[3].at.start:ops[3].at.stop], 'DRAWLINEFORM ─'.encode())
+        self.assertEqual(ops[6].value, (Literal('a,b;c'), Literal('A')))
+        self.assertEqual(ops[8].value, (CaseTest('>=', -2), Inclusive(3, 7), 9))
+        self.assertEqual(ops[9].value.dest, Slot('FLAG', ('ARG',)))
+        self.assertEqual(ops[9].value.bits, (63, 0, 63))
+        self.assertEqual(ops[-1].value.args, (Literal('A,B;C'), Literal('D')))
+        self.assertIn('取值 IS >= -2, 3 TO 7, 9', build.draft('a.erb'))
+        self.write('b.erb', '@show(ARG, ARGS:1)\nWAIT')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['a.erb'][0].issues[0].code, 'argument-type')
+
+    def test_review_refuses_unproved_variants(self):
+        lines = ('INPUT 0', 'INPUTS ,1', 'DRAWLINEFORM', 'DRAWLINEFORM ***', 'DRAWLINEFORM {ARG}',
+                 'DRAWLINEFORM x;y', 'SETBIT LOCAL, 64', 'CLEARBIT ARG, -1', 'INVERTBIT FLAG, ARG',
+                 'SETBIT CHARANUM, 0', 'SETBIT CFLAG:1, 2', 'CALL show,@"%UNICODE(65)%"',
+                 'CALL show,@"+++"', 'CALL show,@"{RAND:3}"', 'SELECTCASE ARG\nCASE "1"\nENDSELECT',
+                 'SELECTCASE ARGS\nCASE "a" TO "z"\nENDSELECT', 'SELECTCASE ARG\nCASE IS + 2\nENDSELECT',
+                 'SELECTCASE ARG\nCASE IS > 9223372036854775808\nENDSELECT')
+        self.write('target.erb', '@show(ARGS)\nWAIT')
+        for i, line in enumerate(lines):
+            self.write(f'{i}.erb', f'@bad{i}\n{line}')
+        self.write('method.erb', '@ask\n#FUNCTION\nINPUT\nRETURNF 0')
+        result = self.session.build(self.root, Profile(config='fixture', verified_methods=('ask',)))
+        self.assertEqual(result.files['method.erb'][0].issues[0].code, 'unsafe-method')
+        for i, line in enumerate(lines):
+            unit, = result.files[f'{i}.erb']
+            self.assertNotEqual(unit.state, State.GENERATED, line)
+            self.assertFalse(unit.ops, line)
+
     def test_archive_after_full_link(self):
         from tools.n01.review import archive, input_id
 

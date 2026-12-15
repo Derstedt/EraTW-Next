@@ -9,11 +9,11 @@ from typing import NamedTuple
 
 from .symbols import Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
-                    NAME, NUMBER, Operand, Parameter, Slot, Store, Unsupported,
-                    arguments, expression, formatted, parameters, slot, strip_comment)
+                    Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
+                    arguments, expression, formatted, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 8
-COMPILER = 'n01.9'
+IR_VERSION = 9
+COMPILER = 'n01.10'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -60,9 +60,22 @@ class Private(NamedTuple):
     at: Span
 
 
+class CaseTest(NamedTuple):
+    operator: str
+    bound: int
+
+    def __str__(self) -> str:
+        return f'IS {self.operator} {self.bound}'
+
+
+class BitWrite(NamedTuple):
+    dest: Slot
+    bits: tuple[int, ...]
+
+
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | Fill | Counted | Call | Format | tuple[int | Inclusive, ...] | None
+    value: str | Operand | Store | Fill | Counted | Call | Format | BitWrite | tuple[int | Inclusive | CaseTest | Literal, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -96,7 +109,8 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
           '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
           '字形': 'FONTSTYLE', '加粗': 'FONTBOLD', '倾斜': 'FONTITALIC', '恢复字形': 'FONTREGULAR',
-          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE'}
+          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE', '自定分隔线': 'DRAWLINEFORM',
+          '输入整数': 'INPUT', '输入文本': 'INPUTS', '置位': 'SETBIT', '清位': 'CLEARBIT', '翻位': 'INVERTBIT'}
 # Keep D output atomic: skip/style scope includes interpolation, newline and wait.
 DEFAULT_OUTPUT = {
     'default-text': ('原色接写', '原色插值'),
@@ -150,6 +164,38 @@ class Block:
     fallback: bool = False
     has_case: bool = False
     counter: Slot | None = None
+    text_selector: bool = False
+
+
+def case_values(arg: str, text: bool) -> tuple[int | Inclusive | CaseTest | Literal, ...]:
+    values: list[int | Inclusive | CaseTest | Literal] = []
+    for item in arguments(',' + arg):
+        if text:
+            # Exact equality only. Ordered string comparison depends on SCExpression.
+            if not QUOTED.fullmatch(item):
+                raise Unsupported('case-value')
+            values.append(Literal(item[1:-1]))
+            continue
+        match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
+        bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
+        if len(bounds) > 2 or not all(INTEGER.fullmatch(v) and -(2**63) <= int(v) < 2**63 for v in bounds):
+            raise Unsupported('case-value')
+        first = int(bounds[0])
+        if match:
+            values.append(CaseTest(match[1], first))
+        else:
+            values.append(first if len(bounds) == 1 else Inclusive(first, int(bounds[1])))
+    return tuple(values)
+
+
+def call_value(item: str, symbols: Symbols) -> Operand:
+    # A single literal fragment in a quoted format is already a string value.
+    if item.startswith('@"') and QUOTED.fullmatch(item[1:]):
+        body = item[2:-1]
+        if not any(ch in body for ch in '%{}'):
+            formatted(body, symbols)  # Reuse the triple-symbol policy; QUOTED already excludes escapes.
+            return Literal(body)
+    return expression(item, symbols, actual=True)
 
 
 def counted(key: str, arg: str, symbols: Symbols) -> Counted:
@@ -283,7 +329,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             private.append(Private(bank, size, (dim[1] or '').upper() == 'DYNAMIC', at))
             return
         output = TEXT.get(key)
-        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT')
+        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
                        or key in FORM_TRANSFERS or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
@@ -359,19 +405,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 top.fallback = True
                 op = Op('else' if kind == 'if' else 'default', None, at)
         elif key == 'SELECTCASE':
-            blocks.append(Block('select', at))
-            op = Op('select', expression(arg, symbols), at)
+            selection = Block('select', at)
+            blocks.append(selection)
+            selector = expression(arg, symbols, actual=True)
+            selection.text_selector = is_text(selector)
+            op = Op('select', selector, at)
         elif key == 'CASE':
             if not top or top.kind != 'select' or top.fallback:
                 raise Invalid('branch')
             top.has_case = True
-            cases: list[int | Inclusive] = []
-            for item in arg.split(','):
-                bounds = re.split(r'[ \t]+TO[ \t]+', item.strip(' \t'), flags=re.I | re.ASCII)
-                if len(bounds) > 2 or not all(INTEGER.fullmatch(v) and -(2**63) <= int(v) < 2**63 for v in bounds):
-                    raise Unsupported('case-value')
-                cases.append(int(bounds[0]) if len(bounds) == 1 else Inclusive(int(bounds[0]), int(bounds[1])))
-            op = Op('case', tuple(cases), at)
+            op = Op('case', case_values(arg, top.text_selector), at)
         elif author and key == 'FALLTHROUGH':
             if arg or method or ops or blocks or single or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                 raise Invalid('invalid-fallthrough')
@@ -412,6 +455,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('clear-lines', expression(arg, symbols), at)
         elif key == 'DRAWLINE' and not arg:
             op = Op('separator-line', None, at)
+        elif key == 'DRAWLINEFORM':
+            # A custom bar includes its newline. Its width remains a host decision.
+            if (not arg or not arg.isprintable() or not line.endswith(arg)
+                    or any(c in arg for c in ';\\%{}')):
+                raise Unsupported('bar-pattern')
+            op = Op('custom-bar', formatted(arg, symbols), at)
+        elif key in ('INPUT', 'INPUTS') and not arg:
+            # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
+            op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
+        elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
+            target, *fields = arguments(',' + arg)
+            dest = slot(target, symbols)
+            if not fields or any(not NUMBER.fullmatch(v) or int(v) > 63 for v in fields):
+                raise Unsupported('bit-position')
+            # Read and write the destination for EACH bit, in order, even for duplicates.
+            op = Op(key.lower(), BitWrite(dest, tuple(map(int, fields))), at)
         elif key == 'RESETBGCOLOR' and not arg:
             op = Op('reset-background', None, at)
         elif key == 'WAIT' and not arg:
@@ -439,7 +498,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     match = NAME.match(arg)
                     if not match:
                         raise Invalid('call-name')
-                    args = tuple(expression(item, symbols, actual=True) for item in arguments(arg[match.end():]))
+                    args = tuple(call_value(item, symbols) for item in arguments(arg[match.end():]))
                     op = Op(key.lower(), Call(match[0].casefold(), args), at, exact_target)
             except Unsupported as exc:
                 reject('operands-' + str(exc), at, State.BLOCKED if author or key.endswith('JUMP') else State.LEGACY)
@@ -483,7 +542,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if '[[' in line:
                 reject('rename', at)
                 continue
-            if re.split(r'[ \t]', line, maxsplit=1)[0].upper() not in TEXT:
+            # DRAWLINEFORM consumes the rest of the physical line as a format too.
+            command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
+            if command not in TEXT and command != 'DRAWLINEFORM':
                 if ';' in line and line.partition(';')[0].upper() in TEXT:
                     reject('print-separator', at)
                     continue
