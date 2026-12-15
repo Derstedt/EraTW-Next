@@ -12,8 +12,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
                     arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 9
-COMPILER = 'n01.14'
+IR_VERSION = 10
+COMPILER = 'n01.15'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -75,7 +75,7 @@ class BitWrite(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | Fill | Counted | Call | Format | BitWrite | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    value: str | Operand | Store | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -110,6 +110,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
           '字形': 'FONTSTYLE', '加粗': 'FONTBOLD', '倾斜': 'FONTITALIC', '恢复字形': 'FONTREGULAR',
           '分隔线': 'DRAWLINE', '清行': 'CLEARLINE', '自定分隔线': 'DRAWLINEFORM',
+          '存档': 'SAVEDATA', '读档': 'LOADDATA',
           '输入整数': 'INPUT', '输入文本': 'INPUTS', '置位': 'SETBIT', '清位': 'CLEARBIT', '翻位': 'INVERTBIT'}
 # Keep D output atomic: skip/style scope includes interpolation, newline and wait.
 DEFAULT_OUTPUT = {
@@ -365,7 +366,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         bind_parameter()
         output = TEXT.get(key)
         if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
-                       or key in FORM_TRANSFERS or output in ('pause-line', 'default-pause-line')):
+                       or key in ('SAVEDATA', 'LOADDATA') or key in FORM_TRANSFERS
+                       or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
         if top and top.kind == 'select' and not top.has_case and key != 'CASE':
@@ -496,6 +498,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or any(c in arg for c in ';\\%{}')):
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
+        elif key == 'SAVEDATA':
+            number, comma, text = arg.partition(',')
+            number, text = number.rstrip(' \t'), text.lstrip(' \t')
+            if not comma or not re.fullmatch('[0-9]', number) or not QUOTED.fullmatch(text):
+                raise Invalid('save-operands')
+            op = Op('save', (int(number), text[1:-1]), at)
+        elif key == 'LOADDATA':
+            if not re.fullmatch('[0-9]', arg):
+                raise Invalid('load-slot')
+            op = Op('load', int(arg), at)
         elif key in ('INPUT', 'INPUTS') and not arg:
             # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
@@ -588,7 +600,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
                 # The host consumes one command separator before lexing comments.
                 # A space before ';' has already served as that separator.
-                if command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;')):
+                if command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;', 'SAVEDATA;', 'LOADDATA;')):
                     line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''

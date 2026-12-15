@@ -19,6 +19,21 @@ TABLES = frozenset('ABL EXP TALENT PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG
                    'SOURCE EX STAIN CSTR ITEM TRAIN'.split())
 
 
+def _dependency_lines(path: str, raw: bytes, strict: bool) -> list[str] | None:
+    try:
+        lines = raw.decode('utf-8-sig').split('\n')
+    except UnicodeDecodeError as exc:
+        if strict:
+            row = raw.count(b'\n', 0, exc.start) + 1
+            raise ValueError(f'{path}:{row}: invalid dependency encoding') from None
+        return None
+    if strict:
+        for row, line in enumerate(lines, 1):
+            if '\x00' in line or '\r' in line.removesuffix('\r'):
+                raise ValueError(f'{path}:{row}: invalid dependency control')
+    return lines
+
+
 @dataclass
 class Symbols:
     # Set only by a caller with an explicit profile. The CLI never reads game configuration.
@@ -33,19 +48,22 @@ class Symbols:
     seen_tables: set[str] = field(default_factory=set)
     headers_known: bool = True
 
-    def header(self, path: str, raw: bytes) -> None:
-        try:
-            lines = raw.decode('utf-8-sig').split('\n')
-        except UnicodeDecodeError:
+    def header(self, path: str, raw: bytes, *, strict: bool = False) -> None:
+        lines = _dependency_lines(path, raw, strict)
+        if lines is None:
             self.headers_known = False
             return
         # Do not guess conditional visibility, overrides, parameter macros or user variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
         for row, line in enumerate(lines, 1):
             code = line.partition(';')[0].strip()
+            if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
+                raise ValueError(f'{path}:{row}: unsupported header')
             if not code.startswith('#'):
                 continue
             match = re.fullmatch(r'#DEFINE[ \t]+([^\W\d]\w*)[ \t]+(0|[1-9][0-9]{0,17})', code, re.I)
+            if strict and (not match or match[1].upper() in self.reserved):
+                raise ValueError(f'{path}:{row}: unsupported or duplicate definition')
             if simple and match:
                 key = match[1].upper()
                 if key not in self.reserved:
@@ -58,18 +76,22 @@ class Symbols:
                     self.reserved.add(token)
                     self.macros.pop(token, None)
 
-    def table(self, path: str, raw: bytes) -> None:
+    def table(self, path: str, raw: bytes, *, strict: bool = False) -> None:
         folder, _, filename = path.upper().rpartition('/')
         bank = filename.removesuffix('.CSV')
-        if folder != 'CSV' or bank not in TABLES:
+        known = folder == 'CSV' and bank in TABLES
+        if not known and not strict:
+            return
+        lines = _dependency_lines(path, raw, strict)
+        if not known:
             return
         if bank in self.seen_tables:
+            if strict:
+                raise ValueError(f'{path}:1: ambiguous table')
             self.names = {k: v for k, v in self.names.items() if k[0] != bank}
             return
         self.seen_tables.add(bank)
-        try:
-            lines = raw.decode('utf-8-sig').split('\n')
-        except UnicodeDecodeError:
+        if lines is None:
             return
         rows = []
         numbers = Counter()
@@ -78,12 +100,18 @@ class Symbols:
             line = line.removesuffix('\r').lstrip(' \t')
             if not line or line.startswith(';'):
                 if line.startswith((';!;', ';#;')):
+                    if strict:
+                        raise ValueError(f'{path}:{row}: conditional table')
                     return
                 continue
             fields = line.split(',', 2)
             if len(fields) < 2 or not re.fullmatch(r'[0-9]{1,9}', fields[0].strip()):
+                if strict:
+                    raise ValueError(f'{path}:{row}: malformed table')
                 return
             number, label = int(fields[0]), fields[1]
+            if strict and (numbers[number] or (label and labels[label])):
+                raise ValueError(f'{path}:{row}: ambiguous table entry')
             numbers[number] += 1
             labels[label] += 1
             rows.append((label, Definition(path, row, number)))

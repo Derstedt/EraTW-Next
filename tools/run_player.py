@@ -6,6 +6,7 @@ directory. No private content is downloaded or uploaded by this command.
 """
 from __future__ import annotations
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +14,24 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from tools.n01 import launch
+
+
+def build_host(project: Path, godot: str, dotnet: str, *, native_pack: bool) -> None:
+    env = launch.clean_environment()
+    subprocess.run([sys.executable, str(ROOT / "tools/compose_gemuera.py"), str(project)], env=env, check=True)
+    if native_pack and not any((project / "Next").glob("N01*.cs")):
+        raise ValueError("N01 native host overlay is unavailable")
+    subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, env=env, check=True)
+    subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
+                   cwd=project, env=env, check=True)
+
+
+def host_command(project: Path, godot: str, game: Path, render: list[str], options: list[str]) -> list[str]:
+    return [godot, *render, "--path", str(project), "res://Next/NextWorkbench.tscn",
+            "--", "--game-root=" + str(game), *options]
 
 
 def rendering_arguments(method: str | None, gpu_index: int | None) -> list[str]:
@@ -31,8 +50,10 @@ def rendering_arguments(method: str | None, gpu_index: int | None) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--upstream", type=Path, required=True)
+    parser.add_argument("--n01-pack", type=Path, help="Opt in to a compiled native pack. Requires a CSV-only --game.")
+    parser.add_argument("--n01-save-root", type=Path, help="Dedicated N01 store (default: .local/n01-saves).")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
@@ -64,6 +85,13 @@ def main() -> int:
         parser.error("--live-performance-preview requires --region")
     if args.history_performance_preview and args.region is None:
         parser.error("--history-performance-preview requires --region")
+    if args.n01_pack is None and args.n01_save_root is not None:
+        parser.error("--n01-save-root requires --n01-pack")
+    if args.n01_pack is not None:
+        if args.game is None:
+            parser.error("--n01-pack requires an explicit CSV-only --game")
+        if args.region or args.npc_points or args.background_map:
+            parser.error("N01 does not accept legacy game-bound profiles")
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
@@ -77,11 +105,16 @@ def main() -> int:
             parser.error("--game must be a directory.")
     else:
         game = project / "Next" / "fixture"
-    subprocess.run([sys.executable, str(ROOT / "tools/compose_gemuera.py"), str(project)], check=True)
-    subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, check=True)
-    subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
-                   cwd=project, check=True)
-    options = ["--game-root=" + str(game)]
+    selected = nullcontext(None)
+    if args.n01_pack is not None:
+        store = args.n01_save_root or ROOT / '.local/n01-saves'
+        if store.resolve().is_relative_to(project) or project.is_relative_to(store.resolve()):
+            parser.error("N01 saves must be separate from the host checkout")
+        if args.control is not None and (args.control.exists() or args.control.is_symlink() or any(
+                args.control.resolve().is_relative_to(p) for p in (game, store.resolve(), project))):
+            parser.error("Use a fresh control endpoint outside the N01 inputs, host and save store")
+        selected = launch.prepare(args.game, args.n01_pack, store)
+    options = []
     if args.control is not None:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:
@@ -103,13 +136,20 @@ def main() -> int:
         options.extend(["--next-review-python=" + sys.executable, "--next-review-root=" + str(ROOT),
             *["--next-review-" + key + "=" + str(path)
               for key, path in zip(("database", "profile", "library"), paths)]])
-    return subprocess.call([godot, *render, "--path", str(project), "res://Next/NextWorkbench.tscn",
-                            "--", *options], cwd=project)
+    with selected as session, launch.exclusive(project / '.next-player.lock'):
+        build_host(project, godot, dotnet, native_pack=session is not None)
+        if session is not None:
+            session.verify()
+        command = host_command(project, godot, session.game if session else game, render, options)
+        code = subprocess.call(command, cwd=project, env=session.env if session else launch.clean_environment())
+        if session is not None and code == 0:
+            session.publish()
+        return code
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Native player could not start: {error}", file=sys.stderr)
         raise SystemExit(1)

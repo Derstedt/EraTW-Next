@@ -1,0 +1,115 @@
+"""Original inputs only. These checks stop at the native pack boundary."""
+import contextlib
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.n01.batch import Profile, Session
+from tools.n01.pack import compile_pack, main
+
+
+class NativePackTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def test_source_map_and_bound_nested_call(self):
+        (self.root / '0.erh').write_bytes(b'#DEFINE LIMIT_VALUE 7')
+        raw = (b'\xef\xbb\xbf; keep this comment out of the pack\r\n@SYSTEM_TITLE\r\n'
+               b'CALLFORM Show{2}, Score(LIMIT_VALUE) + 1\r\nRETURN 0')
+        source = self.root / 'a.erb'
+        source.write_bytes(raw)
+        (self.root / 'b.erb').write_bytes(b'@Show2(fuel)\n#DIM fuel\nRETURN fuel\n'
+                                         b'@Score(ARG)\n#FUNCTION\nRETURNF ARG')
+        with self.assertRaises(ValueError):  # no method policy in the default CLI profile
+            compile_pack(self.root)
+        profile = Profile(config='original-fixture', verified_methods=('Score',))
+        data = compile_pack(self.root, profile=profile)
+        self.assertEqual(source.read_bytes(), raw)
+        self.assertNotIn(b'keep this comment', data)
+        self.assertNotIn(b'CALLFORM', data)
+        pack = json.loads(data)
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.15', 10))
+        self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
+        title, scene, method = pack['units']
+        self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])
+        self.assertEqual([scene['name'], method['name']], ['Show2', 'Score'])
+        self.assertEqual(method['method'][0], 5)
+        self.assertEqual(scene['private'][0]['type'], 'Private')
+        self.assertEqual(scene['params'][0]['dest'], dict(type='Slot', bank='fuel', indices=[0]))
+        op = title['ops'][0]
+        self.assertEqual(raw[slice(*op['at'][1:])], raw.splitlines()[2])
+        self.assertEqual(op['exact_target'], 'Show2')
+        call = op['value']
+        self.assertEqual((call['type'], call['name'], call['target']), ('Call', 'show2', 1))
+        self.assertEqual(call['args'][0]['args'][0], dict(type='Method', name='score', args=[7], target=2))
+
+    def test_round_trip_and_static_slots(self):
+        source = self.root / 'a.erb'
+        source.write_bytes('@SYSTEM_TITLE\nSAVEDATA 9, "雨, ;后" ; note\nLOADDATA 0\nRETURN 9223372036854775807'.encode())
+        draft = Session().build(self.root).draft('a.erb')
+        self.assertIn('场景 SYSTEM_TITLE\n存档 9, "雨, ;后"\n读档 0', draft)
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        original = json.loads(compile_pack(self.root))
+        (folder / 'a.story').write_bytes(draft.encode())
+        restored = json.loads(compile_pack(folder, drafts=True))
+        for packet in (original, restored):
+            self.assertEqual([(op['kind'], op['value']) for op in packet['units'][0]['ops']],
+                             [('save', [9, '雨, ;后']), ('load', 0), ('return', 2**63 - 1)])
+        with patch('tools.n01.batch.bind') as bind:
+            for mode in (True, False):
+                with self.assertRaisesRegex(ValueError, 'source mode'):
+                    compile_pack(self.root, drafts=mode)
+            bind.assert_not_called()
+
+    def test_csv_layout_rejected_before_output(self):
+        output = self.root / 'out.json'
+        (self.root / 'a.erb').write_bytes(b'@SYSTEM_TITLE\nRETURN 0')
+        for name in ('FLAG.CSV', 'data/FLAG.CSV', 'CSV/sub/FLAG.CSV'):
+            table = self.root / name
+            table.parent.mkdir(parents=True, exist_ok=True)
+            table.write_bytes(b'7,GardenSeed\n')
+            with self.subTest(name=name), patch('sys.argv', ['pack', str(self.root), str(output)]), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(), 2)
+                self.assertIn(f'{name}:1: expected CSV/', err.getvalue())
+                self.assertFalse(output.exists())
+            table.unlink()
+        (self.root / 'CSV/flag.csv').write_bytes(b'7,GardenSeed\n')
+        self.assertTrue(compile_pack(self.root))
+
+    def test_fail_closed_and_no_clobber(self):
+        source = self.root / 'unit.erb'
+        output = self.root / 'out.json'
+        source.write_bytes(b'@Helper\nRETURN 1')
+        self.assertTrue(Session().build(self.root).draft(source.name))
+        with self.assertRaisesRegex(ValueError, 'SYSTEM_TITLE'):
+            compile_pack(self.root)
+        for body in ('@system_title\nRETURN 0', 'CALL missing', 'CALLFORM %ARGS%', 'RETURN RAND:7',
+                     'LOADDATA ARG', 'LOADDATA -1', 'LOADDATA 10', 'LOADDATA 0, 1',
+                     'SAVEDATA 0, ARGS', 'SAVEDATA 1+1, "x"', 'SAVEDATA 0, "x", 2'):
+            source.write_bytes(('@SYSTEM_TITLE\n' + body).encode())
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'unit.erb:'):
+                compile_pack(self.root)
+        source.write_bytes(b'@SYSTEM_TITLE(ARG)\nRETURN 0')
+        with self.assertRaisesRegex(ValueError, 'unit.erb:1:'):
+            compile_pack(self.root)
+        source.write_bytes(b'@SYSTEM_TITLE\nRETURN 0')
+        header = self.root / 'a.erh'
+        with patch('sys.argv', ['pack', str(self.root), str(output)]), contextlib.redirect_stderr(io.StringIO()) as err:
+            header.write_bytes(b'; example\n#DIM unsupported')
+            self.assertNotEqual(main(), 0)
+            self.assertIn('a.erh:2:', err.getvalue())
+            self.assertFalse(output.exists())
+            header.write_bytes(b'; example')
+            self.assertEqual(main(), 0)
+            previous = output.read_bytes()
+            source.write_bytes(b'@SYSTEM_TITLE\nRETURN 1')
+            self.assertNotEqual(main(), 0)
+            self.assertEqual(output.read_bytes(), previous)

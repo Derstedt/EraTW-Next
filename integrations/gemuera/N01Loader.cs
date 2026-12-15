@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
+using MinorShift.Emuera.GameData;
+using MinorShift.Emuera.GameData.Expression;
+using MinorShift.Emuera.GameData.Variable;
+using MinorShift.Emuera.GameProc.Function;
+using MinorShift.Emuera.Sub;
+using J = System.Text.Json.JsonElement;
+
+public partial class NextWorkbench
+{
+    internal static void RejectN01()
+    {
+        var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
+        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(2);
+        else tree.Quit(2);
+    }
+}
+
+namespace MinorShift.Emuera.GameProc
+{
+    // Mode is selected once per child process. Never retain a label, operand or packet across sessions.
+    internal sealed partial class ErbLoader
+    {
+        private static readonly string PackPath = Environment.GetEnvironmentVariable("ERATW_N01_PACK");
+        private static readonly string PackHash = Environment.GetEnvironmentVariable("ERATW_N01_SHA256");
+        internal static bool N01Selected => PackPath != null || PackHash != null;
+        private static InvalidDataException Reject(string reason) => new("N01: " + reason);
+        private static void Require(bool ok, string reason = "invalid shape")
+        {
+            if (!ok) throw Reject(reason);
+        }
+
+        private static bool Hex(string s) => s is { Length: 64 } && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+        private static bool Nil(J x) => x.ValueKind == JsonValueKind.Null;
+        private static string Text(J x)
+        {
+            string s = x.GetString();
+            Require(s != null && !s.Contains('\0'));
+            return s;
+        }
+        private static string Id(J x)
+        {
+            string s = Text(x);
+            Require(s.Length is > 0 and <= 512 && !char.IsDigit(s[0]) && s.All(c => char.IsLetterOrDigit(c) || c == '_'), "identifier");
+            return s;
+        }
+        private static int Number(J x, int max, int min = 0)
+        {
+            int n = x.GetInt32();
+            Require(n >= min && n <= max, "range");
+            return n;
+        }
+        private static J[] Items(J x, int max, int min = 0)
+        {
+            Require(x.GetArrayLength() >= min && x.GetArrayLength() <= max, "array size");
+            return x.EnumerateArray().ToArray();
+        }
+        private static void Fields(J x, params string[] keys)
+        {
+            var expected = new HashSet<string>(keys, StringComparer.Ordinal);
+            foreach (var p in x.EnumerateObject()) Require(expected.Remove(p.Name), "duplicate/unknown field");
+            Require(expected.Count == 0, "missing field");
+        }
+        private static void Typed(J x, string kind, params string[] keys)
+        {
+            Fields(x, keys.Prepend("type").ToArray());
+            Require(Text(x.GetProperty("type")) == kind, "operand kind");
+        }
+        private static ScriptPosition Position(int source, J span)
+        {
+            Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
+            // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
+            return new ScriptPosition("N01-" + source + ".ir10", Number(span[0], int.MaxValue, 1));
+        }
+
+        // Only available during assembly. Native method terms keep the bound call, not the document.
+        private FunctionLabelLine[] nativeLabels;
+        private J[] nativeUnits;
+
+        internal bool LoadN01(LabelDictionary dictionary)
+        {
+            string stage = "digest";
+            try
+            {
+                Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
+                        && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
+                using var file = new FileStream(PackPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Require(file.Length is > 0 and <= 134217728, "packet size");
+                var bytes = new byte[(int)file.Length];
+                file.ReadExactly(bytes);
+                Require(file.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(PackHash)), "digest");
+                stage = "packet";
+                using var document = JsonDocument.Parse(bytes);
+                J root = document.RootElement;
+                Fields(root, "format", "compiler", "ir", "sources", "units");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.15"
+                        && root.GetProperty("ir").GetInt32() == 10, "version");
+                J[] sources = Items(root.GetProperty("sources"), 100000, 1);
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string mode = null;
+                var executable = new HashSet<int>();
+                for (int i = 0; i < sources.Length; ++i)
+                {
+                    J src = sources[i];
+                    Fields(src, "path", "digest", "encoding");
+                    string path = Text(src.GetProperty("path"));
+                    Require(names.Add(path) && !path.Contains('\\') && !path.Contains(':') && !path.Any(char.IsControl)
+                        && path.Split('/').All(p => p is not ("" or "." or "..") && p.TrimEnd(' ', '.') == p)
+                        && Hex(Text(src.GetProperty("digest"))) && Text(src.GetProperty("encoding")) is "utf-8" or "utf-8-sig", "manifest");
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    if (ext is ".csv" or ".erh") continue;
+                    Require(ext is ".erb" or ".story" && (mode ??= ext) == ext, "mixed sources");
+                    executable.Add(i);
+                }
+                stage = "declarations";
+                Require(!dictionary.Initialized && dictionary.Count == 0 && !Program.AnalysisMode, "session");
+                labelDic = dictionary;
+                var units = nativeUnits = Items(root.GetProperty("units"), 100000, 1);
+                var labels = nativeLabels = new FunctionLabelLine[units.Length];
+                var builtins = new HashSet<string>(GlobalStatic.IdentifierDictionary.GetLegacyFunctionNames(), StringComparer.OrdinalIgnoreCase);
+                names.Clear();
+                int previous = -1, lastOffset = -1, cells = 0;
+                for (int i = 0; i < units.Length; ++i)
+                {
+                    J u = units[i];
+                    Fields(u, "source", "name", "header", "params", "private", "method", "ops");
+                    int src = Number(u.GetProperty("source"), sources.Length - 1);
+                    J header = u.GetProperty("header");
+                    var pos = Position(src, header);
+                    Require(executable.Contains(src) && src >= previous && (src != previous || header[1].GetInt32() > lastOffset), "source order");
+                    if (src != previous) labelDic.AddFilename(pos.Filename);
+                    previous = src;
+                    lastOffset = header[1].GetInt32();
+                    string name = Id(u.GetProperty("name"));
+                    Require(names.Add(name), "duplicate label");
+                    string key = Config.ICFunction ? name.ToUpper() : name;
+                    var label = labels[i] = new FunctionLabelLine(pos, key, null) { Depth = 0 };
+                    label.IsEvent = IdentifierDictionary.IsEventLabelName(key);
+                    label.IsSystem = label.IsEvent || IdentifierDictionary.IsSystemLabelName(key);
+                    J method = u.GetProperty("method");
+                    if (!Nil(method))
+                    {
+                        Position(src, method);
+                        Require(!label.IsSystem && !builtins.Contains(key) && GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null,
+                                "method conflict");
+                        label.IsMethod = true;
+                        label.MethodType = EraType.Integer;
+                    }
+                    label.ParentLabelLine = label;
+                    parentProcess.scaningLine = label;
+                    Declare(u, label, src, ref cells);
+                    labelDic.AddLabel(label);
+                }
+                Require(names.Contains("SYSTEM_TITLE"), "missing title");
+                labelDic.SortLabels();
+                Require(labelDic.GetNonEventLabel("SYSTEM_TITLE") != null, "title spelling");
+                stage = "instructions";
+                for (int i = 0; i < units.Length; ++i)
+                {
+                    var label = labels[i];
+                    Require(label.IsEvent ? labelDic.GetEventLabels(label.LabelName)?.Any(group => group.Contains(label)) == true
+                                         : labelDic.GetNonEventLabel(label.LabelName) == label, "label conflict");
+                    Assemble(units[i], label);
+                }
+                stage = "link";
+                foreach (var label in labels)
+                {
+                    nestCheck(label);
+                    setJumpTo(label);
+                    for (LogicalLine line = label.NextLine; line is InstructionLine op; line = line.NextLine)
+                    {
+                        Require(!line.IsError && op.Argument != null && !useCallForm, "native link");
+                        if (op.Argument is SpCallArgment call)
+                            Require(call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
+                                    && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
+                    }
+                }
+                Require(noError && !ParserMediator.HasWarning, "native validation");
+                labelDic.Initialized = true;
+                Console.WriteLine("N01: verified native package");
+                return true;
+            }
+            catch (Exception e)
+            {
+                // A selected package is a process boundary. No interactive legacy error menu or retry.
+                Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}");
+                // The loader can run on the native worker. Only the scene owner may stop it.
+                Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
+                return false;
+            }
+            finally { parentProcess.scaningLine = null; nativeUnits = null; nativeLabels = null; }
+        }
+
+        private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
+        {
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scalar = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var d in Items(unit.GetProperty("private"), 1024))
+            {
+                Typed(d, "Private", "name", "size", "dynamic", "at");
+                Position(source, d.GetProperty("at"));
+                var name = Id(d.GetProperty("name"));
+                int size = Number(d.GetProperty("size"), 1000000, 1);
+                Require(locals.Add(name) && (cells += size) <= 8000000, "private limits");
+                if (!d.GetProperty("dynamic").GetBoolean() && size == 1) scalar.Add(name);
+                string error = "";
+                int severity = 0;
+                GlobalStatic.IdentifierDictionary.CheckUserPrivateVarName(ref error, ref severity, name.ToUpper());
+                Require(!Banks.Contains(name.ToUpperInvariant()) && severity == 0 && label.AddPrivateVariable(new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = !d.GetProperty("dynamic").GetBoolean(),
+                    Lengths = new[] { size }
+                }), "private declaration");
+            }
+            var parameters = Items(unit.GetProperty("params"), 256);
+            Require(parameters.Length == 0 || (!label.IsEvent && label.LabelName is not ("SYSTEM_TITLE" or "SYSTEM_LOADEND")), "system arity");
+            label.Arg = new VariableTerm[parameters.Length];
+            label.Def = new SingleTerm[parameters.Length];
+            var seen = new HashSet<(string, int)>();
+            for (int i = 0; i < parameters.Length; ++i)
+            {
+                J p = parameters[i];
+                Typed(p, "Parameter", "dest", "default");
+                J dest = p.GetProperty("dest"), value = p.GetProperty("default");
+                string bank = Id(dest.GetProperty("bank"));
+                int idx = Number(Items(dest.GetProperty("indices"), 1, 1)[0], 65535);
+                Require(seen.Add((bank, idx)), "duplicate parameter");
+                if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
+                else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);
+                else Require(!label.IsMethod && scalar.Contains(bank) && parameters.Length == 1 && idx == 0 && value.GetInt64() == 0, "parameter bank");
+                label.Arg[i] = Slot(dest, bank != "ARGS", parameter: true);
+                label.Def[i] = bank == "ARGS" ? Literal(value) : new SingleTerm(value.GetInt64());
+            }
+        }
+    }
+}

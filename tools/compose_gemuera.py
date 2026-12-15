@@ -261,18 +261,84 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+N01_PATHS = tuple("Scripts/Emuera/" + path for path in (
+    "Program.cs", "Config/Config.cs", "Sub/Preload.cs", "GameProc/Process.cs",
+    "GameProc/ErbLoader.cs", "GameProc/Process.LazyLoading.cs", "GameData/StrForm.cs",
+    "GameView/EmueraConsole.cs"))
+
+
+def patch_n01(path: str, text: str) -> str:
+    enabled = "MinorShift.Emuera.GameProc.ErbLoader.N01Selected"
+
+    def guard(signature: str, statement: str) -> None:
+        nonlocal text
+        anchor = signature + "\n\t\t{"
+        text = replace_once(text, anchor, anchor + f"\n\t\t\tif ({enabled}) {statement}")
+
+    if path.endswith("/Process.cs"):
+        text = replace_once(text, "Preload.Load(Program.ErbDir, !Config.UseLazyLoading);",
+                            "if (!ErbLoader.N01Selected) Preload.Load(Program.ErbDir, !Config.UseLazyLoading);")
+        first = "HeaderFileLoader hLoader = new HeaderFileLoader(console, idDic, this);"
+        last = 'MarkLoad("erb");'
+        text = replace_once(text, first, """if (ErbLoader.N01Selected)
+                {
+                    LexicalAnalyzer.UseMacro = false;
+                    if (!new ErbLoader(console, exm, this).LoadN01(labelDic)) return false;
+                    noError = true;
+                }
+                else
+                {
+                """ + first)
+        text = replace_once(text, last, last + "\n                }")
+        guard("public async Task ReloadErbAsync()", "return;")
+        guard("public async Task ReloadPartialErbAsync(List<string> path)", "return;")
+        text = replace_once(text, "string extents = position.Filename.Substring(",
+                            'if (ErbLoader.N01Selected) return string.Empty;\n            string extents = position.Filename.Substring(')
+    elif path.endswith("/ErbLoader.cs"):
+        text = replace_once(text, "internal sealed class ErbLoader", "internal sealed partial class ErbLoader")
+        for name in ("LoadErbFilesAsync(string erbDir, bool displayReport, LabelDictionary labelDictionary, bool useLazyLoading = false)",
+                     "LoadErbsAsync(List<string> path, LabelDictionary labelDictionary, bool isLazyLoading = false)"):
+            guard("public async Task<bool> " + name, "return false;")
+    elif path.endswith("/Process.LazyLoading.cs"):
+        guard("public bool TryLazyLoadErb(string functionName)", "return false;")
+        guard("public bool PreloadEventLoadLazyErbs()", "return false;")
+    elif path.endswith("/EmueraConsole.cs"):
+        for name in ("ReloadErb()", "ReloadPartialErb(List<string> path)", "ReloadFolder(string erbPath)",
+                     "DebugCommand(string com, bool munchkin, bool outputDebugConsole)"):
+            guard("public void " + name, "return;")
+    elif path == READER:
+        for name in ("Open", "OpenOnCache"):
+            guard(f"public bool {name}(string path, string name)",
+                  'if (Path.GetExtension(path).ToLowerInvariant() is ".erb" or ".erh") return false;')
+    elif path.endswith("/Program.cs"):
+        text = replace_once(text, "int argsStart = 0;",
+                            f'if ({enabled} && args.Length != 0) throw new System.InvalidOperationException("N01: script arguments");\n\t\t\tint argsStart = 0;')
+        text = replace_once(text, "if (!uEmuera.Utils.DirectoryExists(ErbDir))\n",
+                            f"if (!{enabled} && !uEmuera.Utils.DirectoryExists(ErbDir))\n")
+    elif path.endswith("/Config.cs"):
+        guard("private static long getUpdateKey()", "return 0;")
+    elif path.endswith("/Preload.cs"):
+        guard("static bool IsPreloadTarget(string path, bool includeErb)",
+              'return Path.GetExtension(path).Equals(".csv", StringComparison.OrdinalIgnoreCase);')
+    else:
+        text = replace_once(text, "internal sealed class StrForm", "internal sealed partial class StrForm")
+    return text
+
+
 def compose(upstream: Path, own: Path) -> None:
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=upstream, text=True).strip()
     if actual != PIN:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path == SCRIPT:
+        if path in N01_PATHS:
+            text = patch_n01(path, text)
+        elif path == SCRIPT:
             text = patch_kojo_script(text)
         elif path == BUFFER:
             text = patch_kojo_buffer(text)
@@ -299,6 +365,7 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == UTILS:
             text = patch_utils(text)
         elif path == READER:
+            text = patch_n01(path, text)
             text = replace_once(text,
                 "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
                 "stream = new FileStream(uEmuera.Utils.ResolveExistingFilePath(filepath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);")

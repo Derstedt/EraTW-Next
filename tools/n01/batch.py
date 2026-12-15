@@ -102,12 +102,12 @@ class Build:
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
         terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
-                 'return-method': '方法返回', 'while': '当', 'loop': '循环若',
+                 'load': '读档', 'return-method': '方法返回', 'while': '当', 'loop': '循环若',
                  'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)
-            lines.append(f'场景 {unit.name}' + (f'({params})' if params else ''))
+            lines.append(f'场景 {unit.source_name}' + (f'({params})' if params else ''))
             if unit.method:
                 lines.append('方法')
             for decl in unit.private:
@@ -139,6 +139,9 @@ class Build:
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
                             'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
                     lines.append(f'{word} {value.render()}')
+                elif op.kind == 'save':
+                    number, note = value
+                    lines.append(f'存档 {number}, "{note}"')
                 elif op.kind == 'custom-bar':
                     lines.append(f'自定分隔线 {value}')
                 elif isinstance(value, BitWrite):
@@ -154,7 +157,7 @@ class Build:
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.name, u.params, bool(u.method), [d[:3] for d in u.private],
+            return [(u.source_name, u.params, bool(u.method), [d[:3] for d in u.private],
                      [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
@@ -249,7 +252,8 @@ class Session:
         self._context = None
         self._cache: dict[Source, tuple[Unit, ...]] = {}
 
-    def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False) -> Build:
+    def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False,
+              native: bool = False) -> Build:
         aliases = dict(profile.aliases)
         if (len(aliases) != len(profile.aliases) or len(set(aliases.values())) != len(aliases)
                 or any(not k or k != k.strip() or not k.isprintable() or type(v) is not int
@@ -258,7 +262,18 @@ class Session:
         if not root.is_dir():
             raise ValueError('directory required')
         # Freeze the full list and read each selected file once, before parsing any unit.
-        paths = enumerate_inputs(root, drafts)
+        paths = enumerate_inputs(root, drafts or native)
+        if native:
+            excluded = '.erb' if drafts else '.story'
+            seen = set()
+            for path in paths:
+                name = path.relative_to(root).as_posix()
+                if path.suffix.lower() == excluded:
+                    raise ValueError(f'{name}:1: wrong source mode')
+                if (name.casefold() in seen or not name.isprintable() or '\\' in name or ':' in name
+                        or any(part.endswith((' ', '.')) for part in name.split('/'))):
+                    raise ValueError(f'{name!r}:1: ambiguous source path')
+                seen.add(name.casefold())
         snapshot: dict[Source, bytes | None] = {}
         symbols = Symbols(system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
@@ -267,14 +282,16 @@ class Session:
             try:
                 raw = path.read_bytes()
             except OSError:
+                if native:
+                    raise ValueError(f'{name}:1: unreadable input') from None
                 snapshot[Source(name, None, 'unreadable')] = None
                 continue
             encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
             dependency = path.suffix.lower() in ('.csv', '.erh')
             if path.suffix.lower() == '.erh':
-                symbols.header(name, raw)
+                symbols.header(name, raw, strict=native)
             elif path.suffix.lower() == '.csv':
-                symbols.table(name, raw)
+                symbols.table(name, raw, strict=native)
             src = Source(name, sha256(raw).hexdigest(), encoding)
             snapshot[src] = None if dependency else raw
         dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))

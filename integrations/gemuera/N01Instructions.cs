@@ -1,0 +1,196 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using MinorShift.Emuera.GameData;
+using MinorShift.Emuera.GameData.Expression;
+using MinorShift.Emuera.GameData.Variable;
+using MinorShift.Emuera.GameProc.Function;
+using J = System.Text.Json.JsonElement;
+
+namespace MinorShift.Emuera.GameProc;
+
+internal sealed partial class ErbLoader
+{
+    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, bool method, J exact = default)
+    {
+        Typed(value, method ? "Method" : "Call", "name", "args", "target");
+        int index = Number(value.GetProperty("target"), nativeLabels.Length - 1);
+        var label = nativeLabels[index];
+        Require(!label.IsEvent && label.IsMethod == method, "dispatch");
+        string spelling = Id(nativeUnits[index].GetProperty("name"));
+        Require(Id(value.GetProperty("name")) == spelling.ToLowerInvariant() && (method || Nil(exact) || Id(exact) == spelling), "call spelling");
+        var args = Items(value.GetProperty("args"), label.Arg.Length).Select(Operand).ToArray();
+        for (int i = 0; i < args.Length; ++i)
+            Require(args[i].GetEraType() == label.Arg[i].GetEraType(), "argument type");
+        Require(!method || args.Length == label.Arg.Length, "method arity");
+        return (label, args);
+    }
+
+    private SpCallArgment BindCall(J value, J exact)
+    {
+        var (label, args) = Bind(value, false, exact);
+        return new SpCallArgment(new SingleTerm(label.LabelName), Array.Empty<IOperandTerm>(), args)
+            { IsConst = true, ConstStr = label.LabelName };
+    }
+
+    private SpSetArgument Store(J value)
+    {
+        Typed(value, "Store", "dest", "value", "operator");
+        var dest = Slot(value.GetProperty("dest"), true);
+        var rhs = Integer(value.GetProperty("value"));
+        string op = Text(value.GetProperty("operator"));
+        if (op == "=") return new SpSetArgument(dest, rhs);
+        Require(op is "+=" or "-=" or "*=" or "/=" or "%=", "assignment");
+        if (!dest.isAllConst)
+        {
+            Require(op is "+=" or "-=" && rhs is SingleTerm && ((SingleTerm)rhs).Int >= 0, "dynamic update");
+            long delta = ((SingleTerm)rhs).Int;
+            return new SpSetArgument(dest, new SingleTerm(op == "+=" ? delta : -delta)) { AddConst = true };
+        }
+        return new SpSetArgument(dest, OperatorMethodManager.ReduceBinaryTerm(Binary(op[..1]), dest, rhs));
+    }
+
+    private SpForNextArgment Counted(J value, bool repeat)
+    {
+        Typed(value, "Counted", "counter", "start", "limit", "step");
+        var counter = Slot(value.GetProperty("counter"), true);
+        var start = Integer(value.GetProperty("start"));
+        var limit = Integer(value.GetProperty("limit"));
+        long step = value.GetProperty("step").GetInt64();
+        Require(step != 0 && counter.isAllConst && !counter.Identifier.IsCharacterData, "loop counter");
+        if (repeat) Require(counter.Identifier.Name == "COUNT" && counter.getEl1forArg == 0 && step == 1
+                && start is SingleTerm a && a.Int == 0 && limit is SingleTerm b && b.Int > 0, "repeat");
+        return new SpForNextArgment(counter, start, limit, new SingleTerm(step));
+    }
+
+    private static CaseExpression Test(J v, bool numeric)
+    {
+        if (!numeric) return new CaseExpression { LeftTerm = Literal(v) };
+        if (v.ValueKind == JsonValueKind.Number) return new CaseExpression { LeftTerm = new SingleTerm(v.GetInt64()) };
+        if (Text(v.GetProperty("type")) == "Inclusive")
+        {
+            Typed(v, "Inclusive", "low", "high");
+            long low = v.GetProperty("low").GetInt64(), high = v.GetProperty("high").GetInt64();
+            Require(low <= high, "case bounds");
+            return new CaseExpression { CaseType = CaseExpressionType.To, LeftTerm = new SingleTerm(low), RightTerm = new SingleTerm(high) };
+        }
+        Typed(v, "CaseTest", "operator", "bound");
+        string op = Text(v.GetProperty("operator"));
+        Require(op is "==" or "!=" or "<" or ">" or "<=" or ">=", "case operator");
+        return new CaseExpression { CaseType = CaseExpressionType.Is, Operator = Binary(op), LeftTerm = new SingleTerm(v.GetProperty("bound").GetInt64()) };
+    }
+
+    // Validation only: native nestCheck/setJumpTo build and execute all control transfers.
+    private sealed class Scope(string kind, bool numeric = true)
+    {
+        internal readonly string Kind = kind;
+        internal readonly bool Numeric = numeric;
+        internal bool HasCase, Fallback;
+    }
+
+    private void Assemble(J unit, FunctionLabelLine label)
+    {
+        int src = unit.GetProperty("source").GetInt32();
+        var blocks = new Stack<Scope>();
+        LogicalLine last = label;
+        parentProcess.scaningLine = label;
+        J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
+        foreach (J op in ops)
+        {
+            Fields(op, "kind", "value", "at", "exact_target");
+            string kind = Text(op.GetProperty("kind"));
+            J v = op.GetProperty("value"), exact = op.GetProperty("exact_target");
+            var pos = Position(src, op.GetProperty("at"));
+            var top = blocks.Count == 0 ? null : blocks.Peek();
+            Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
+            if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
+            void Emit(string name, Argument arg = null)
+            {
+                if (arg == null) Require(Nil(v), "unexpected value");
+                var instruction = name == "SET" ? FunctionIdentifier.SETFunction : GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name);
+                Require(instruction != null && (!label.IsMethod || instruction.IsMethodSafe()), "unsupported instruction");
+                var line = new InstructionLine(pos, instruction, null) { ParentLabelLine = label, Argument = arg ?? new VoidArgument() };
+                last = addLine(line, last);
+            }
+            switch (kind)
+            {
+                case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
+                case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
+                case "newline": Require(Nil(v)); Emit("PRINTL", new ExpressionArgument(new SingleTerm(""))); break;
+                case "default-text": Emit("PRINTFORMD", new ExpressionArgument(Form(v))); break;
+                case "default-line": Emit("PRINTFORMDL", new ExpressionArgument(Form(v))); break;
+                case "default-pause-line": Emit("PRINTFORMDW", new ExpressionArgument(Form(v))); break;
+                case "input-int": case "input-text":
+                    Require(Nil(v)); Emit(kind == "input-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null)); break;
+                case "wait": Emit("WAIT"); break;
+                case "save":
+                    Require(v.GetArrayLength() == 2 && Text(v[1]).IndexOfAny(new[] { '\r', '\n' }) < 0, "save note");
+                    Emit("SAVEDATA", new SpSaveDataArgument(new SingleTerm(Number(v[0], 9)), new SingleTerm(Text(v[1])))); break;
+                case "load": Emit("LOADDATA", new ExpressionArgument(new SingleTerm(Number(v, 9)))); break;
+                case "if": case "if-flag":
+                    blocks.Push(new Scope("if"));
+                    Emit("IF", new ExpressionArgument(kind == "if" ? Integer(v) : Variable("FLAG", new IOperandTerm[] { new SingleTerm(Number(v, int.MaxValue)) }, false))); break;
+                case "else": case "elseif":
+                    Require(top?.Kind == "if" && !top.Fallback, "branch");
+                    if (kind == "else") { top.Fallback = true; Emit("ELSE"); }
+                    else Emit("ELSEIF", new ExpressionArgument(Integer(v)));
+                    break;
+                case "end": Require(blocks.Pop().Kind == "if"); Emit("ENDIF"); break;
+                case "select":
+                    var selector = Operand(v);
+                    blocks.Push(new Scope(kind, selector.IsInteger));
+                    Emit("SELECTCASE", new ExpressionArgument(selector)); break;
+                case "case": case "default":
+                    Require(top?.Kind == "select" && !top.Fallback, "case");
+                    top.HasCase = true;
+                    if (kind == "default") { top.Fallback = true; Emit("CASEELSE"); }
+                    else Emit("CASE", new CaseArgument(Items(v, 4096, 1).Select(x => Test(x, top.Numeric)).ToArray()));
+                    break;
+                case "end-select": Require(blocks.Pop().Kind == "select"); Emit("ENDSELECT"); break;
+                case "for": case "repeat":
+                    blocks.Push(new Scope(kind)); Emit(kind.ToUpperInvariant(), Counted(v, kind == "repeat")); break;
+                case "while": blocks.Push(new Scope(kind)); Emit("WHILE", new ExpressionArgument(Integer(v))); break;
+                case "do": blocks.Push(new Scope(kind)); Emit("DO"); break;
+                case "next": case "rend": case "wend": case "loop":
+                    Require(blocks.Pop().Kind == (kind switch { "next" => "for", "rend" => "repeat", "wend" => "while", _ => "do" }), "loop pair");
+                    if (kind == "loop") Emit("LOOP", new ExpressionArgument(Integer(v)));
+                    else Emit(kind.ToUpperInvariant());
+                    break;
+                case "break": case "continue":
+                    var loop = blocks.FirstOrDefault(b => b.Kind is "for" or "repeat" or "while" or "do");
+                    Require(loop != null && loop.Kind == Text(v), "loop target");
+                    Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
+                case "call": case "jump": case "trycall": case "tryjump":
+                    Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
+                case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
+                case "return-method": Require(label.IsMethod); Emit("RETURNF", new ExpressionArgument(Integer(v))); break;
+                case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
+                case "store": Emit("SET", Store(v)); break;
+                case "fill":
+                    Typed(v, "Fill", "bank", "value");
+                    var bank = Variable(Id(v.GetProperty("bank")), new IOperandTerm[] { new SingleTerm(0) }, true);
+                    Require(bank.Identifier.IsArray1D && !bank.Identifier.IsCharacterData);
+                    Emit("VARSET", new SpVarSetArgument(bank, Integer(v.GetProperty("value")), null, null)); break;
+                case "setbit": case "clearbit": case "invertbit":
+                    Typed(v, "BitWrite", "dest", "bits");
+                    Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
+                        Items(v.GetProperty("bits"), 64, 1).Select(i => (IOperandTerm)new SingleTerm(Number(i, 63))).ToArray())); break;
+                case "foreground": case "background":
+                    Emit(kind == "foreground" ? "SETCOLOR" : "SETBGCOLOR", new SpColorArgument(new SingleTerm(Number(v, 0xffffff)))); break;
+                case "reset-background": Emit("RESETBGCOLOR"); break;
+                case "reset-foreground": Emit("RESETCOLOR"); break;
+                case "add-bold": Emit("FONTBOLD"); break;
+                case "add-italic": Emit("FONTITALIC"); break;
+                case "font-style": Emit("FONTSTYLE", new ExpressionArgument(new SingleTerm(Number(v, 15)))); break;
+                case "clear-lines": Emit("CLEARLINE", new ExpressionArgument(Integer(v))); break;
+                case "separator-line": Emit("DRAWLINE"); break;
+                case "custom-bar": Emit("DRAWLINEFORM", new ExpressionArgument(Form(v))); break;
+                default: throw Reject("unknown or unsupported operation");
+            }
+        }
+        Require(blocks.Count == 0, "unterminated block");
+        Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) == "return-method", "method return");
+        addLine(new NullLine(), last);
+    }
+}
