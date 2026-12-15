@@ -43,7 +43,7 @@ _IDENTIFIER = re.compile(r'''[^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+''')
 # UserDefinedVariableData.Create: one literal initializer, no explicit size,
 # implies a one-element immutable integer array. Never evaluate ERH expressions.
 _CONSTANT = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*'
-                       r'(0|[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16}|1[pP](?:[0-9]|[1-5][0-9]|6[0-2]))')
+                       r'(0|-?[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16}|1[pP](?:[0-9]|[1-5][0-9]|6[0-2]))')
 # Keep ASCII constants in a separate namespace from the pinned instruction
 # surface (BuiltInFunctionCode, ff3ce7e). No dependency on a host checkout.
 _COMMAND_PREFIXES = frozenset('BITMAP CLEARIMAGELAYER DT FORCE HTML PRINT QUIT RESET SET STRICT TEXT TOOLTIP'.split())
@@ -95,7 +95,7 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
         elif not joined and (m := _CONSTANT.fullmatch(_header_code(text).rstrip(' \t'))):
             name = m[1]
             power = m[2][1:2] in ('p', 'P')
-            if power and not native:
+            if (power or m[2].startswith('-')) and not native:
                 continue
             if not native and name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
                 continue
@@ -104,7 +104,8 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
             # ff3ce7e uses binary floating-point exponentiation. Powers of
             # two through 2**62 are exact; do not generalize this to arbitrary p.
             value = 1 << int(m[2][2:]) if power else int(m[2], 0)
-            if value < 2**63:
+            # The host reads the magnitude before applying a unary sign.
+            if abs(value) < 2**63:
                 rows[row] = (name, value)
         elif not joined and native and (m := _SYMBOL_DECIMAL.fullmatch(_header_code(text).rstrip(' \t'))):
             if _symbol_name(m[1]) and int(m[2]) < 2**63:
@@ -199,7 +200,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA NOSAMES LINEISEMPTY'.split())
+                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')

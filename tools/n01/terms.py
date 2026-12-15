@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import NamedTuple
 
 from .symbols import BUILTINS, PURE_BUILTINS, Symbols, _IDENTIFIER
@@ -32,6 +32,9 @@ KEYWORDS = {
     'CUP': 'PALAM', 'CDOWN': 'PALAM', 'LOSEBASE': 'BASE', 'MAXBASE': 'BASE',
     'DOWNBASE': 'BASE', 'NOWEX': 'EX', 'ITEMSALES': 'ITEM', 'TRAINNAME': 'TRAIN',
 }
+# ConstantData.GetKeywordDictionary: only dimensions implemented by the
+# native loader. Do not substitute GETNUM; it has different missing-key rules.
+_KEYWORD_AXIS = {'FLAG': 0, 'EQUIP': 1, 'TALENT': 1, 'CFLAG': 1, 'BASE': 1, 'MAXBASE': 1}
 READONLY = frozenset('CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO'.split())
 NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
 NAME = re.compile(r'[^\W\d]\w*')
@@ -239,7 +242,7 @@ _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPP
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
-    'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
+    'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
@@ -388,6 +391,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     # VariableParser inserts TARGET only under the verified permissive policy.
     character_array = bank in CHAR_ARRAYS or bank == 'CSTR'
     table = KEYWORDS.get(bank, bank)
+    keyword_axis = _KEYWORD_AXIS.get(bank) if symbols and symbols.native else None
     if (character_array and len(parts) < 2) or (bank in NAMES | {'NO'} and not parts):
         if symbols is None or symbols.system_no_target is None:
             raise Unsupported('implicit-target')
@@ -399,7 +403,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     for i, part in enumerate(parts):
         if isinstance(part, Index):
             if is_text(part.value):
-                if not (symbols and symbols.native and bank == 'EQUIP' and i == 1 and isinstance(part.value, Slot)):
+                if i != keyword_axis or not isinstance(part.value, Slot):
                     raise Invalid('index-expression')
                 indices.append(KeywordIndex(part.value))
             else:
@@ -420,7 +424,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(unsigned(part))
         elif symbols and symbols.headers_known and key in symbols.macros:
             indices.append(symbols.macros[key].number)
-        elif (symbols and symbols.native and bank == 'EQUIP' and i == 1 and
+        elif (symbols and i == keyword_axis and
               (key in symbols.private_text or key in STRINGS or
                part in symbols.shared and symbols.shared[part].kind == 'str')):
             indices.append(KeywordIndex(_resolve_slot(part, [], symbols, True)))
@@ -535,7 +539,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             for i, part in enumerate(parts):
                 if isinstance(part, str):
                     part = Literal(part)
-                elif isinstance(part, PaddedLiteral):
+                elif isinstance(part, (PaddedLiteral, PaddedInteger)):
                     raise Unsupported('string-form')
                 elif not is_text(part):
                     if 'TOSTR' not in symbols.builtins or 'TOSTR' in symbols.reserved or 'TOSTR' in symbols.private:
@@ -665,7 +669,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 else:
                     left = Draw(bound)
             elif symbols and (constant := symbols.constant(token)) is not None:
-                left = constant
+                # Match the draft parser's tree for a signed decimal.
+                left = constant if constant >= 0 else Expr('-', (-constant,))
             elif (symbols and symbols.headers_known and key in symbols.macros
                     and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
@@ -865,6 +870,12 @@ class RemoveArray(NamedTuple):
     count: Operand
 
 
+class FormCall(NamedTuple):
+    # Nonempty actuals only. Resolve the name before evaluating these terms.
+    form: Format
+    args: tuple[Operand, ...]
+
+
 class FormMethod(NamedTuple):
     form: Format
     args: tuple[Operand, ...]
@@ -890,8 +901,15 @@ class PaddedLiteral:
     align: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class PaddedInteger:
+    value: Slot
+    width: int
+    align: str | None
+
+
 class Format(NamedTuple):
-    fragments: tuple[str | Operand | PaddedLiteral | ConditionalText, ...]
+    fragments: tuple[str | Operand | PaddedLiteral | PaddedInteger | ConditionalText, ...]
 
     def render(self, *, arm: bool = False) -> str:
         def part(item):
@@ -900,8 +918,10 @@ class Format(NamedTuple):
             if isinstance(item, ConditionalText):
                 # An arm ends at a bare yen-at. Nest via a percent expression instead.
                 return '%' + item.render() + '%' if arm else item.render()
-            if isinstance(item, PaddedLiteral):
+            if isinstance(item, (PaddedLiteral, PaddedInteger)):
                 suffix = ',' + item.align if item.align else ''
+                if isinstance(item, PaddedInteger):
+                    return f'{{{item.value.render()},{item.width}{suffix}}}'
                 return f'%"{item.text}",{item.width}{suffix}%'
             if is_text(item):
                 return '%' + render(item) + '%'
@@ -932,7 +952,15 @@ def dynamic_name(form: Format | str) -> bool:
             return any(map(runtime, value.args))
         return isinstance(value, (Slot, Method, Draw, RandomIndex, StyleRead, CsvText))
 
-    return (isinstance(form, Format) and any(map(runtime, form.fragments))
+    # A second dynamic fragment must not admit padding, even in a nested arm.
+    def padded(value):
+        if isinstance(value, PaddedInteger):
+            return True
+        if isinstance(value, tuple):
+            return any(map(padded, value))
+        return is_dataclass(value) and any(padded(getattr(value, f.name)) for f in fields(value))
+
+    return (isinstance(form, Format) and any(map(runtime, form.fragments)) and not padded(form)
             and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
 
 
@@ -960,7 +988,7 @@ def calls(value):
     elif isinstance(value, DataGroups):
         yield from calls(value.dest)
         yield from calls(value.groups)
-    elif isinstance(value, FormMethod):
+    elif isinstance(value, (FormMethod, FormCall)):
         yield from calls(value.form)
         yield from calls(value.args)
     elif isinstance(value, RemoveArray):
@@ -977,7 +1005,7 @@ def calls(value):
         yield from calls(value.start)
         yield from calls(value.limit)
         yield from calls(value.step)
-    elif isinstance(value, (Store, Fill, TextStore)):
+    elif isinstance(value, (Store, Fill, TextStore, PaddedInteger)):
         yield from calls(value.value)
     elif isinstance(value, Format):
         for part in value.fragments:
@@ -1055,6 +1083,18 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
     return ConditionalText(test, yes, no), end
 
 
+def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedInteger:
+    # Split only outer commas: a nested method's arguments belong to the value.
+    args = arguments(',' + body) if symbols and symbols.native and ',' in body else (body,)
+    value = expression(args[0], symbols)
+    if len(args) == 1:
+        return value
+    if (not isinstance(value, Slot) or len(args) > 3 or not NUMBER.fullmatch(args[1])
+            or int(args[1]) > 4096 or (len(args) == 3 and args[2] not in ('LEFT', 'RIGHT'))):
+        raise Unsupported('format-mode')
+    return PaddedInteger(value, int(args[1]), args[2] if len(args) == 3 else None)
+
+
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
@@ -1067,7 +1107,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
     # SP_SET trims only the outer literal buffers after decoding escapes,
     # before interpolation. A folded UNICODE space is still interpolated.
     protected = 0
-    parts: list[str | Operand | PaddedLiteral | ConditionalText] = []
+    parts: list[str | Operand | PaddedLiteral | PaddedInteger | ConditionalText] = []
     literal: list[str] = []
     pos = 0
     while pos < len(text):
@@ -1118,7 +1158,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                 literal.clear()
                 protected = 0
             if char == '{':
-                parts.append(expression(body, symbols))
+                parts.append(_integer_field(body, symbols))
             elif (padded := _PADDED.fullmatch(body)):
                 if (int(padded[2]) > 4096 or not padded[1].isprintable()
                         or any(ord(c) > 0xffff for c in padded[1])):

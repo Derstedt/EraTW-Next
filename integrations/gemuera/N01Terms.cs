@@ -102,11 +102,19 @@ namespace MinorShift.Emuera.GameProc
                 if (i.GetProperty("type").ValueEquals("KeywordIndex"))
                 {
                     Typed(i, "KeywordIndex", "value");
-                    Require(bank == "EQUIP" && position == 1, "keyword dimension");
+                    var code = (bank, position) switch {
+                        ("FLAG", 0) => VariableCode.FLAG,
+                        ("EQUIP", 1) => VariableCode.EQUIP,
+                        ("TALENT", 1) => VariableCode.TALENT,
+                        ("CFLAG", 1) => VariableCode.CFLAG,
+                        ("BASE", 1) => VariableCode.BASE,
+                        ("MAXBASE", 1) => VariableCode.MAXBASE,
+                        _ => throw Reject("keyword dimension")
+                    };
                     var key = Slot(expr);
                     Require(key.IsString, "keyword type");
                     // Preserve the host's runtime lookup and errors for empty or unknown names.
-                    return new VariableStrArgTerm(VariableCode.EQUIP, key, position, bank);
+                    return new VariableStrArgTerm(code, key, position, bank);
                 }
                 Typed(i, "Index", "value");
                 return Integer(expr);
@@ -154,7 +162,7 @@ namespace MinorShift.Emuera.GameProc
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
-            "GETDEFCOLOR", "GETFONT", "TOUPPER", "CHARATU", "STRLENSU",
+            "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "CSVEXP", "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM"
         };
 
@@ -180,7 +188,7 @@ namespace MinorShift.Emuera.GameProc
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
             Require(name != "GETNUM" && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "LINEISEMPTY";
+            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY";
             var args = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1).Select(Operand).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
@@ -292,18 +300,30 @@ namespace MinorShift.Emuera.GameProc
                 return StrForm.NativeConditional(Integer(part.GetProperty("test")),
                     Form(part.GetProperty("yes")), Form(part.GetProperty("no")));
             }
+            if (kind == "PaddedInteger")
+            {
+                Typed(part, kind, "value", "width", "align");
+                var slot = Slot(part.GetProperty("value"));
+                Require(slot.IsInteger, "padded integer slot");
+                return PaddedPart(part, slot);
+            }
             if (kind != "PaddedLiteral") return StrForm.NativePart(Operand(part));
             Typed(part, "PaddedLiteral", "text", "width", "align");
             string text = Text(part.GetProperty("text"));
             Require(text.All(c => c == ' ' || (c is not ('"' or '\\' or '%' or '{' or '}' or '[' or ']') && !char.IsSeparator(c)
                 && char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format
                     or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned))), "padded text");
+            return PaddedPart(part, new SingleTerm(text));
+        }
+
+        private static IOperandTerm PaddedPart(J part, IOperandTerm value)
+        {
             int width = Number(part.GetProperty("width"), 4096);
             J align = part.GetProperty("align");
             string direction = Nil(align) ? null : Text(align);
             Require(direction is null or "LEFT" or "RIGHT", "padding alignment");
-            // Native formatPercent uses a non-null third operand for LEFT, not a boolean.
-            return StrForm.NativePart(new SingleTerm(text), new SingleTerm(width), direction == "LEFT" ? new SingleTerm(1) : null);
+            // Both native formatters use a non-null third operand for LEFT, not a boolean.
+            return StrForm.NativePart(value, new SingleTerm(width), direction == "LEFT" ? new SingleTerm(1) : null);
         }
 
         private IOperandTerm Form(J x)

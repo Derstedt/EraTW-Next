@@ -9,14 +9,14 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    Button, CopyArray, DataGroups, Expr, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    Button, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 23
-COMPILER = 'n01.34'
+IR_VERSION = 24
+COMPILER = 'n01.35'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -87,7 +87,7 @@ class BitWrite(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal | GetNum | Slot, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -151,16 +151,18 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
 FORM_OUTPUT = {'PRINTFORM' + suffix: 'format-' + suffix.lower()
                for suffix in ('C', 'LC', 'CK', 'LCK', 'CD', 'LCD', 'K', 'KL', 'KW')}
 FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
+FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
 DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
 PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys()
-                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP'})
+                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
-OUTPUT_WORDS.update({'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
+OUTPUT_WORDS.update({'debug-format-line': '调试插值行', 'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
+AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW'})
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
@@ -274,8 +276,8 @@ class _PrintData:
         return None
 
 
-def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum, ...]:
-    values: list[int | Inclusive | CaseTest | Literal | GetNum] = []
+def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive | CaseTest | Literal | GetNum | Slot, ...]:
+    values: list[int | Inclusive | CaseTest | Literal | GetNum | Slot] = []
     # ReduceCaseExpressions stops at EOL after consuming the last separator.
     if symbols.native:
         arg = arg.removesuffix(',')
@@ -285,6 +287,15 @@ def case_values(arg: str, text: bool, symbols: Symbols) -> tuple[int | Inclusive
             if not QUOTED.fullmatch(item):
                 raise Unsupported('case-value')
             values.append(Literal(item[1:-1]))
+            continue
+        # A shared cell is read when this arm is tested, regardless of persistence.
+        if symbols.native and symbols.headers_known and (decl := symbols.shared.get(item.partition(':')[0])):
+            if decl.kind != 'int' or decl.chara or decl.second is not None:
+                raise Unsupported('case-value')
+            cell = slot(item, symbols)
+            if len(cell.indices) != 1 or type(cell.indices[0]) is not int:
+                raise Unsupported('case-value')
+            values.append(cell)
             continue
         if symbols.native and re.match(r'GETNUM[ \t]*\(', item):
             term = expression(item, symbols)
@@ -315,7 +326,7 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     return expression(item, symbols, actual=True)
 
 
-def _form_method(arg: str, symbols: Symbols) -> FormMethod:
+def _form_parts(arg: str, symbols: Symbols) -> tuple[Format, str]:
     # Only an unquoted delimiter outside an interpolation begins the arguments.
     pos = 0
     while pos < len(arg) and arg[pos] not in '(,':
@@ -329,7 +340,12 @@ def _form_method(arg: str, symbols: Symbols) -> FormMethod:
     form = formatted(arg[:pos].rstrip(' \t'), symbols)
     if not dynamic_name(form):
         raise Unsupported('method-form')
-    args = tuple(call_value(item, symbols) for item in arguments(arg[pos:]))
+    return form, arg[pos:]
+
+
+def _form_method(arg: str, symbols: Symbols) -> FormMethod:
+    form, tail = _form_parts(arg, symbols)
+    args = tuple(call_value(item, symbols) for item in arguments(tail))
     if len(args) > 256:
         raise Invalid('arity')
     return FormMethod(form, args)
@@ -418,7 +434,7 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     jumps: dict[int, int] = {}
     for i, op in enumerate(ops):
         kind = op.kind
-        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form'):
+        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args'):
             return None  # never capture an existing loop transfer
         if kind in ('if', 'if-flag', 'select'):
             openings.append(i)
@@ -477,7 +493,7 @@ def _forward_ops(ops: list[Op]) -> list[Op] | None:
     depth = 0
     for op in ops:
         kind = op.kind
-        if kind in LOOPS or kind in ('try-catch-form', 'break', 'continue'):
+        if kind in LOOPS or kind in ('try-catch-form', 'try-catch-form-args', 'break', 'continue'):
             return None
         if kind == 'local-label':
             if depth or op.value.casefold() in folded:
@@ -533,7 +549,7 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
     jumps = []
     for i, op in enumerate(ops):
         kind = op.kind
-        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'forward'):
+        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args', 'forward'):
             return None  # never capture another transfer
         if kind in ('if', 'if-flag', 'select'):
             stack.append((i, i))
@@ -658,12 +674,12 @@ def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
 
 # A verified CSV substitution is an explicit native rule, not a guess about
 # UseRenameFile. Never splice names or rewrite headers, text or comments.
-_NUMERIC_REF = re.compile(r'(?<=[ \t(=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t)=<>!&|+*/%:-])')
+_NUMERIC_REF = re.compile(r'(?<=[ \t(,=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
 
 
 def _numeric_condition(line: str, symbols: Symbols) -> str:
     if (not symbols.native or not symbols.numeric_renames or not symbols.headers_known
-            or not re.match(r'(?:IF|ELSEIF|SIF)[ \t]', line, re.ASCII | re.I)
+            or not re.match(r'(?:IF|ELSEIF|SIF|CASE)[ \t]', line, re.ASCII | re.I)
             or any(c in line for c in (';', '"', '\\'))):
         return line
     return _NUMERIC_REF.sub(lambda m: symbols.numeric_renames.get(m[1], m[0]), line)
@@ -851,7 +867,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
         if transfer:
             structured = None
-            if not errors:
+            if not errors and not any(op.kind == 'debug-if' for op in ops):
                 if symbols.native:
                     structured = _forward_ops(ops)
                 if structured is None and not author:
@@ -983,6 +999,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
+        if symbols.native and key in ('[IF_DEBUG]', '[ENDIF]'):
+            # A preprocessor section cannot split a SIF, an arm, a data list,
+            # a declaration or a local jump. Keep a distinct runtime guard.
+            if single or arg.strip() or transfer:
+                raise Invalid('debug-boundary')
+            if key == '[IF_DEBUG]':
+                if blocks:
+                    raise Invalid('debug-boundary')
+                blocks.append(Block('debug', at))
+                kind = 'debug-if'
+            else:
+                if not top or top.kind != 'debug':
+                    raise Invalid('debug-boundary')
+                blocks.pop()
+                kind = 'debug-end'
+            if not errors:
+                ops.append(Op(kind, None, at))
+            return
         if symbols.native and key in DATA_OUTPUT:
             if method or single:
                 raise Unsupported('print-data-header')
@@ -991,6 +1025,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             data_block = _PrintData(DATA_OUTPUT[key], at, dest)
             return
         if symbols.native and key in FORM_OUTPUT:
+            if not author and key == 'DEBUGPRINTFORML':
+                # Unlike PRINT, DEBUG_FUNC calls SkipWhiteSpace before FORM_STR.
+                # Native rules adopt ff3ce7e's SystemAllowFullSpace default.
+                arg = arg.lstrip(' \t\u3000')
+                if arg.startswith((';!;', ';#;')):
+                    raise Unsupported('debug-separator')
+                if arg.startswith(';'):
+                    arg = ''
             if method and key == 'PRINTFORMKW':
                 raise Invalid('unsafe-method')
             if not errors:
@@ -1063,18 +1105,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if key in FORM_TRANSFERS or catching:
             fixed = None if author or catching else fixed_target(arg)
             if not fixed:
-                if symbols.native and (key == 'TRYCALLFORM' or catching) and arg and '\\' not in arg:
-                    # Literal fragments must be identifier pieces. A top-level comma,
-                    # subname or argument list cannot be consumed as part of the name.
+                if symbols.native and (key == 'TRYCALLFORM' or catching) and arg:
                     try:
-                        form = formatted(arg, symbols)
+                        form, tail = _form_parts(arg, symbols)
                     except Unsupported:
                         form = None
-                    if dynamic_name(form):
+                    if form is not None:
+                        kind = 'try-catch-form' if catching else 'try-form'
+                        value = form
+                        if tail:
+                            items = arguments(tail)
+                            if not 1 <= len(items) <= 256:
+                                raise Invalid('arity')
+                            value = FormCall(form, tuple(call_value(item, symbols) for item in items))
+                            kind += '-args'
                         if catching:
                             blocks.append(Block('try-catch', at))
                         if not errors:
-                            ops.append(Op('try-catch-form' if catching else 'try-form', form, at))
+                            ops.append(Op(kind, value, at))
                         return
                 reject('dynamic', at, State.LEGACY if arg and not author else State.BLOCKED)
                 return
@@ -1194,6 +1242,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('FONTBOLD', 'FONTITALIC') and not arg:
             # These modify the current style, which may come from a caller.
             op = Op('add-bold' if key == 'FONTBOLD' else 'add-italic', None, at)
+        elif symbols.native and key == 'REDRAW':
+            op = Op('redraw', expression(arg, symbols), at)
         elif symbols.native and key == 'SKIPDISP':
             op = Op('skip-display', expression(arg, symbols), at)
         elif key == 'CLEARLINE':
@@ -1436,6 +1486,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
+                if any(block.kind == 'debug' for block in blocks):
+                    reject('debug-boundary', at)
                 pure_body = False
                 if skip:
                     reject('nested-skip', at)
@@ -1457,8 +1509,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not line or line.startswith(';'):
             continue
         if (line.startswith('场景 ') if author else line.startswith('@')):
+            crossed_debug = any(block.kind == 'debug' for block in blocks)
             if name or errors:
                 finish()
+            if crossed_debug:
+                reject('debug-boundary', at)
             signature = pending = ()
             header = at
             pure_body = True

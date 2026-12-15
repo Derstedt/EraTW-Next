@@ -18,6 +18,73 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0135_debug_and_bound_try_forms(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        (source / 'CSV').mkdir()
+        (source / 'CSV/_Rename.csv').write_bytes(b'2,Dawn\n3,Noon')
+        (source / 'limits.erh').write_bytes(b'#DIM CONST Frost = -3')
+        entry = source / 'garden.erb'
+        script = ('@SYSTEM_TITLE\nLOCAL = CURRENTREDRAW()\nREDRAW 1\n'
+                  '[IF_DEBUG]\nIF GROUPMATCH(ARG,[[Dawn]],[[Noon]])\n'
+                  'DEBUGPRINTFORML  \u3000 note;{Signal(2)}\nELSE\nDEBUGPRINTFORML plain\nENDIF\n[ENDIF]\n'
+                  'TRYCALLFORM Petal{Signal(1)}(Signal(3), "east,west")\n'
+                  'TRYCCALLFORM Petal{TARGET}, TARGET, "blue"\nCATCH\nREDRAW LOCAL\nENDCATCH\n'
+                  'TRYCALLFORM Empty{ARG}\nTRYCALLFORM Missing{ARG}(RAND:4)\n'
+                  '@Petal1(ARG,ARGS,ARG:1=3)\nRETURN ARG\n@Petal2(ARG,ARGS,ARG:1=5)\nRETURN ARG\n'
+                  '@Signal(ARG,ARG:1=7)\n#FUNCTION\nRETURNF ARG\n'
+                  '@Wind\nSELECTCASE ARG\nCASE [[Dawn]], Frost\nRETURN Frost\nENDSELECT\n'
+                  'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
+        entry.write_text(script, encoding='utf-8')
+        packet = json.loads(compile_pack(source, profile=profile))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.35', 24))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
+                         'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
+                         'catch', 'redraw', 'end-catch', 'try-form', 'try-form-args'])
+        self.assertEqual(ops[0]['value']['value'], dict(type='Builtin', name='CURRENTREDRAW', args=[]))
+        self.assertIsNone(ops[2]['value'])
+        self.assertIsNone(ops[8]['value'])
+        self.assertEqual(ops[3]['value']['args'][1:], [2, 3])
+        self.assertEqual(ops[4]['value']['fragments'][0], 'note;')
+        self.assertEqual(ops[6]['value'], 'plain')
+        value = ops[9]['value']
+        self.assertEqual((value['type'], len(value['args'])), ('FormCall', 2))
+        self.assertEqual(value['form']['fragments'][1]['args'], [1, 7])
+        self.assertEqual(value['args'][0]['args'], [3, 7])
+        self.assertEqual(value['args'][1]['text'], 'east,west')
+        self.assertEqual(ops[-1]['value']['args'][0]['type'], 'Draw')
+        self.assertEqual(packet['units'][-1]['ops'][1]['value'], [2, -3])
+        self.assertEqual(packet['units'][-1]['ops'][2]['value'], dict(type='Expr', op='-', args=[3]))
+        store, ret = packet['units'][-1]['ops'][-2:]
+        for slot in (store['value']['dest'], store['value']['value'], ret['value']):
+            self.assertEqual(slot['indices'][-1], dict(type='KeywordIndex', value=dict(type='Slot', bank='ARGS', indices=[0])))
+        build = Session().build(source, profile)
+        (draft / 'garden.story').write_text(build.draft(entry.name), encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))
+        for a, b in zip(packet['units'], other['units'], strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        self.assertTrue(Session().build(source).files[entry.name][0].issues)
+        for bad in ('SIF 1\n[IF_DEBUG]\nWAIT\n[ENDIF]', '[IF_DEBUG]\nSIF 1\n[ENDIF]\nWAIT',
+                    '[IF_DEBUG]\nIF 1\n[ENDIF]\nENDIF', '[IF_DEBUG]\n[ELSE]\n[ENDIF]',
+                    '[IF_DEBUG]\n$Here\n[ENDIF]\nGOTO Here', '[IF_DEBUG]\n@Hidden\nWAIT\n[ENDIF]',
+                    '[IF_DEBUG]\n[SKIPSTART]\nWAIT\n[SKIPEND]\n[ENDIF]', 'DEBUGPRINTFORML;lost',
+                    'REDRAW;1', 'REDRAW "bad"', 'REDRAW CURRENTREDRAW(1)',
+                    'RETURN TALENT:(ARGS):1', 'RETURN CFLAG:TARGET:(ARGS + ARGS)',
+                    'TRYCALLFORM Leaf{ARG}(1,,2)', 'TRYCCALLFORM Leaf{ARG}(1)\nCATCH',
+                    'SIF GROUPMATCH(ARG,[[Dawn]],[[Unknown]])\nWAIT'):
+            entry.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+        for target, code in (('@Petal2(ARG)\nWAIT', 'arity'), ('@Petal2(ARG,ARG:1)\nWAIT', 'argument-type'),
+                             ('@Petal2(ARG,ARGS)\nUNKNOWN', 'callee'), ('@Petal2(ARG,ARGS)\nWAIT\n@petal2\nWAIT', 'dynamic-coverage')):
+            entry.write_text('@SYSTEM_TITLE\nTRYCALLFORM Petal{ARG}(1, "ok")\n@Petal1(ARG,ARGS)\nWAIT\n'
+                             + target, encoding='utf-8')
+            unit = Session().build(source, profile).files[entry.name][0]
+            self.assertIn(code, {issue.code for issue in unit.issues})
+
     def test_n0134_character_shared_and_exact_constant(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -205,7 +272,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.34', 23))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.35', 24))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -329,7 +396,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.34', 23))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.35', 24))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -373,7 +440,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.34', 23))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.35', 24))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -901,7 +968,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.34', 23))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.35', 24))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

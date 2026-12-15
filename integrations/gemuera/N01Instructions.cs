@@ -46,13 +46,51 @@ internal sealed partial class ErbLoader
             "Choice" => Dynamic(part.GetProperty("test")) || Dynamic(part.GetProperty("yes")) || Dynamic(part.GetProperty("no")),
             _ => false
         };
+        // A valid dynamic fragment must not hide a padded integer elsewhere in the name,
+        // including in conditional arms or nested method arguments.
+        static bool HasPaddedInteger(J part) => part.ValueKind switch {
+            JsonValueKind.Array => part.EnumerateArray().Any(HasPaddedInteger),
+            JsonValueKind.Object => part.GetProperty("type").ValueEquals("PaddedInteger")
+                || part.EnumerateObject().Any(field => HasPaddedInteger(field.Value)),
+            _ => false
+        };
+        Require(!HasPaddedInteger(value), "padded dynamic name");
         var name = Form(value);
         Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
         return (StrFormTerm)name;
     }
 
-    private SpCallArgment TryForm(J value) =>
-        new SpCallArgment(DynamicName(value), Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+    // Native TRY can silently ignore surplus arguments or catch a conversion error as a miss.
+    // Check a known package target before dispatch, without reading any argument values.
+    private sealed class PackageTryName(StrFormTerm form, IOperandTerm[] args) : IOperandTerm(EraType.String)
+    {
+        public override string GetStrValue(ExpressionMediator exm)
+        {
+            string name = form.GetStrValue(exm);
+            // LoadN01 requires an empty dictionary, and lazy ERB resolution is disabled in this mode.
+            // Match CALL's own case policy, leaving genuine misses to its native CATCH transfer.
+            var target = GlobalStatic.LabelDictionary.GetNonEventLabel(Config.ICFunction ? name.ToUpper() : name);
+            if (target != null)
+            {
+                if (target.IsMethod || target.IsError || args.Length > target.Arg.Length)
+                    throw new CodeEE("N01 TRY: invalid procedure or arity");
+                for (int i = 0; i < args.Length; i++)
+                    if (args[i].GetEraType() != target.Arg[i].GetEraType())
+                        throw new CodeEE("N01 TRY: argument type mismatch");
+            }
+            return name;
+        }
+    }
+
+    private SpCallArgment TryForm(J value, bool withArgs)
+    {
+        if (!withArgs) return new SpCallArgment(DynamicName(value), Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
+        Typed(value, "FormCall", "form", "args");
+        var form = DynamicName(value.GetProperty("form"));
+        var args = Items(value.GetProperty("args"), 256, 1).Select(Operand).ToArray();
+        // ConvertArg supplies trailing defaults from the resolved label; IntoFunction evaluates the terms.
+        return new SpCallArgment(new PackageTryName(form, args), Array.Empty<IOperandTerm>(), args);
+    }
 
     // CALLFORMF normally folds case, may convert integers to strings and can ignore extra
     // arguments. Check identity and signature before that lookup, without evaluating actuals.
@@ -184,6 +222,15 @@ internal sealed partial class ErbLoader
         if (!numeric) return new CaseExpression { LeftTerm = Literal(v) };
         if (v.ValueKind == JsonValueKind.Number) return new CaseExpression { LeftTerm = new SingleTerm(v.GetInt64()) };
         if (v.GetProperty("type").ValueEquals("GetNum")) return new CaseExpression { LeftTerm = GetNum(v) };
+        if (v.GetProperty("type").ValueEquals("Slot"))
+        {
+            Require(sharedNames.Contains(Id(v.GetProperty("bank")))
+                    && Items(v.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number, "case slot");
+            var item = Slot(v);
+            Require(item.IsInteger && item.Identifier is { IsArray1D: true, IsCharacterData: false }, "case slot type");
+            // Only the index is fixed. SELECTCASE must read the current cell on each visit.
+            return new CaseExpression { LeftTerm = item };
+        }
         if (Text(v.GetProperty("type")) == "Inclusive")
         {
             Typed(v, "Inclusive", "low", "high");
@@ -215,7 +262,7 @@ internal sealed partial class ErbLoader
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
         HashSet<int> targets = null;
-        bool hasLoopOrCatch = false;
+        bool forbidForward = false;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -227,10 +274,11 @@ internal sealed partial class ErbLoader
             var top = blocks.Count == 0 ? null : blocks.Peek();
             Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
             if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
-            if (kind is "for" or "repeat" or "do" or "while" or "try-catch-form") hasLoopOrCatch = true;
+            if (kind is "for" or "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args")
+                forbidForward = true;
             if (targets?.Contains(index) == true)
             {
-                Require(top == null && kind is not ("if" or "if-flag" or "select" or "forward" or "newline" or "fallthrough"),
+                Require(top == null && kind is not ("if" or "if-flag" or "debug-if" or "select" or "forward" or "newline" or "fallthrough"),
                         "forward destination");
                 // JumpTo advances to the next line. Put a native local label immediately before the target.
                 var anchor = new GotoLabelLine(pos, Anchor(index)) { ParentLabelLine = label };
@@ -303,6 +351,16 @@ internal sealed partial class ErbLoader
                     Require(Nil(v)); Emit(kind == "input-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null)); break;
                 case "wait": Emit("WAIT"); break;
                 case "skip-display": Emit("SKIPDISP", new ExpressionArgument(Integer(v))); break;
+                case "redraw": Emit("REDRAW", new ExpressionArgument(Integer(v))); break;
+                case "debug-format-line": Emit("DEBUGPRINTFORML", new ExpressionArgument(Form(v))); break;
+                case "debug-if":
+                    // Keep a distinct scope so an ordinary ELSE/ENDIF cannot close a debug section.
+                    Require(top == null && Nil(v), "debug boundary");
+                    blocks.Push(new Scope(kind));
+                    Emit("IF", new ExpressionArgument(new SingleTerm(Program.DebugMode ? 1 : 0))); break;
+                case "debug-end":
+                    Require(top?.Kind == "debug-if", "debug pair");
+                    blocks.Pop(); Emit("ENDIF"); break;
                 case "save":
                     Require(v.GetArrayLength() == 2 && Text(v[1]).IndexOfAny(new[] { '\r', '\n' }) < 0, "save note");
                     Emit("SAVEDATA", new SpSaveDataArgument(new SingleTerm(Number(v[0], 9)), new SingleTerm(Text(v[1])))); break;
@@ -353,9 +411,11 @@ internal sealed partial class ErbLoader
                     var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
                     Emit("CALLF", new SpCallFArgment(new SingleTerm(method.LabelName), Array.Empty<IOperandTerm>(), actuals)
                         { IsConst = true, ConstStr = method.LabelName }); break;
-                case "try-form": Emit("TRYCALLFORM", TryForm(v)); break;
-                case "try-catch-form":
-                    blocks.Push(new Scope(kind)); Emit("TRYCCALLFORM", TryForm(v)); break;
+                case "try-form": case "try-form-args":
+                    Emit("TRYCALLFORM", TryForm(v, kind == "try-form-args")); break;
+                case "try-catch-form": case "try-catch-form-args":
+                    blocks.Push(new Scope("try-catch-form"));
+                    Emit("TRYCCALLFORM", TryForm(v, kind == "try-catch-form-args")); break;
                 case "catch":
                     Require(top?.Kind == "try-catch-form" && !top.Fallback, "catch pair");
                     top.Fallback = true; Emit("CATCH"); break;
@@ -412,7 +472,7 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
-        Require(targets == null || !hasLoopOrCatch, "forward in loop or catch procedure");
+        Require(targets == null || !forbidForward, "forward in loop, catch or debug procedure");
         Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);
     }

@@ -50,6 +50,33 @@ RETURNF "z"
 
 
 class NativeFormatTests(unittest.TestCase):
+    def test_live_case_and_padded_slots(self):
+        from tools.n01.compiler import case_values
+        from tools.n01.terms import dynamic_name
+
+        header = b'#DIM SAVEDATA TideMark, 2'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tide.erh').write_bytes(header)
+            (root / 'tide.erb').write_bytes(b'@SYSTEM_TITLE\nSELECTCASE ARG\nCASE TideMark:1\n'
+                b'PRINTFORM {DAY,3}|{BASE:ARG:ARGS,3,RIGHT}|{MAXBASE:ARG:(ARGS:1),0,LEFT}\nENDSELECT')
+            ops = json.loads(compile_pack(root, profile=Profile.native_rules()))['units'][0]['ops']
+            self.assertEqual(ops[1]['value'], [dict(type='Slot', bank='TideMark', indices=[1])])
+            parts = ops[2]['value']['fragments'][::2]
+            self.assertEqual([(p['type'], p['value']['bank'], p['width'], p['align']) for p in parts],
+                             [('PaddedInteger', 'DAY', 3, None), ('PaddedInteger', 'BASE', 3, 'RIGHT'),
+                              ('PaddedInteger', 'MAXBASE', 0, 'LEFT')])
+            self.assertEqual([p['value']['indices'][1]['type'] for p in parts[1:]], ['KeywordIndex'] * 2)
+        symbols = Symbols(native=True)
+        symbols.header('tide.erh', header, strict=True)
+        self.assertFalse(dynamic_name(formatted('Tide{ARG}{DAY,3}', symbols)))
+        for bad in ('{DAY,ARG}', '{DAY,4097}', '{DAY+1,3}', '{BASE:ARGS:0}', '{MAXBASE:0:("")}'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                formatted(bad, symbols)
+        for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark', '0 TO TideMark'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                case_values(bad, False, symbols)
+
     def test_native_repetition_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -137,7 +137,7 @@ class NarrativeTests(unittest.TestCase):
                        '@Score(ARG)\n#FUNCTION\nRETURNF ARG\n@score\nWAIT'):
             self.write('b.erb', target)
             self.assertFalse(self.session.build(self.root, native).files['a.erb'][0].ops, target)
-        for i, statement in enumerate(('TRYCALLFORM Child{ARG}, 1', 'TRYCALLFORM Child{ARG}()',
+        for i, statement in enumerate(('TRYCALLFORM Child{ARG},,1', 'TRYCALLFORM Child{ARG}()',
                                        'TRYCALLFORM Child{1+1}', 'RETURN RAND:0',
                                        'PRINTFORM %CSVCSTR(1,2147483648)%', 'PRINTFORM %CSVCSTR(1,ARG)%')):
             self.write(f'bad/{i}.erb', f'@Bad{i}\n{statement}')

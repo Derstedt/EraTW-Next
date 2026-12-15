@@ -18,7 +18,7 @@ from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormMethod, GetNum, Invalid, Literal, Method,
+from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormCall, FormMethod, GetNum, Invalid, Literal, Method,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
 
@@ -178,13 +178,13 @@ class Build:
         if not group or path in self.inert or any(u.state != State.GENERATED for u in group):
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
-        simple = {'catch': '捕获', 'end-catch': '结束捕获',
+        simple = {'debug-if': '调试开始', 'debug-end': '调试结束', 'catch': '捕获', 'end-catch': '结束捕获',
                   'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
-        terms = {'skip-display': '跳过显示', 'set-font': '设置字体',
+        terms = {'redraw': '重绘', 'skip-display': '跳过显示', 'set-font': '设置字体',
                  'print-string': '输出字符串', 'print-string-line': '输出字符串行',
                  'print-string-wait': '输出字符串等待', 'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
                  'load': '读档', 'return-method': '方法返回', 'return-text-method': '方法返回', 'while': '当', 'loop': '循环若',
@@ -236,9 +236,11 @@ class Build:
                 elif op.kind in ('try-form', 'try-catch-form'):
                     word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
                     lines.append(word + ' ' + value.render())
-                elif isinstance(value, FormMethod):
+                elif isinstance(value, (FormMethod, FormCall)):
+                    word = {'call-form-method': '插值执行方法', 'try-form-args': '尝试插值调用',
+                            'try-catch-form-args': '捕获插值调用'}[op.kind]
                     args = ', '.join(map(render, value.args))
-                    lines.append(f'插值执行方法 {value.form.render()}({args})')
+                    lines.append(f'{word} {value.form.render()}({args})')
                 elif isinstance(value, RemoveArray):
                     lines.append(f'移除数组段 {value.bank}, {render(value.start)}, {render(value.count)}')
                 elif op.kind == 'throw':
@@ -289,7 +291,7 @@ class Build:
                     word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
                     lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
                 elif op.kind == 'case':
-                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, (Literal, GetNum)) else str(v) for v in value))
+                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, (Literal, GetNum, Slot)) else str(v) for v in value))
                 elif op.kind in terms:
                     text = render(value)
                     if (self.profile.adapted and op.kind in ('if', 'elseif') and isinstance(value, Expr)
@@ -484,7 +486,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             fail(loc, Issue('dynamic-coverage', op.at))
             return
         method = isinstance(op.value, FormMethod)
-        template = _template(op.value.form if method else op.value)
+        has_args = isinstance(op.value, (FormMethod, FormCall))
+        template = _template(op.value.form if has_args else op.value)
         if template not in templates:
             templates[template] = tuple(_candidates(template, index_names))
         candidates = templates[template]
@@ -527,7 +530,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # as ordinary calls. Do not turn a blocked match into a TRY miss.
             if not target.issues:
                 try:
-                    Call(name, op.value.args if method else ()).values_for(target.params)
+                    # Check every possible signature without adding defaults to
+                    # the IR: only the selected target can supply its defaults.
+                    Call(name, op.value.args if has_args else ()).values_for(target.params)
                 except Invalid as exc:
                     fail(loc, Issue(str(exc), op.at, via=(dest, i)))
                     return
@@ -542,7 +547,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 fail(loc, Issue('invalid-placeholder', unit.header))
             tails = {}
             for op in unit.ops:
-                if op.kind in ('try-form', 'try-catch-form', 'call-form-method'):
+                if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
+                               'call-form-method'):
                     link_form(loc, op)
                 for call in calls(op.value):
                     targets = names.get(call.name, [])
