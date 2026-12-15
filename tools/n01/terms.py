@@ -1,0 +1,520 @@
+"""Typed IR operands for the closed N01 subset. No evaluation or host lookup."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from .symbols import Symbols
+
+
+class Unsupported(ValueError):
+    """Outside this dialect. Only fixed category names may be reported."""
+
+
+class Invalid(ValueError):
+    """Malformed within the supported subset."""
+
+
+# VariableCode + VariableParser: LOCAL and ARG are function-relative arrays,
+# not fresh call-frame temporaries. An omitted character owner requires explicit dialect evidence.
+ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT DAY TIME MONEY '
+                   'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL UP DOWN PALAMLV EXPLV EJAC '
+                   'NOITEM LOSEBASE ITEMSALES PBAND BOUGHT'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP '
+                        'SOURCE EX JUEL STAIN GOTJUEL NOWEX DOWNBASE CUP CDOWN'.split())
+NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
+STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME '
+                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME'.split())
+# ConstantData.GetKeywordDictionary reuses tables, not necessarily dimensions.
+KEYWORDS = {
+    'UP': 'PALAM', 'DOWN': 'PALAM', 'JUEL': 'PALAM', 'GOTJUEL': 'PALAM',
+    'CUP': 'PALAM', 'CDOWN': 'PALAM', 'LOSEBASE': 'BASE', 'MAXBASE': 'BASE',
+    'DOWNBASE': 'BASE', 'NOWEX': 'EX', 'ITEMSALES': 'ITEM', 'TRAINNAME': 'TRAIN',
+}
+READONLY = frozenset('CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO'.split())
+NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
+NAME = re.compile(r'[^\W\d]\w*')
+# From OperatorCode's priority mask; equal priority reduces left-to-right.
+LEVEL = {op: level for level, group in enumerate((
+    '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
+QUOTED = re.compile(r'"[^"\\\r\n]*"')
+TOKEN = re.compile(QUOTED.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+
+
+class Index(NamedTuple):
+    # Parentheses give the index a new expression scope (including nested colons).
+    value: Operand
+
+    def __str__(self) -> str:
+        return '(' + render(self.value) + ')'
+
+
+class Slot(NamedTuple):
+    bank: str
+    indices: tuple[int | str | Index, ...]
+
+    def render(self) -> str:
+        return ':'.join((self.bank, *map(str, self.indices)))
+
+
+@dataclass(frozen=True, slots=True)
+class Expr:
+    op: str
+    args: tuple[Operand, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Draw:
+    # Preserve exactly one draw at this position; do not sample or fold it.
+    bound: int
+    modulo: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Method:
+    name: str
+    args: tuple[Operand, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Literal:
+    text: str
+
+
+Operand = int | Slot | Expr | Draw | Method | Literal
+
+
+def is_text(value: Operand) -> bool:
+    return isinstance(value, Literal) or (isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+
+
+class Parameter(NamedTuple):
+    dest: Slot
+    default: int | Literal
+
+    def render(self) -> str:
+        return f'{self.dest.render()} = {render(self.default)}'
+
+
+
+def render(value: Operand) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Literal):
+        return '"' + value.text + '"'
+    if isinstance(value, Draw):
+        return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
+    if isinstance(value, Method):
+        return value.name + '(' + ', '.join(map(render, value.args)) + ')'
+    if isinstance(value, Slot):
+        return value.render()
+    if len(value.args) == 1:
+        return f'({value.op}{render(value.args[0])})'
+    left, right = value.args
+    return f'({render(left)} {value.op} {render(right)})'
+
+
+def integer_literal(token: str) -> bool:
+    # The host reads the magnitude as Int64 before applying unary minus.
+    digits = token.removeprefix('-')
+    return NUMBER.fullmatch(digits) is not None and int(digits) < 2**63
+
+
+def unsigned(token: str) -> int:
+    if token.startswith('-') or not integer_literal(token):
+        raise Invalid('integer')
+    return int(token)
+
+
+def bank_name(token: str, exact: str | None) -> str:
+    """Do not assume case-insensitive private binding for a parameter."""
+    if exact and (token.upper() == exact.upper() or token.casefold() == exact.casefold()):
+        if token != exact:
+            raise Invalid('private-spelling')
+        return exact
+    return token.upper()
+
+
+def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> Slot:
+    base, *parts = text.split(':')
+    return _resolve_slot(base, parts, symbols, string)
+
+
+def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
+    bank = bank_name(token, symbols.private_parameter if symbols else None)
+    if bank == 'RAND':
+        raise Unsupported('random-policy')
+    # VariableParser inserts TARGET only under the verified permissive policy.
+    character_array = bank in CHAR_ARRAYS or bank == 'CSTR'
+    table = KEYWORDS.get(bank, bank)
+    if (character_array and len(parts) < 2) or (bank in NAMES | {'NO'} and not parts):
+        if symbols is None or symbols.system_no_target is None:
+            raise Unsupported('implicit-target')
+        if symbols.system_no_target:
+            raise Invalid('target-forbidden')
+        parts = ['TARGET', *(parts or ['0'])] if character_array else ['TARGET']
+    ordinary = STRINGS if string else ARRAYS
+    indices: list[int | str | Index] = []
+    for i, part in enumerate(parts):
+        if isinstance(part, Index):
+            indices.append(part)
+            continue
+        key = part.upper()
+        if key in ARRAYS:
+            indices.append(key)
+        elif part.isascii() and part.isdigit():
+            indices.append(unsigned(part))
+        elif symbols and symbols.headers_known and key in symbols.macros:
+            indices.append(symbols.macros[key].number)
+        elif (symbols and symbols.headers_known and i == int(character_array)
+              and key not in symbols.reserved and key not in symbols.private
+              and key not in READONLY | CHAR_ARRAYS | STRINGS | NAMES | {'CSTR', 'NO', 'RAND'}
+              and (table, part) in symbols.names):
+            indices.append(symbols.names[table, part].number)
+        else:
+            raise Unsupported('index')
+    if not string and symbols and bank.upper() in symbols.private:
+        if not indices:
+            indices.append(0)
+        if len(indices) != 1 or not isinstance(indices[0], int) or indices[0] >= symbols.private[bank.upper()]:
+            raise Invalid('private-index')
+        # Identity is relative to the owning Unit, never to the caller.
+        return Slot(bank, tuple(indices))
+    if bank in ordinary:
+        if not indices:
+            indices.append(0)
+        width = 1
+    elif bank in (NAMES if string else {'NO'}):
+        width = 1
+    elif (string and bank == 'CSTR') or (not string and bank in CHAR_ARRAYS):
+        width = 2
+    else:
+        raise Unsupported('symbol')
+    if len(indices) > width:
+        raise Invalid('dimension')
+    if len(indices) < width:
+        raise Unsupported('implicit-target')
+    return Slot(bank, tuple(indices))
+
+
+def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False) -> Operand:
+    """Integer result unless parsing a value argument. Preserve operand order."""
+    tokens = TOKEN.findall(text)
+    if len(tokens) > 128:
+        raise Unsupported('complexity')
+    tokens.append('')
+    pos = 0
+
+    def parse(minimum: int) -> Operand:
+        nonlocal pos
+        token = tokens[pos]
+        if not token or token == ')':
+            raise Invalid('operand')
+        pos += 1
+        left: Operand
+        if token == '(':
+            left = parse(1)
+            if tokens[pos] != ')':
+                raise Invalid('parentheses')
+            pos += 1
+        elif token in ('!', '~', '+', '-'):
+            child = parse(8)
+            if is_text(child):
+                raise Invalid('unary-type')
+            left = Expr(token, (child,))
+        elif QUOTED.fullmatch(token):
+            left = Literal(token[1:-1])
+        elif token.isascii() and token.isdigit():
+            left = unsigned(token)
+        elif NAME.fullmatch(token):
+            key = token.upper()
+            subs: list[str | Index] = []
+            while tokens[pos] == ':':
+                pos += 1
+                if not tokens[pos]:
+                    raise Invalid('index')
+                if tokens[pos] == '(':
+                    pos += 1
+                    value = parse(1)
+                    if tokens[pos] != ')' or is_text(value):
+                        raise Invalid('index-expression')
+                    subs.append(Index(value))
+                else:
+                    subs.append(tokens[pos])
+                pos += 1
+            if subs and key != 'RAND':
+                left = _resolve_slot(token, subs, symbols, key in STRINGS | NAMES | {'CSTR'})
+            elif not subs and tokens[pos] == '(':
+                if not symbols or token.casefold() not in symbols.methods or key in symbols.reserved:
+                    raise Unsupported('function')
+                pos += 1
+                actual = []
+                if tokens[pos] != ')':
+                    while True:
+                        actual.append(parse(1))
+                        if tokens[pos] != ',':
+                            break
+                        pos += 1
+                if tokens[pos] != ')':
+                    raise Invalid('method-arguments')
+                pos += 1
+                left = Method(token.casefold(), tuple(actual))
+            elif key in READONLY:
+                if symbols and (not symbols.headers_known or key in symbols.reserved):
+                    raise Unsupported('scalar-binding')
+                left = Slot(key, ())  # Runtime read only; never legal as a destination.
+            elif key == 'RAND':
+                if symbols is None or symbols.compati_rand is None:
+                    raise Unsupported('random-policy')
+                if len(subs) > 1 or (subs and not isinstance(subs[0], str)):
+                    raise Unsupported('random-bound')
+                bound = unsigned(str(subs[0]) if subs else '0')
+                if symbols.compati_rand:
+                    left = Draw(32768, bound) if bound else 0
+                elif not bound:
+                    raise Invalid('random-bound')
+                else:
+                    left = Draw(bound)
+            elif (symbols and symbols.headers_known and key in symbols.macros
+                    and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
+                left = symbols.macros[key].number
+            else:
+                left = _resolve_slot(token, [], symbols, key in STRINGS | NAMES | {'CSTR'})
+        else:
+            raise Unsupported('operator')
+        while LEVEL.get(tokens[pos], 0) >= minimum:
+            operator = tokens[pos]
+            pos += 1
+            right = parse(LEVEL[operator] + 1)
+            if is_text(left) or is_text(right):
+                if not (is_text(left) and is_text(right)):
+                    raise Invalid('mixed-types')
+                # Ordered string comparisons require SCExpression; equality does not.
+                if operator not in ('==', '!='):
+                    raise Unsupported('string-operator')
+            left = Expr(operator, (left, right))
+        return left
+
+    tree = parse(1)
+    if tokens[pos]:
+        raise Unsupported('trailing')
+    if not actual and is_text(tree):
+        raise Invalid('expected-integer')
+    return tree
+
+
+def strip_comment(line: str) -> str:
+    if '"' not in line:
+        return line.partition(';')[0]
+    quoted = False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            quoted = not quoted
+        elif ch == ';' and not quoted:
+            return line[:i]
+    return line
+
+
+def arguments(text: str) -> tuple[str, ...]:
+    """CALL and label headers support both parenthesized and comma forms."""
+    text = text.strip(' \t')
+    if not text:
+        return ()
+    if text.startswith('(') and text.endswith(')'):
+        text = text[1:-1].strip(' \t')
+        if not text:
+            return ()
+    elif text.startswith(','):
+        text = text[1:]
+    else:
+        raise Unsupported('arguments')
+    # Commas inside a quoted literal or nested call are not separators.
+    depth = start = 0
+    quoted = False
+    items = []
+    for i, ch in enumerate(text):
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth < 0:
+                    raise Invalid('parentheses')
+            elif ch == ',' and depth == 0:
+                items.append(text[start:i].strip(' \t'))
+                start = i + 1
+    if quoted or depth:
+        raise Invalid('argument-boundary')
+    items.append(text[start:].strip(' \t'))
+    if not all(items):
+        raise Invalid('missing-argument')
+    return tuple(items)
+
+
+def parameters(text: str) -> tuple[Parameter, ...]:
+    """Function-relative, fixed index, by value. ErbLoader resolves defaults at load."""
+    params = []
+    seen = set()
+    for item in arguments(text):
+        dest_text, sep, source = item.partition('=')
+        dest_text = dest_text.strip(' \t')
+        match = re.fullmatch(r'(ARGS?)(?::[0-9]+)?', dest_text, re.I | re.ASCII)
+        if not match:
+            raise Unsupported('parameter')
+        string = match[1].upper() == 'ARGS'
+        dest = slot(dest_text, string=string)
+        if dest in seen:
+            raise Invalid('duplicate-parameter')
+        seen.add(dest)
+        source = source.strip(' \t')
+        default: int | Literal
+        if not sep:
+            default = Literal('') if string else 0
+        elif string and QUOTED.fullmatch(source):
+            default = Literal(source[1:-1])
+        elif not string and integer_literal(source):
+            default = int(source)
+        else:
+            raise Invalid('parameter-default')
+        params.append(Parameter(dest, default))
+    return tuple(params)
+
+
+class Counted(NamedTuple):
+    counter: Slot
+    start: Operand
+    limit: Operand
+    step: int
+
+    def render(self) -> str:
+        return ', '.join((self.counter.render(), render(self.start), render(self.limit), str(self.step)))
+
+
+class Call(NamedTuple):
+    name: str
+    args: tuple[Operand, ...]
+
+    def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
+        """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
+        if len(self.args) > len(params):
+            raise Invalid('arity')
+        if any(is_text(value) != is_text(p.dest) for p, value in zip(params, self.args)):
+            raise Invalid('argument-type')
+        return self.args + tuple(p.default for p in params[len(self.args):])
+
+    def render(self) -> str:
+        return self.name + '(' + ', '.join(map(render, self.args)) + ')'
+
+
+class Store(NamedTuple):
+    dest: Slot
+    value: Operand
+    operator: str = '='
+
+    def render(self) -> str:
+        return f'{self.dest.render()} {self.operator} {render(self.value)}'
+
+
+class Fill(NamedTuple):
+    bank: str
+    value: Operand
+
+    def render(self) -> str:
+        return f'{self.bank}, {render(self.value)}'
+
+
+class Format(NamedTuple):
+    fragments: tuple[str | Operand, ...]
+
+    def render(self) -> str:
+        def part(item):
+            if isinstance(item, str):
+                return ''.join(ENCODE.get(c, c) for c in item)
+            if isinstance(item, Slot) and item.bank in NAMES | STRINGS | {'CSTR'}:
+                return '%' + item.render() + '%'
+            return '{' + render(item) + '}'
+        return ''.join(map(part, self.fragments))
+
+
+def calls(value):
+    """Find calls even inside short-circuited terms without evaluating either arm."""
+    if isinstance(value, (Method, Call)):
+        yield value
+    if isinstance(value, (Expr, Method, Call)):
+        for child in value.args:
+            yield from calls(child)
+    elif isinstance(value, Slot):
+        for index in value.indices:
+            if isinstance(index, Index):
+                yield from calls(index.value)
+    elif isinstance(value, Counted):
+        yield from calls(value.start)
+        yield from calls(value.limit)
+    elif isinstance(value, (Store, Fill)):
+        yield from calls(value.value)
+    elif isinstance(value, Format):
+        for part in value.fragments:
+            yield from calls(part)
+
+
+# LexicalAnalyzer.AnalyseFormattedString: these escape forms do not depend on
+# a configuration switch. Never fold a conditional or reinterpret escaped text.
+ESCAPES = {'s': ' ', 'S': '\u3000', 't': '\t', 'n': '\n',
+           **{c: c for c in '\\%{}*+=/$'}}
+ENCODE = {c: '\\' + c for c in '\\%{}*+=/$'} | {'\n': r'\n'}
+
+
+def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
+    # Keep interpolation atomic. An escaped newline is part of the string, not
+    # a physical line break or a second instruction in the editable draft.
+    if re.search(r'([*+=/$])\1\1', text):
+        raise Unsupported('format-mode')
+    if not any(c in text for c in '\\%{}'):
+        return text
+    parts: list[str | Operand] = []
+    literal: list[str] = []
+    pos = 0
+    while pos < len(text):
+        char = text[pos]
+        pos += 1
+        if char == '\\':
+            if pos == len(text):
+                raise Invalid('trailing-escape')
+            if text[pos] not in ESCAPES:
+                raise Unsupported('format-mode')
+            literal.append(ESCAPES[text[pos]])
+            pos += 1
+        elif char == '}':
+            raise Invalid('format-delimiter')
+        elif char in '%{':
+            if literal:
+                parts.append(''.join(literal))
+                literal.clear()
+            end = text.find('}' if char == '{' else '%', pos)
+            if end < 0:
+                raise Invalid('format-delimiter')
+            body = text[pos:end].strip(' \t')
+            if not body or '{' in body or '}' in body:
+                raise Invalid('format-delimiter')
+            if '\\' in body:
+                raise Unsupported('format-mode')
+            if char == '{':
+                parts.append(expression(body, symbols))
+            elif re.search(r':[ \t]*\(', body):
+                value = expression(body, symbols, actual=True)
+                if not isinstance(value, Slot) or not is_text(value):
+                    raise Invalid('format-type')
+                parts.append(value)
+            else:
+                parts.append(slot(body, symbols, string=True))
+            pos = end + 1
+        else:
+            literal.append(char)
+    if literal:
+        parts.append(''.join(literal))
+    if len(parts) == 1 and isinstance(parts[0], str) and '\n' not in parts[0]:
+        return parts[0]
+    return Format(tuple(parts))

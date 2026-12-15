@@ -1,0 +1,729 @@
+"""Original N01 front-end fixtures; not VM or compatibility tests."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.n01.batch import Profile, Session
+from tools.n01.compiler import State
+
+
+class NarrativeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.session = Session()
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(text.encode() if isinstance(text, str) else text)
+        return path
+
+    def test_editable_copy_and_byte_map(self):
+        raw = ('\ufeff; 不改注释\r\n@雨后\r\nIF FLAG:7\r\nPRINTW 伞还在这里。\r\n'
+               'ELSE\r\nPRINTL 早安。\r\nENDIF\r\nRETURN 1').encode()
+        src = self.write('a.erb', raw)
+        profile = Profile(aliases=(('借用中', 7),))
+        first = self.session.build(self.root, profile)
+        unit, = first.files['a.erb']
+        self.assertEqual([(op.kind, op.value) for op in unit.ops], [
+            ('if-flag', 7), ('text', '伞还在这里。'), ('newline', None), ('wait', None),
+            ('else', None), ('text', '早安。'), ('newline', None), ('end', None), ('return', 1)])
+        line, start, end = unit.ops[3].at
+        self.assertEqual((line, raw[start:end]), (4, 'PRINTW 伞还在这里。'.encode()))
+        self.assertEqual(first.provenance()['sources'][0]['encoding'], 'utf-8-sig')
+        draft = first.draft('a.erb')
+        self.assertIn('若 借用中\n说 伞还在这里。\n等候', draft)
+        path = self.write('copy/a.story', draft.replace('早安。', '你好。'))
+        second = self.session.build(path.parent, profile, drafts=True)
+        revised, = second.files['a.story']
+        self.assertEqual(revised.ops[5].value, '你好。')
+        self.assertEqual(second.summary()['inventory']['erb'], 0)
+        self.assertEqual(src.read_bytes(), raw)
+        missing = self.session.build(path.parent, drafts=True)
+        self.assertEqual(missing.files['a.story'][0].issues[0].code, 'condition')
+
+    def test_one_vote_per_source_and_no_partial_unit(self):
+        self.write('ERB/whole.ERB', '@A\nPRINTL private\n@B\nWAIT')
+        self.write('ERB/mix.erb', '@C\nWAIT\n@D\nCALLFORM %target%')
+        self.write('ERB/failed.erb', '@E\nPRINTL hello\nUNKNOWN\n@F\nPRINTFORML {RAND:2}')
+        self.write('ERB/bad.erb', b'\xef\xbb\xbf@G\n\xff')
+        self.write('orphan.erb', 'WAIT\n@H\nRETURN 0')
+        self.write('ERB/setup.erh', '; header')
+        self.write('data.CSV', '1,example')
+        result = self.session.build(self.root)
+        report = result.summary()
+        self.assertNotIn('private', json.dumps(report))
+        self.assertNotIn('mix.erb', json.dumps(report))
+        self.assertEqual(report['erb_subtree']['erb'], 4)
+        self.assertEqual(report['inventory']['files'], {'GENERATED': 1, 'LEGACY': 1, 'BLOCKED': 3})
+        self.assertEqual(report['inventory']['units'], {'GENERATED': 4, 'LEGACY': 2, 'BLOCKED': 3})
+        self.assertEqual(result.files['ERB/bad.erb'][0].issues[0].at, (2, 6, 7))
+        self.assertFalse(result.files['ERB/failed.erb'][0].ops)
+        with self.assertRaises(ValueError):
+            result.draft('ERB/mix.erb')
+
+    def test_relink_and_invalidation(self):
+        self.write('entry.erb', '@Entry\nCALL NEXT')
+        self.write('next.erb', '@next\nRETURN 0')
+        self.write('shared.erh', '; v1')
+        cold = self.session.build(self.root)
+        self.assertEqual(cold.summary()['inventory']['files']['GENERATED'], 2)
+        self.assertEqual(self.session.build(self.root).reused, 2)
+        self.write('next.erb', '@next\nCALL Entry\nCALL Absent')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['entry.erb'][0].state, State.BLOCKED)
+        self.write('shared.erh', '; v2')
+        self.assertEqual(self.session.build(self.root).reused, 0)
+        self.assertEqual(self.session.build(self.root, Profile(config='new')).reused, 0)
+        self.write('duplicate.erb', '@NEXT\nWAIT')
+        self.assertEqual(self.session.build(self.root).summary()['inventory']['files']['BLOCKED'], 3)
+
+    def test_structured_round_trip(self):
+        raw = ('@entry\nLOCAL = 1 + 2 * 3 ; note\nSIF LOCAL\nPRINTFORMW  %CALLNAME:TARGET%;{LOCAL}\n'
+               'IF LOCAL || RESULT && ARG\nCALL echo, LOCAL\nELSEIF LOCAL == 2\nRETURN\nENDIF\n'
+               '@echo(ARG)\nSELECTCASE ARG\nCASE 1, 2\nRETURN ARG\nCASEELSE\nRETURN 0\nENDSELECT').encode()
+        self.write('flow.erb', raw)
+        build = self.session.build(self.root)
+        entry, echo = build.files['flow.erb']
+        self.assertEqual(entry.state, State.GENERATED)
+        self.assertEqual([op.kind for op in entry.ops], [
+            'store', 'if', 'format', 'newline', 'wait', 'end', 'if', 'call', 'elseif', 'return', 'end'])
+        self.assertEqual(entry.ops[0].value.value.args[1].op, '*')
+        # Emuera logical operators have equal priority, unlike Python or C.
+        guard = entry.ops[6].value
+        self.assertEqual((guard.op, guard.args[0].op), ('&&', '||'))
+        self.assertEqual(entry.ops[5].at.line, 3)
+        self.assertEqual(entry.ops[4].at.line, 4)
+        self.assertEqual(echo.ops[1].value, (1, 2))
+        draft = build.draft('flow.erb')
+        self.assertIn('插值说  %CALLNAME:TARGET%;{LOCAL:0}', draft)
+        self.assertIn('调用 echo(LOCAL:0)', draft)
+        self.write('copy/flow.story', draft)
+        rebound = self.session.build(self.root / 'copy', drafts=True)
+        self.assertEqual(rebound.draft('flow.story'), draft)
+
+    def test_refuse_incomplete_semantics(self):
+        self.write('callee.erb', '@echo, ARG\nRETURN ARG')
+        # ARG has an implicit zero default. Excess arguments, not omission,
+        # require an unverified compatibility option.
+        for n, body in enumerate(('CALL echo(1, 2)', 'SIF LOCAL\nIF 1\nENDIF', 'SIF 1',
+                                  'LOCAL = 2 +', 'PRINTFORML %NAME:TARGET', 'IF 1\nELSE\nELSEIF 1\nENDIF',
+                                  'SELECTCASE 1\nCASE 2\nENDIF', '[SKIPSTART]\nWAIT',
+                                  'IF 1\nLOCAL = MISSING\nENDIF', 'WAIT\n;!; UNKNOWN')):
+            self.write(f'{n}.erb', f'@probe{n}\n{body}')
+        self.write('skip.erb', '@skip\n[SKIPSTART]\nUNKNOWN\n[SKIPEND]\nRETURN 1')
+        self.write('legacy.erb', '@dynamic\nCALLFORM %name%')
+        build = self.session.build(self.root)
+        inventory = build.summary()['inventory']
+        self.assertEqual(inventory['files'], {'GENERATED': 2, 'LEGACY': 1, 'BLOCKED': 10})
+        self.assertEqual(inventory['sole_blocker']['arity'], 1)
+        self.assertEqual(build.files['skip.erb'][0].ops[0].at.line, 5)
+        self.assertFalse(build.files['8.erb'][0].ops)
+
+    def test_only_unique_static_bindings(self):
+        self.write('shared.erh', '#DEFINE LIMIT_VALUE 4')
+        self.write('CSV/Talent.csv', '; example\n7,细心')
+        self.write('main.erb', '@entry\nLOCAL = TALENT:TARGET:细心 + LIMIT_VALUE\n'
+                   'SELECTCASE LOCAL\nCASE 1 TO 4\nRETURN LOCAL\nENDSELECT')
+        result = self.session.build(self.root)
+        self.assertEqual(result.symbols.names['TALENT', '细心'].line, 2)
+        self.assertIn('赋值 LOCAL:0 = (TALENT:TARGET:7 + 4)', result.draft('main.erb'))
+        self.assertIn('取值 1 TO 4', result.draft('main.erb'))
+        self.write('CSV/Talent.csv', '7,细心\n8,细心')
+        ambiguous = self.session.build(self.root)
+        self.assertEqual(ambiguous.reused, 0)
+        self.assertEqual(ambiguous.files['main.erb'][0].state, State.BLOCKED)
+        self.write('CSV/Talent.csv', '7,细心')
+        self.write('shared.erh', '#DEFINE LIMIT_VALUE 4\n#DEFINE LIMIT_VALUE 5')
+        self.assertEqual(self.session.build(self.root).files['main.erb'][0].state, State.BLOCKED)
+
+    def test_dialect_unknown_forbidden_and_explicit(self):
+        from tools.n01.terms import Draw, Slot
+
+        self.write('entry.erb', '@entry\nCALL helper()')
+        self.write('helper.erb', '@helper\nSIF TALENT:2\nRETURN RAND:7\nRETURN RAND:0')
+        missing = self.session.build(self.root)
+        self.assertEqual(missing.files['entry.erb'][0].issues[0].code, 'callee')
+        self.assertEqual(missing.files['entry.erb'][0].issues[0].via, ('helper.erb', 0))
+        self.assertNotIn('helper.erb', json.dumps(missing.summary()))
+        self.assertEqual(missing.files['helper.erb'][0].issues[0].code, 'expression-implicit-target')
+        with self.assertRaises(ValueError):
+            Profile(system_no_target=False)
+        with self.assertRaises(ValueError):
+            Profile(config='synthetic', compati_rand=1)
+        for no_target, compat, code in ((True, True, 'target-forbidden'), (False, False, 'random-bound')):
+            profile = Profile(config='synthetic', system_no_target=no_target, compati_rand=compat)
+            rejected = self.session.build(self.root, profile)
+            self.assertEqual(rejected.reused, 0)
+            self.assertEqual(rejected.files['helper.erb'][0].issues[0].code, code)
+            self.assertFalse(rejected.files['entry.erb'][0].ops)
+        selected = Profile(config='synthetic', system_no_target=False, compati_rand=True)
+        result = self.session.build(self.root, selected)
+        self.assertEqual(result.reused, 0)
+        self.assertEqual(result.summary()['inventory']['files']['GENERATED'], 2)
+        ops = result.files['helper.erb'][0].ops
+        self.assertEqual([o.value for o in ops], [Slot('TALENT', ('TARGET', 2)), Draw(32768, 7), None, 0])
+        self.assertIn('TALENT:TARGET:2', result.draft('helper.erb'))
+        self.write('helper.erb', '@helper\nRETURN RAND:7')
+        direct = self.session.build(self.root, Profile(config='synthetic', compati_rand=False))
+        self.assertEqual(direct.files['helper.erb'][0].ops[0].value, Draw(7))
+
+    def test_method_and_private_scope(self):
+        profile = Profile(config='synthetic', verified_methods=('score',))
+        self.write('units.erb', '@entry\n#DIM scratch, 3\nVARSET scratch\nscratch:1++\n'
+                   'LOCAL += score(scratch:1)\nRETURN LOCAL\n@score(ARG)\n#FUNCTION\n'
+                   '#DIM DYNAMIC scratch\nscratch = ARG\nRETURNF scratch + 1')
+        self.assertFalse(self.session.build(self.root).files['units.erb'][0].ops)
+        build = self.session.build(self.root, profile)
+        first, second = build.files['units.erb']
+        self.assertEqual(build.reused, 0)
+        self.assertEqual(first.private[0][:3], ('SCRATCH', 3, False))
+        self.assertEqual(second.private[0][:3], ('SCRATCH', 1, True))
+        self.assertEqual([op.kind for op in first.ops], ['fill', 'store', 'store', 'return'])
+        self.assertEqual(second.ops[-1].kind, 'return-method')
+        self.assertIn('整列 SCRATCH, 0', build.draft('units.erb'))
+        self.write('bad.erb', '@leak\nRETURN scratch\n@wrong\nCALL score, 1\n@badarity\nRETURN score()')
+        failures = self.session.build(self.root, profile).files['bad.erb']
+        self.assertEqual([u.issues[0].code for u in failures], ['operands-symbol', 'dispatch', 'arity'])
+        self.write('units.erb', '@score(ARG)\n#FUNCTION\nWAIT\nRETURNF ARG')
+        self.assertEqual(self.session.build(self.root, profile).files['units.erb'][0].state, State.BLOCKED)
+
+    def test_event_dispatch_requires_exact_identity(self):
+        self.write('events.erb', '@eventNotes\nRETURN 1\n@EVENTCOM\nWAIT\n@BEFORE_ERROR\nWAIT')
+        self.write('calls.erb', '@one\nCALL eventNotes\n@two\nCALL EVENTCOM\n@three\nCALL BEFORE_ERROR')
+        one, two, three = self.session.build(self.root).files['calls.erb']
+        self.assertEqual(one.state, State.GENERATED)
+        self.assertEqual([two.issues[0].code, three.issues[0].code], ['dispatch', 'dispatch'])
+
+    def test_loops_transfer_and_output_round_trip(self):
+        from tools.n01.terms import Counted, Slot
+
+        raw = ('\ufeff@demo\r\nFOR LOCAL, 3, 0, -1\r\nWHILE ARG\r\nSIF LINECOUNT\r\nBREAK\r\n'
+               'WEND\r\nCONTINUE\r\nNEXT\r\nDO\r\nDRAWLINE\r\nLOOP ARG\r\n'
+               'REPEAT 2\r\nBREAK\r\nREND\r\nSETCOLOR 1, 2, 3\r\nSETBGCOLOR 0xA0B0C0\r\n'
+               'CLEARLINE 1\r\nRESETBGCOLOR\r\nJUMP quiet\r\n@quiet\r\n; no output').encode()
+        self.write('loop.erb', raw)
+        result = self.session.build(self.root)
+        demo, quiet = result.files['loop.erb']
+        self.assertEqual(demo.state, State.GENERATED)
+        self.assertEqual(demo.ops[0].value, Counted(Slot('LOCAL', (0,)), 3, 0, -1))
+        self.assertEqual([op.value for op in demo.ops if op.kind in ('break', 'continue')],
+                         ['while', 'for', 'repeat'])
+        self.assertEqual([op.value for op in demo.ops if op.kind in ('foreground', 'background')],
+                         [0x010203, 0xA0B0C0])
+        self.assertEqual(demo.ops[-1].kind, 'jump')
+        self.assertEqual(quiet.ops[0][:2], ('fallthrough', 0))
+        for op, expected in ((demo.ops[0], b'FOR LOCAL, 3, 0, -1'), (quiet.ops[0], b'@quiet')):
+            self.assertEqual(raw[op.at.start:op.at.stop], expected)
+        draft = result.draft('loop.erb')
+        self.assertIn('转入 quiet()', draft)
+        self.write('copy/loop.story', draft)
+        self.assertEqual(self.session.build(self.root / 'copy', drafts=True).draft('loop.story'), draft)
+
+    def test_bad_loops_and_cached_bound_dependency(self):
+        profile = Profile(config='synthetic', verified_methods=('limit',))
+        self.write('entry.erb', '@entry\nFOR I, 0, limit()\nNEXT\nJUMP quiet')
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF CHARANUM')
+        self.write('quiet.erb', '@quiet')
+        first = self.session.build(self.root, profile)
+        self.assertEqual(first.summary()['inventory']['files']['GENERATED'], 3)
+        self.assertEqual(first.files['entry.erb'][0].ops[0].value.step, 1)
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF TALENT:1')
+        changed = self.session.build(self.root, profile)
+        self.assertEqual(changed.reused, 2)
+        self.assertEqual(changed.files, Session().build(self.root, profile).files)
+        self.assertEqual(changed.files['entry.erb'][0].issues[0].via, ('limit.erb', 0))
+        self.write('limit.erb', '@limit\n#FUNCTION\nRETURNF 1')
+        self.write('quiet.erb', '@quiet\nMISSING')
+        self.assertEqual(self.session.build(self.root, profile).files['entry.erb'][0].issues[0].via,
+                         ('quiet.erb', 0))
+        for i, body in enumerate(('BREAK', 'WHILE 1\nNEXT', 'DO\nLOOP', 'SIF 1\nREPEAT 2\nREND',
+                                  'FOR I, 0, 1, 0\nNEXT', 'FOR I,,2\nNEXT', 'REPEAT 1\nFOR COUNT,0,2\nNEXT\nREND',
+                                  'SETCOLOR 256,0,1', 'SETBGCOLOR 1,2', 'CHARANUM = 1', 'JUMP absent')):
+            self.write(f'bad/{i}.erb', f'@probe{i}\n{body}')
+        self.write('bad/f.story', '场景 不可续写\n自然结束\n等候')
+        failed = self.session.build(self.root / 'bad', drafts=True)
+        for group in failed.files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+            self.assertFalse(group[0].ops)
+
+    def test_disabled_headers_are_not_symbols(self):
+        self.write('entry.erb', '@entry\nCALL live')
+        raw = ('\ufeff@live\r\nSIF LOCAL\r\n[SKIPSTART]\r\n@live\r\nBROKEN\r\n'
+               '@ghost\r\n[SKIPEND]\r\nPRINTW 晴\r\nRETURN 1').encode()
+        self.write('body.erb', raw)
+        first = self.session.build(self.root)
+        unit, = first.files['body.erb']
+        self.assertEqual([op.kind for op in unit.ops], ['if', 'text', 'newline', 'wait', 'end', 'return'])
+        line, begin, end = unit.ops[1].at
+        self.assertEqual((line, raw[begin:end]), (8, 'PRINTW 晴'.encode()))
+        self.assertEqual(first.summary()['inventory']['files']['GENERATED'], 2)
+        self.write('body.erb', '[SKIPSTART]\n@live\nRETURN 1\n[SKIPEND]\n@other\nWAIT')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['entry.erb'][0].issues[0].code, 'unresolved-call')
+        for i, block in enumerate(('[SKIPSTART]\n@hidden', '[SKIPSTART]\n[SKIPSTART]\n[SKIPEND]',
+                                   '[SKIPSTART]\n[IF_DEBUG]\n[SKIPEND]', '[SKIPSTART]\n@hidden\n[SKIPEND]')):
+            self.write(f'bad/{i}.erb', block)
+        self.assertEqual(self.session.build(self.root / 'bad').summary()['inventory']['files']['BLOCKED'], 4)
+
+    def test_format_escapes_and_shared_table_dimensions(self):
+        self.write('CSV/Palam.csv', '7,雨量')
+        self.write('CSV/CSTR.csv', '2,笔名')
+        self.write('scene.erb', '@sample\nUP:雨量 = JUEL:TARGET:雨量\n'
+                   r'PRINTFORMW \%\{\}\s\S\t\n%CSTR:TARGET:笔名%{UP:雨量}')
+        result = self.session.build(self.root)
+        unit, = result.files['scene.erb']
+        self.assertEqual([o.kind for o in unit.ops], ['store', 'format', 'newline', 'wait'])
+        self.assertEqual(unit.ops[0].value.render(), 'UP:7 = JUEL:TARGET:7')
+        fragments = unit.ops[1].value.fragments
+        self.assertEqual(fragments[0], '%{} \u3000\t\n')
+        self.assertEqual(fragments[1].render(), 'CSTR:TARGET:2')
+        self.assertEqual(len(result.draft('scene.erb').split('\n')), 5)
+        for i, statement in enumerate(('PRINTFORM trailing\\', r'PRINTFORM \@test', 'PRINTFORM %CSTR:2%',
+                                       'PRINTFORM {CSTR:TARGET:2}', 'UP:1:2 = 3', 'ITEMNAME:3 = 1')):
+            self.write(f'bad/{i}.erb', f'@bad{i}\n{statement}')
+        for group in self.session.build(self.root / 'bad').files.values():
+            self.assertFalse(group[0].ops)
+            self.assertNotEqual(group[0].state, State.GENERATED)
+
+    def test_typed_parameters_and_defaults(self):
+        from tools.n01.terms import Literal, Slot
+
+        self.write('caller.erb', '@start(ARGS, ARG)\nCALL echo()\nCALL echo, "a,b;C", ARG\n'
+                   'JUMP echo(ARGS, ARG:1, ARG)')
+        body = ('@echo(ARGS, ARG:1, ARG = -3)\r\nIF ARGS == "a,b;C" && ARG:1 != 0 ; tail\r\n'
+                'RETURN ARG\r\nELSEIF ARGS != ""\r\nRETURN 2\r\nENDIF').encode('utf-8-sig')
+        self.write('body.erb', body)
+        result = self.session.build(self.root)
+        self.assertEqual(result.summary()['inventory']['files']['GENERATED'], 2)
+        callee, = result.files['body.erb']
+        caller, = result.files['caller.erb']
+        self.assertEqual([p.dest for p in callee.params], [Slot('ARGS', (0,)), Slot('ARG', (1,)), Slot('ARG', (0,))])
+        empty, partial, jump = (o.value for o in caller.ops)
+        self.assertEqual(empty.values_for(callee.params), (Literal(''), 0, -3))
+        self.assertEqual(partial.values_for(callee.params), (Literal('a,b;C'), Slot('ARG', (0,)), -3))
+        self.assertEqual(jump.values_for(callee.params), jump.args)
+        guard = callee.ops[0]
+        self.assertEqual(guard.value.args[0].args[1], Literal('a,b;C'))
+        self.assertEqual(body[guard.at.start:guard.at.stop], body.split(b'\r\n')[1])
+        for key in ('body.erb', 'caller.erb'):
+            self.write('copy/' + key + '.story', result.draft(key))
+        # Keep the one-generation source cache intact during the independent draft check.
+        restored = Session().build(self.root / 'copy', drafts=True)
+        self.assertEqual(restored.draft('body.erb.story'), result.draft('body.erb'))
+        self.assertEqual(restored.draft('caller.erb.story'), result.draft('caller.erb'))
+        self.write('body.erb', '@echo(ARG, ARG:1, ARG:2)\nRETURN ARG')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        issue = changed.files['caller.erb'][0].issues[0]
+        self.assertEqual((issue.code, issue.at.line, issue.via), ('argument-type', 3, ('body.erb', 0)))
+
+    def test_private_parameter_round_trip_and_relink(self):
+        from tools.n01.terms import Parameter, Slot
+
+        self.write('caller.erb', '@start\n#DIM boxKey\nCALL echo(17)\nCALL echo()\nRETURN boxKey')
+        self.write('bad.erb', '@wrong\nCALL echo("text")')
+        self.write('body.erb', '@echo(boxKey)\n#DIM boxKey\nboxKey++\nRETURN boxKey:0')
+        build = self.session.build(self.root)
+        target, = build.files['body.erb']
+        caller, = build.files['caller.erb']
+        dest = Slot('boxKey', (0,))
+        self.assertEqual(target.params, (Parameter(dest, 0),))
+        self.assertEqual(target.private[0][:3], ('boxKey', 1, False))
+        self.assertEqual((target.header.line, target.private[0].at.line), (1, 2))
+        self.assertEqual((target.ops[0].value.dest, target.ops[1].value), (dest, dest))
+        self.assertEqual([op.value.values_for(target.params) for op in caller.ops[:2]], [(17,), (0,)])
+        self.assertEqual(caller.ops[-1].value, Slot('BOXKEY', (0,)))
+        self.assertEqual(build.files['bad.erb'][0].issues[0].code, 'argument-type')
+        draft = build.draft('body.erb')
+        self.assertIn('场景 echo(boxKey:0 = 0)\n私有 STATIC boxKey, 1\n', draft)
+        self.write('copy/body.story', draft)
+        self.assertEqual(Session().build(self.root / 'copy', drafts=True).draft('body.story'), draft)
+        self.write('body.erb', '@echo(boxKey)\nRETURN 0')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 2)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['caller.erb'][0].issues[0].code, 'callee')
+
+    def test_private_parameter_limits(self):
+        self.write('defs.erh', '#DEFINE Taken 1')
+        self.write('ok.erb', '@ok(容器)\n#DIM STATIC 容器, 1\nRETURN 容器')
+        bad = ('(boxKey)\n#DIM BOXKEY', '(BOXKEY)\n#DIM boxKey', '(boxKey)\n#DIM boxKey\n#DIM BOXKEY',
+               '(boxKey)\n#DIM boxKey\n#DIM boxKey', '(INT)\n#DIM INT', '(boxKey)\nUNKNOWN\n#DIM boxKey',
+               '(boxKey)\nWAIT\n#DIM boxKey', '(boxKey)\n[SKIPSTART]\n#DIM boxKey\n[SKIPEND]',
+               '(boxKey)\n#DIM DYNAMIC boxKey', '(boxKey)\n#DIM boxKey, 2', '(boxKey)\n#DIM boxKey, 1, 1',
+               '(boxKey)\n#DIM REF boxKey', '(boxKey)\n#DIMS boxKey', '(boxKey)\n#DIM CONST boxKey = 1',
+               '(boxKey, ARG)\n#DIM boxKey', '(boxKey:0 = 0)\n#DIM boxKey', '(Taken)\n#DIM Taken',
+               '(LOCAL)\n#DIM LOCAL', '(K)\n#DIM K', '(boxKey)\n#DIM boxKey\nRETURN BOXKEY')
+        for i, body in enumerate(bad):
+            self.write(f'{i}.erb', f'@probe{i}{body}\nRETURN 0')
+        self.write('extra.erb', '@EVENTSHOP(boxKey)\n#DIM boxKey\nWAIT\n'
+                   '@score(boxKey)\n#FUNCTION\n#DIM boxKey\nRETURNF 1\n@other(boxKey)\nWAIT')
+        build = self.session.build(self.root, Profile(config='fixture', verified_methods=('score',)))
+        self.assertIn('容器:0 = 0', build.draft('ok.erb'))
+        for path, group in build.files.items():
+            if path != 'ok.erb':
+                for unit in group:
+                    self.assertNotEqual(unit.state, State.GENERATED, path)
+        for i, spec in enumerate(('BoxKey:0 = 0', 'boxKey:1 = 0', 'boxKey:0 = 1')):
+            self.write(f'copy/{i}.story', f'场景 tail{i}({spec})\n私有 STATIC boxKey, 1\n返回 0')
+        for group in Session().build(self.root / 'copy', drafts=True).files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+
+    def test_private_parameter_system_variables(self):
+        from tools.n01.review import archive, input_id
+
+        self.write('boat.erb', '@Boat\nCALL Harbor(37)\nRETURN RESULT')
+        self.write('copy/boat.story', '场景 boat\n调用 harbor(37)\n返回 RESULT:0')
+        for target, extra in (('RANDDATA', ''), ('itemPrice', ''), ('GAMEBASE_AUTHER', ''),
+                              ('gamebase_author', ''), ('cargo', 'ITEMPRICE'), ('cargo', 'rAnDdAtA'),
+                              ('cargo', '__LINE__'), ('cargo', 'CDFLAGNAME2')):
+            with self.subTest(target=target, extra=extra):
+                names = [target, extra] if extra else [target]
+                dims = ''.join(f'#DIM {name}\n' for name in names)
+                self.write('harbor.erb', f'@Harbor({target})\n{dims}RETURN {target}')
+                private = ''.join(f'私有 STATIC {name}, 1\n' for name in reversed(names))
+                self.write('copy/harbor.story', f'场景 harbor({target}:0 = 0)\n{private}返回 {target}:0')
+                build = self.session.build(self.root)
+                draft = Session().build(self.root / 'copy', drafts=True)
+                for result, ext in ((build, 'erb'), (draft, 'story')):
+                    dest = 'harbor.' + ext
+                    self.assertEqual(result.files[dest][0].state, State.BLOCKED)
+                    issue, = result.files['boat.' + ext][0].issues
+                    self.assertEqual((issue.code, issue.via, issue.state), ('callee', (dest, 0), State.BLOCKED))
+                queues = archive(build, input_id(build.manifest))['queues']
+                self.assertEqual((len(queues['BLOCKED']), queues['GENERATED']), (2, []))
+        self.write('harbor.erb', '@Harbor(itemPriceLocal)\n#DIM itemPriceLocal\n#DIM cargo\nRETURN itemPriceLocal')
+        safe = self.session.build(self.root)
+        self.assertEqual(len(archive(safe, input_id(safe.manifest))['queues']['GENERATED']), 2)
+
+    def test_typed_refusals(self):
+        for n, tail in enumerate(('(ARGS, ARGS:0)', '(REF ARG)', '(ARGF)', '(ARG = RAND:3)',
+                                  '(ARGS = 0)', '(ARG = "1")', '(ARG:LOCAL)', '(ARGS,)',
+                                  '(ARG = 9223372036854775808)', '(ARGS = "open)')):
+            self.write(f'sig{n}.erb', f'@fn{n}{tail}\nRETURN 0')
+        for n, guard in enumerate(('ARGS == 0', 'ARGS < "z"', 'ARGS', 'ARGS == "open',
+                                   'ARGS == "x" trailing', '!ARGS', 'ARG == "1"')):
+            self.write(f'cond{n}.erb', f'@guard{n}(ARGS, ARG)\nIF {guard}\nRETURN 1\nENDIF')
+        self.write('event.erb', '@EVENTSHOP(ARGS)\nWAIT')
+        result = self.session.build(self.root)
+        for group in result.files.values():
+            self.assertFalse(group[0].ops)
+            self.assertNotEqual(group[0].state, State.GENERATED)
+
+    def test_default_output_and_shared_indexed_add(self):
+        from tools.n01.terms import Slot, Store
+
+        self.write('caller.erb', '@visit(ARGS)\nCALL note(2, ARGS)\n@again\nCALL note(1, "青")')
+        raw = ('@note(ARG, ARGS)\r\nSETCOLOR 1, 2, 3\r\nPRINTD  原文;%ARGS%\r\n'
+               'SIF ARG\r\nPRINTFORMDW %ARGS%;{ARG}\r\nPRINTDL 尾\r\n'
+               'JUEL:ARG:1 += 2\r\nFLAG:LOCAL--\r\nPRINTL 后').encode('utf-8-sig')
+        self.write('shared.erb', raw)
+        build = self.session.build(self.root)
+        self.assertEqual(build.summary()['inventory']['files']['GENERATED'], 2)
+        ops = build.files['shared.erb'][0].ops
+        self.assertEqual([o.kind for o in ops[1:]], ['default-text', 'if', 'default-pause-line', 'end',
+                         'default-line', 'store', 'store', 'text', 'newline'])
+        self.assertEqual(ops[1].value, ' 原文;%ARGS%')
+        self.assertEqual(ops[3].value.fragments[0], Slot('ARGS', (0,)))
+        self.assertEqual(raw[ops[3].at.start:ops[3].at.stop], raw.split(b'\r\n')[4])
+        self.assertEqual(ops[6].value, Store(Slot('JUEL', ('ARG', 1)), 2, '+='))
+        self.assertEqual(ops[7].value, Store(Slot('FLAG', ('LOCAL',)), 1, '-='))
+        draft = build.draft('shared.erb')
+        self.assertIn('原色插值说等候 ', draft)
+        self.write('copy/scene.story', draft)
+        self.assertEqual(Session().build(self.root / 'copy', drafts=True).draft('scene.story'), draft)
+        # A generated helper is necessary but not sufficient: numeric-to-string
+        # coercion depends on CompatiFuncArgAutoConvert, unknown by default.
+        self.write('wrong.erb', '@wrong\nCALL note(1, 2)')
+        wrong = self.session.build(self.root).files['wrong.erb'][0]
+        self.assertEqual((wrong.issues[0].code, wrong.issues[0].via), ('argument-type', ('shared.erb', 0)))
+        self.assertFalse(wrong.ops)
+        self.write('shared.erb', '@note(ARG, ARGS)\nFLAG:ARG += LOCAL')
+        broken = self.session.build(self.root)
+        self.assertEqual(broken.reused, 2)
+        self.assertEqual(broken.files, Session().build(self.root).files)
+        self.assertEqual(broken.files['shared.erb'][0].issues[0].code, 'update-index')
+        for caller in broken.files['caller.erb']:
+            self.assertEqual(caller.issues[0].via, ('shared.erb', 0))
+            self.assertFalse(caller.ops)
+
+    def test_default_output_refusals_and_guarded_draw(self):
+        from tools.n01.terms import Draw
+
+        self.write('sample.erb', '@guard(ARG)\nIF ARG && RAND:7\nPRINTFORMDL {ARG}\nENDIF')
+        unknown = self.session.build(self.root)
+        self.assertEqual(unknown.files['sample.erb'][0].issues[0].code, 'expression-random-policy')
+        self.assertFalse(unknown.files['sample.erb'][0].ops)
+        known = self.session.build(self.root, Profile(config='synthetic', compati_rand=False))
+        condition = known.files['sample.erb'][0].ops[0].value
+        self.assertEqual((condition.op, condition.args[1]), ('&&', Draw(7)))
+        for i, line in enumerate(('PRINTFORMDW %CALLNAME%', 'PRINTFORMD {RAND:7}', 'PRINTFORMDW %ARGS',
+                                  'FLAG:ARG *= 3', 'FLAG:ARG += RAND:7', 'PRINTFORMKD test')):
+            self.write(f'bad/{i}.erb', f'@bad{i}\n{line}')
+        self.write('bad/m.erb', '@unsafe\n#FUNCTION\nPRINTDW stop\nRETURNF 1')
+        bad = self.session.build(self.root / 'bad', Profile(config='synthetic', verified_methods=('unsafe',)))
+        self.assertEqual(bad.files['m.erb'][0].issues[0].code, 'unsafe-method')
+        for group in bad.files.values():
+            self.assertEqual(group[0].state, State.BLOCKED)
+            self.assertFalse(group[0].ops)
+
+    def test_static_form_closure(self):
+        raw = ('@entry(ARG)\r\nSIF ARG\r\nCALLFORM Day{2}, "a,b", ARG\r\n'
+               'TRYCALLFORM %"Day"%2("青", 1)\r\nTRYJUMPFORM Day2\r\nJUMPFORM Day2').encode('utf-8-sig')
+        self.write('entry.erb', raw)
+        self.write('target.erb', '@Day2(ARGS, ARG)\nRETURN ARG')
+        build = self.session.build(self.root)
+        ops = build.files['entry.erb'][0].ops
+        self.assertEqual([o.kind for o in ops], ['if', 'call', 'end', 'trycall', 'tryjump', 'jump'])
+        self.assertEqual(raw[ops[1].at.start:ops[1].at.stop], raw.split(b'\r\n')[2])
+        self.assertEqual(ops[1].exact_target, 'Day2')
+        for name in ('entry.erb', 'target.erb'):
+            self.write('draft/' + name + '.story', build.draft(name))
+        rebound = Session().build(self.root / 'draft', drafts=True)
+        self.assertEqual(rebound.draft('entry.erb.story'), build.draft('entry.erb'))
+        for target, code in (('@day2(ARGS, ARG)\nWAIT', 'target-spelling'),
+                             ('@Day2(ARGS, ARG)\nSIF RAND:2\nWAIT', 'callee'),
+                             ('@Day2(ARG, ARG:1)\nWAIT', 'argument-type'),
+                             ('@Day2\nWAIT\n@Day2\nWAIT', 'unresolved-call')):
+            self.write('target.erb', target)
+            changed = self.session.build(self.root)
+            self.assertEqual(changed.reused, 1)
+            self.assertEqual(changed.files, Session().build(self.root).files)
+            caller = changed.files['entry.erb'][0]
+            self.assertEqual(caller.issues[0].code, code)
+            self.assertFalse(caller.ops)
+
+    def test_font_style_replacement_and_addition(self):
+        raw = ('@caption\r\nFONTSTYLE 28\r\nFONTBOLD\r\nFONTITALIC\r\nPRINTL 标题\r\n'
+               'FONTREGULAR\r\nFONTSTYLE\r\nSIF ARG\r\nFONTSTYLE 9223372036854775807').encode()
+        self.write('style.erb', raw)
+        build = self.session.build(self.root)
+        unit, = build.files['style.erb']
+        self.assertEqual(unit.state, State.GENERATED)
+        self.assertEqual([op[:2] for op in unit.ops[:3]],
+                         [('font-style', 12), ('add-bold', None), ('add-italic', None)])
+        self.assertEqual([op.value for op in unit.ops if op.kind == 'font-style'], [12, 0, 0, 15])
+        at = unit.ops[5].at
+        self.assertEqual(raw[at.start:at.stop], b'FONTREGULAR')
+        draft = build.draft('style.erb')
+        self.assertIn('字形 12\n加粗\n倾斜\n', draft)
+        self.write('copy/style.story', draft.replace('字形 0', '恢复字形', 1))
+        self.assertEqual(self.session.build(self.root / 'copy', drafts=True).draft('style.story'), draft)
+        for line in ('FONTSTYLE -1', 'FONTSTYLE 9223372036854775808', 'FONTSTYLE 1,2',
+                     'FONTSTYLE RAND:2', 'FONTSTYLE ARG', 'FONTREGULAR 0', 'FONTBOLD 1', 'FONTITALIC A'):
+            with self.subTest(line=line):
+                self.write('style.erb', '@caption\nPRINTL 标题\n' + line)
+                rejected = self.session.build(self.root)
+                self.assertFalse(rejected.files['style.erb'][0].ops)
+                with self.assertRaises(ValueError):
+                    rejected.draft('style.erb')
+
+    def test_index_expression_closure_and_refusals(self):
+        from tools.n01.terms import Index, Slot
+
+        self.write('a.erb', '@scene(ARG)\nPRINTFORML %CALLNAME:(ARG:1)% {FLAG:(LOCAL:2 + 3)}\n'
+                   'RETURN CFLAG:(ARG:1):(offset(ARG))')
+        self.write('b.erb', '@offset(ARG)\n#FUNCTION\nRETURNF ARG')
+        self.assertFalse(self.session.build(self.root).files['a.erb'][0].ops)
+        profile = Profile(config='synthetic', verified_methods=('offset',))
+        known = self.session.build(self.root, profile)
+        self.assertEqual(known.reused, 0)
+        self.assertIn('CALLNAME:(ARG:1)', known.draft('a.erb'))
+        value = known.files['a.erb'][0].ops[-1].value
+        self.assertEqual(value.indices[0], Index(Slot('ARG', (1,))))
+        self.write('b.erb', '@offset(ARG)\n#FUNCTION\nRETURNF RAND:1')
+        changed = self.session.build(self.root, profile)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files['a.erb'][0].issues[0].via, ('b.erb', 0))
+        lines = ('CALLFORM prefix{ARG}', 'TRYCALLFORM missing', 'JUMPFORM Day{1,3}',
+                 'CALLFORM Day{9223372036854775808}', 'TRYJUMPFORM Day%ARGS%',
+                 'CALLFORM Day2[1]', 'CALLFORM EVENTSHOP', 'RETURN CFLAG:(ARG)',
+                 'RETURN FLAG:(ARGS)', 'RETURN FLAG:(ARG:1', 'RETURN FLAG:(RAND:7)',
+                 'PRINTFORM %FLAG:(ARG)%', 'PRINTFORM %UNICODE(65)%')
+        self.write('bad/targets.erb', '@Day2\nWAIT\n@EVENTSHOP\nWAIT')
+        for i, line in enumerate(lines):
+            self.write(f'bad/{i}.erb', f'@sample{i}\n{line}')
+        refused = self.session.build(self.root / 'bad')
+        for i in range(len(lines)):
+            unit = refused.files[f'{i}.erb'][0]
+            self.assertFalse(unit.ops)
+            self.assertNotEqual(unit.state, State.GENERATED)
+
+    def test_review_input_bits_and_cases(self):
+        from tools.n01.compiler import CaseTest, Inclusive
+        from tools.n01.terms import Literal, Slot
+
+        raw = ('@first\r\nSIF ARG\r\nINPUT\r\nDRAWLINEFORM ─\r\nINPUTS\r\n'
+               'SELECTCASE RESULTS\nCASE "a,b;c", "A"\nSELECTCASE RESULT\n'
+               'CASE IS >= -2, 3 TO 7, 9\nINVERTBIT FLAG:ARG, 63, 0, 63\n'
+               'CASEELSE\nSETBIT LOCAL, 5\nENDSELECT\nCASE "a"\nCLEARBIT LOCAL, 5\nENDSELECT\n'
+               'CALL show(@"A,B;C", "D")\n').encode()
+        self.write('a.erb', raw)
+        self.write('b.erb', '@show(ARGS, ARGS:1)\nWAIT')
+        build = self.session.build(self.root)
+        ops = build.files['a.erb'][0].ops
+        self.assertEqual([op.kind for op in ops[:5]], ['if', 'input-int', 'end', 'custom-bar', 'input-text'])
+        self.assertEqual(raw[ops[3].at.start:ops[3].at.stop], 'DRAWLINEFORM ─'.encode())
+        self.assertEqual(ops[6].value, (Literal('a,b;c'), Literal('A')))
+        self.assertEqual(ops[8].value, (CaseTest('>=', -2), Inclusive(3, 7), 9))
+        self.assertEqual(ops[9].value.dest, Slot('FLAG', ('ARG',)))
+        self.assertEqual(ops[9].value.bits, (63, 0, 63))
+        self.assertEqual(ops[-1].value.args, (Literal('A,B;C'), Literal('D')))
+        self.assertIn('取值 IS >= -2, 3 TO 7, 9', build.draft('a.erb'))
+        self.write('b.erb', '@show(ARG, ARGS:1)\nWAIT')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['a.erb'][0].issues[0].code, 'argument-type')
+
+    def test_review_refuses_unproved_variants(self):
+        lines = ('INPUT 0', 'INPUTS ,1', 'DRAWLINEFORM', 'DRAWLINEFORM ***', 'DRAWLINEFORM {ARG}',
+                 'DRAWLINEFORM x;y', 'SETBIT LOCAL, 64', 'CLEARBIT ARG, -1', 'INVERTBIT FLAG, ARG',
+                 'SETBIT CHARANUM, 0', 'SETBIT CFLAG:1, 2', 'CALL show,@"%UNICODE(65)%"',
+                 'CALL show,@"+++"', 'CALL show,@"{RAND:3}"', 'SELECTCASE ARG\nCASE "1"\nENDSELECT',
+                 'SELECTCASE ARGS\nCASE "a" TO "z"\nENDSELECT', 'SELECTCASE ARG\nCASE IS + 2\nENDSELECT',
+                 'SELECTCASE ARG\nCASE IS > 9223372036854775808\nENDSELECT')
+        self.write('target.erb', '@show(ARGS)\nWAIT')
+        for i, line in enumerate(lines):
+            self.write(f'{i}.erb', f'@bad{i}\n{line}')
+        self.write('method.erb', '@ask\n#FUNCTION\nINPUT\nRETURNF 0')
+        result = self.session.build(self.root, Profile(config='fixture', verified_methods=('ask',)))
+        self.assertEqual(result.files['method.erb'][0].issues[0].code, 'unsafe-method')
+        for i, line in enumerate(lines):
+            unit, = result.files[f'{i}.erb']
+            self.assertNotEqual(unit.state, State.GENERATED, line)
+            self.assertFalse(unit.ops, line)
+
+    def test_review_separator_and_case_limits(self):
+        self.write('ok.erb', '@ok\nINPUT ;7\nINPUTS\t;abc\nFONTSTYLE ;3\nfontstyle;3 ; tail\n'
+                   'PRINT ;abc\nSELECTCASE ARGS\nCASE "x;y" ; tail\nENDSELECT\n'
+                   'SELECTCASE ARG\nCASE IS >= -9223372036854775807, 0 TO 9223372036854775807\nENDSELECT')
+        bad = ['INPUT;7', 'INPUTS;abc', 'FONTSTYLE;ARG', 'INPUT;!;7', 'INPUT ;#;7', 'PRINT;abc']
+        for bound in ('IS >= {0}', '{0}', '{0} TO 1', '0 TO {0}'):
+            for n in (-2**63, 2**63):
+                bad.append('SELECTCASE ARG\nCASE ' + bound.format(n) + '\nENDSELECT')
+        for i, line in enumerate(bad):
+            self.write(f'{i}.erb', f'@bad{i}\n{line}')
+        build = self.session.build(self.root)
+        self.assertIn('输入整数\n输入文本\n字形 0\n字形 3\n接写 ;abc\n', build.draft('ok.erb'))
+        for i, line in enumerate(bad):
+            self.assertNotEqual(build.files[f'{i}.erb'][0].state, State.GENERATED, line)
+
+    def test_return_separator(self):
+        for line, value in (('RETURN;7', 7), ('reTurn; 17 ;end', 17), ('RETURN ;7', 0)):
+            with self.subTest(line=line):
+                self.write('a.erb', '@probe\n' + line)
+                build = self.session.build(self.root)
+                self.assertEqual(build.files['a.erb'][0].ops[0][:2], ('return', value))
+                self.assertEqual(build.draft('a.erb'), f'场景 probe\n返回 {value}\n')
+        for line in ('RETURN;-9223372036854775808', 'RETURN;7,8', 'RETURN;"x;y"'):
+            with self.subTest(line=line):
+                self.write('a.erb', '@probe\n' + line)
+                build = self.session.build(self.root)
+                self.assertNotEqual(build.files['a.erb'][0].state, State.GENERATED)
+                with self.assertRaises(ValueError):
+                    build.draft('a.erb')
+
+    def test_integer_literal_before_unary_minus(self):
+        self.write('ok.erb', '@ok(ARG = -9223372036854775807)\nLOCAL:0 = - 9223372036854775807\n'
+                   'RETURN -9223372036854775807 - 1\n@direct\nRETURN -9223372036854775807')
+        bad = ('@param(ARG = -9223372036854775808)\nWAIT', '@store\nLOCAL:0 = - 9223372036854775808',
+               '@directbad\nRETURN -9223372036854775808')
+        for i, text in enumerate(bad):
+            self.write(f'{i}.erb', text)
+        build = self.session.build(self.root)
+        draft = build.draft('ok.erb')
+        self.assertIn('返回 ((-9223372036854775807) - 1)', draft)
+        self.assertIn('返回 -9223372036854775807\n', draft)
+        for i, code in enumerate(('parameter-default', 'integer', 'integer')):
+            unit, = build.files[f'{i}.erb']
+            self.assertEqual(unit.state, State.BLOCKED)
+            self.assertEqual(unit.issues[0].code, code)
+
+    def test_archive_callee_severity(self):
+        from dataclasses import replace
+        from tools.n01.review import archive, input_id
+
+        self.write('a.erb', '@caller\nCALL bad')
+        self.write('b.erb', '@bad\nUNKNOWN')
+        self.write('c.erb', '@ok(ARG)\nWAIT\n@late\nCALLFORM %target%\n@wrong\nCALL ok,"x"')
+        build = self.session.build(self.root)
+        expected = input_id(build.manifest)
+        caller, = build.files['a.erb']
+        issue, = caller.issues
+        self.assertEqual(issue.code, 'callee')
+
+        def changed(**fields):
+            unit = replace(caller, issues=(issue._replace(**fields),))
+            return replace(build, files={**build.files, 'a.erb': (unit,)})
+
+        for via in (None, ('c.erb', 0), ('c.erb', 1)):
+            with self.assertRaises(ValueError, msg=via):
+                archive(changed(via=via), expected)
+        report = archive(changed(state=State.LEGACY), expected)
+        self.assertEqual(report['by_reason']['BLOCKED']['argument-type'], [2])
+
+    def test_archive_after_full_link(self):
+        from tools.n01.review import archive, input_id
+
+        self.write('0.erh', '; dependency')
+        self.write('a.erb', '@first\nWAIT')
+        self.write('b.erb', '@bad\nUNKNOWN\n@bad2\nUNKNOWN')
+        self.write('c.erb', '@caller\nCALL bad')
+        self.write('d.erb', '@late\nCALLFORM %target%')
+        self.write('e.erb', '@last\nRETURN 7')
+        build = self.session.build(self.root)
+        report = archive(build, input_id(build.manifest))
+        queues = report['queues']
+        self.assertEqual({k: [r['id'] for r in rows] for k, rows in queues.items()},
+                         {'GENERATED': [1, 5], 'BLOCKED': [2, 3], 'LEGACY': [4], 'DRAFT_FAILED': []})
+        self.assertEqual(report['by_reason']['BLOCKED'], {'unknown': [2], 'callee': [3]})
+        self.assertEqual(len(queues['BLOCKED'][0]['issues']), 2)
+        self.assertEqual(queues['BLOCKED'][1]['issues'][0]['via'], (2, 0))
+        last = queues['GENERATED'][-1]
+        self.assertEqual(last['draft'], '场景 last\n返回 7\n')
+        self.assertEqual(last['source'][0]['ops'], [(2, 6, 14)])
+        self.assertNotIn('b.erb', json.dumps(report))
+
+    def test_archive_refuses_drift_and_isolates_draft_failure(self):
+        from dataclasses import replace
+        from tools.n01.review import archive, input_id
+
+        self.write('a.erb', '@first\nWAIT')
+        self.write('b.erb', '@second\nWAIT')
+        self.write('c.erb', '@third\nWAIT')
+        build = self.session.build(self.root)
+        expected = input_id(build.manifest)
+        with patch.object(type(build), 'draft', side_effect=['one', ValueError(), 'three']):
+            queues = archive(build, expected)['queues']
+        self.assertEqual([r['id'] for r in queues['DRAFT_FAILED']], [1])
+        self.assertEqual([r['draft'] for r in queues['GENERATED']], ['one', 'three'])
+        for invalid in (replace(build, manifest=()), replace(build, manifest=build.manifest * 2),
+                        replace(build, files={'a.erb': build.files['a.erb']}), replace(build, ir_version=-1)):
+            with self.assertRaises(ValueError):
+                archive(invalid, expected)
+        self.write('0.csv', '0,changed')
+        with self.assertRaises(ValueError):
+            archive(self.session.build(self.root), expected)
+
+    def test_fail_closed(self):
+        self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
+        self.write('empty.erb', '; comment')
+        self.write('other.erb', '@other\nWAIT')
+        result = self.session.build(self.root)
+        self.assertEqual(result.files['bad.erb'][0].issues[0].code, 'unclosed-if')
+        self.assertEqual(result.files['empty.erb'][0].state, State.BLOCKED)
+        with patch.object(Path, 'read_bytes', side_effect=OSError):
+            failed = self.session.build(self.root)
+        self.assertEqual(failed.summary()['inventory']['files']['BLOCKED'], 3)
+        with patch.object(Path, 'iterdir', side_effect=OSError), self.assertRaises(OSError):
+            self.session.build(self.root)

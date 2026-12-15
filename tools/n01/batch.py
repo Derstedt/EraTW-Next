@@ -1,0 +1,320 @@
+"""Read-only N01 inventory. CLI prints counters only, never source or local names."""
+from __future__ import annotations
+
+import json
+import stat
+import sys
+from codecs import BOM_UTF8
+from collections import Counter, defaultdict, deque
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+
+from .compiler import BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, Issue, Span, State, Unit, lower
+from .symbols import Symbols
+from .terms import Call, Counted, Fill, Format, Invalid, Literal, Method, NAME, Store, calls, render
+
+
+@dataclass(frozen=True)
+class Profile:
+    baseline: str = 'unknown'
+    dialect: str = 'structured-v4'
+    config: str = 'unknown'
+    load_order: str = 'unknown'
+    overlay: str = 'unknown'
+    variants: str = 'unknown'
+    aliases: tuple[tuple[str, int], ...] = ()
+    system_no_target: bool | None = None
+    compati_rand: bool | None = None
+    # Explicitly verified non-event integer methods, with no reference/host override.
+    verified_methods: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        switches = (self.system_no_target, self.compati_rand)
+        if any(v is not None and type(v) is not bool for v in switches):
+            raise ValueError('invalid dialect switch')
+        if type(self.verified_methods) is not tuple or any(not NAME.fullmatch(n) for n in self.verified_methods):
+            raise ValueError('invalid method list')
+        if len({n.casefold() for n in self.verified_methods}) != len(self.verified_methods):
+            raise ValueError('ambiguous method list')
+        if self.verified_methods or any(v is not None for v in switches):
+            if not self.config.strip() or self.config.strip().casefold() == 'unknown':
+                raise ValueError('dialect evidence id required')
+
+
+@dataclass(frozen=True)
+class Source:
+    path: str
+    digest: str | None
+    encoding: str
+
+    @property
+    def kind(self) -> str:
+        return self.path.rsplit('.', 1)[-1].lower()
+
+
+@dataclass(frozen=True)
+class Build:
+    manifest: tuple[Source, ...]
+    profile: Profile
+    files: dict[str, tuple[Unit, ...]]
+    reused: int
+    symbols: Symbols
+    ir_version: int = IR_VERSION
+    compiler: str = COMPILER
+
+    def summary(self) -> dict:
+        def counts(states):
+            totals = Counter(states)
+            return {state.name: totals[state] for state in State}
+
+        def inventory(sources):
+            groups = [self.files[s.path] for s in sources if s.kind == 'erb']
+            # Each code votes once per file. A sole diagnostic family may still
+            # hide another failure once its syntax is understood.
+            blockers = [{i.code for u in g for i in u.issues if i.state == State.BLOCKED} for g in groups]
+            gaps = [{i.code for u in g for i in u.issues} for g in groups]
+            return {
+                'blocked_files_by_reason': dict(Counter(c for codes in blockers for c in sorted(codes))),
+                'sole_blocker': dict(Counter(c for codes in blockers if len(codes) == 1 for c in codes)),
+                'sole_gap': dict(Counter(c for codes in gaps if len(codes) == 1 for c in codes)),
+                'erb': len(groups),
+                'erh': sum(s.kind == 'erh' for s in sources),
+                'csv': sum(s.kind == 'csv' for s in sources),
+                'files': counts(max(u.state for u in group) for group in groups),
+                'units': counts(u.state for group in groups for u in group),
+                'diagnostics': dict(Counter(i.code for g in groups for u in g for i in u.issues)),
+            }
+
+        return {'stage': 'frontend-only', 'inventory': inventory(self.manifest),
+                'erb_subtree': inventory([s for s in self.manifest if s.path.casefold().startswith('erb/')]),
+                'reused': self.reused}
+
+    def draft(self, path: str) -> str:
+        """Produce an editable copy only for a wholly lowered item. Never patch its source."""
+        group = self.files[path]
+        if any(u.state != State.GENERATED for u in group):
+            raise ValueError('incomplete source')
+        aliases = {value: key for key, value in self.profile.aliases}
+        simple = {'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
+                  'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
+                  'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
+                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
+                  'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束'}
+        terms = {'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
+                 'return-method': '方法返回', 'while': '当', 'loop': '循环若',
+                 'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
+        lines = []
+        for unit in group:
+            params = ', '.join(p.render() for p in unit.params)
+            lines.append(f'场景 {unit.name}' + (f'({params})' if params else ''))
+            if unit.method:
+                lines.append('方法')
+            for decl in unit.private:
+                mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
+                lines.append(f'私有 {mode} {decl.name}, {decl.size}')
+            for i, op in enumerate(unit.ops):
+                value = op.value
+                if op.kind in DEFAULT_OUTPUT:
+                    plain, formatted = DEFAULT_OUTPUT[op.kind]
+                    if isinstance(value, Format):
+                        lines.append(f'{formatted} {value.render()}')
+                    else:
+                        lines.append(f'{plain} {value}')
+                elif op.kind in ('text', 'format'):
+                    newline = i + 1 < len(unit.ops) and unit.ops[i + 1].kind == 'newline'
+                    if isinstance(value, Format):
+                        lines.append(('插值说 ' if newline else '插值 ') + value.render())
+                    else:
+                        lines.append(('说 ' if newline else '接写 ') + str(value))
+                elif op.kind == 'if-flag':
+                    if value not in aliases:
+                        raise ValueError('missing author alias')
+                    lines.append(f'若 {aliases[value]}')
+                elif isinstance(value, Fill):
+                    lines.append('整列 ' + value.render())
+                elif isinstance(value, Counted):
+                    lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
+                elif isinstance(value, (Call, Store)):
+                    word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
+                            'tryjump': '尝试转入', 'store': '赋值'}[op.kind]
+                    lines.append(f'{word} {value.render()}')
+                elif op.kind == 'custom-bar':
+                    lines.append(f'自定分隔线 {value}')
+                elif isinstance(value, BitWrite):
+                    word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
+                    lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
+                elif op.kind == 'case':
+                    lines.append('取值 ' + ', '.join(render(v) if isinstance(v, Literal) else str(v) for v in value))
+                elif op.kind in terms:
+                    lines.append(f'{terms[op.kind]} {render(value)}')
+                elif op.kind != 'newline':
+                    lines.append(simple[op.kind])
+        text = '\n'.join(lines) + '\n'
+        check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
+
+        def semantics(units):
+            return [(u.name, u.params, bool(u.method), [d[:3] for d in u.private],
+                     [(op.kind, op.value) for op in u.ops]) for u in units]
+
+        if semantics(check) != semantics(group):
+            raise ValueError('cannot round-trip draft')
+        return text
+
+    def provenance(self) -> dict:
+        """Local only: join operations/diagnostics to this manifest by path."""
+        return {'compiler': self.compiler, 'ir': self.ir_version, 'profile': asdict(self.profile),
+                'sources': [asdict(s) for s in self.manifest]}
+
+
+def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
+    allowed = {'.erb', '.erh', '.csv'}
+    if drafts:
+        allowed.add('.story')
+    todo = [root]
+    files = []
+    while todo:
+        path = todo.pop()
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('linked input')
+        if stat.S_ISDIR(info.st_mode):
+            todo.extend(path.iterdir())
+        elif path.suffix.lower() in allowed:
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('not a regular file')
+            files.append(path)
+    return sorted(files, key=lambda p: p.relative_to(root).as_posix())
+
+
+def bind(files: dict[str, tuple[Unit, ...]]) -> dict[str, tuple[Unit, ...]]:
+    """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
+    names = defaultdict(list)
+    callers = defaultdict(list)
+    linked = {path: list(group) for path, group in files.items()}
+    pending = deque()
+
+    def fail(loc, issue):
+        path, slot = loc
+        old = linked[path][slot]
+        if issue.state > old.state or issue.code == 'ambiguous':
+            linked[path][slot] = replace(old, ops=(), issues=old.issues + (issue,))
+            pending.append(loc)
+
+    for path, group in files.items():
+        for slot, unit in enumerate(group):
+            if unit.name:
+                names[unit.name].append((path, slot))
+            if unit.issues:
+                pending.append((path, slot))
+    for path, group in files.items():
+        for slot, unit in enumerate(group):
+            loc = (path, slot)
+            if unit.name and len(names[unit.name]) > 1:
+                fail(loc, Issue('ambiguous', unit.header))
+            for op in unit.ops:
+                for call in calls(op.value):
+                    targets = names.get(call.name, [])
+                    if len(targets) != 1:
+                        fail(loc, Issue('unresolved-call', op.at))
+                    else:
+                        dest, index = targets[0]
+                        target = files[dest][index]
+                        if call is op.value and op.exact_target and op.exact_target != target.source_name:
+                            # No evidence that the host would fold case for this label.
+                            fail(loc, Issue('target-spelling', op.at, via=(dest, index)))
+                        elif call.name in EVENTS or isinstance(call, Method) != bool(target.method):
+                            fail(loc, Issue('dispatch', op.at))
+                        elif not target.issues:
+                            # Methods retain exact arity. Only ordinary by-value calls
+                            # and jumps can use this subset's trailing defaults.
+                            try:
+                                if isinstance(call, Method) and len(call.args) != len(target.params):
+                                    raise Invalid('arity')
+                                Call(call.name, call.args).values_for(target.params)
+                            except Invalid as exc:
+                                fail(loc, Issue(str(exc), op.at, via=(dest, index)))
+                        callers[targets[0]].append((loc, op.at))
+    while pending:
+        path, slot = pending.popleft()
+        for caller, at in callers.get((path, slot), ()):
+            fail(caller, Issue('callee', at, linked[path][slot].state, (path, slot)))
+    return {path: tuple(group) for path, group in linked.items()}
+
+
+class Session:
+    """One-generation, in-memory cache of source-local lowering only."""
+
+    def __init__(self):
+        self._context = None
+        self._cache: dict[Source, tuple[Unit, ...]] = {}
+
+    def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False) -> Build:
+        aliases = dict(profile.aliases)
+        if (len(aliases) != len(profile.aliases) or len(set(aliases.values())) != len(aliases)
+                or any(not k or k != k.strip() or not k.isprintable() or type(v) is not int
+                       or not 0 <= v < 10**9 for k, v in profile.aliases)):
+            raise ValueError('invalid alias table')
+        if not root.is_dir():
+            raise ValueError('directory required')
+        # Freeze the full list and read each selected file once, before parsing any unit.
+        paths = enumerate_inputs(root, drafts)
+        snapshot: dict[Source, bytes | None] = {}
+        symbols = Symbols(system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+                          methods=tuple(n.casefold() for n in profile.verified_methods))
+        for path in paths:
+            name = path.relative_to(root).as_posix()
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                snapshot[Source(name, None, 'unreadable')] = None
+                continue
+            encoding = 'utf-8-sig' if raw.startswith(BOM_UTF8) else 'utf-8'
+            dependency = path.suffix.lower() in ('.csv', '.erh')
+            if path.suffix.lower() == '.erh':
+                symbols.header(name, raw)
+            elif path.suffix.lower() == '.csv':
+                symbols.table(name, raw)
+            src = Source(name, sha256(raw).hexdigest(), encoding)
+            snapshot[src] = None if dependency else raw
+        dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
+        context = (COMPILER, IR_VERSION, profile, dependencies)
+        previous = self._cache if context == self._context else {}
+        fresh = {}
+        hits = 0
+        for src, data in snapshot.items():
+            if src.kind not in ('erb', 'story'):
+                continue
+            if data is None:
+                pos = Span(1, 0, 0)
+                units = (Unit('', pos, (), (Issue('read', pos),)),)
+            elif src in previous:
+                units = previous[src]
+                hits += 1
+            else:
+                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
+            fresh[src] = units
+        linked = bind({s.path: units for s, units in fresh.items()})
+        if any(s.digest is None for s in dependencies):
+            linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
+                                  for u in group) for path, group in linked.items()}
+        result = Build(tuple(snapshot), profile, linked, hits, symbols)
+        self._context, self._cache = context, fresh
+        return result
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print('usage: python -m tools.n01.batch ROOT')
+        return 2
+    try:
+        report = Session().build(Path(sys.argv[1])).summary()
+    except (OSError, ValueError):
+        print('inventory unavailable')
+        return 2
+    print(json.dumps(report, sort_keys=True))
+    return 0 if report['inventory']['erb'] else 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

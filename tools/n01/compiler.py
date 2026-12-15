@@ -1,0 +1,660 @@
+"""N01 private front ends. No evaluator, code execution or source rewriting."""
+from __future__ import annotations
+
+import re
+from codecs import BOM_UTF8
+from dataclasses import dataclass, replace
+from enum import IntEnum
+from typing import NamedTuple
+
+from .symbols import Symbols
+from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted, Fill, Format, Invalid,
+                    Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, Unsupported,
+                    arguments, bank_name, expression, formatted, integer_literal, is_text, parameters, slot, strip_comment)
+
+IR_VERSION = 9
+COMPILER = 'n01.14'
+
+
+# IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
+EVENTS = frozenset('eventfirst eventtrain eventshop eventbuy eventcom eventturnend eventcomend '
+                   'eventend eventload before_throw before_error'.split())
+SYSTEM = EVENTS | frozenset('show_status show_usercom usercom source_check calltrainend show_juel '
+                            'show_ablup_select userablup show_shop saveinfo usershop title_loadgame '
+                            'system_autosave system_title system_loadend'.split())
+SYSTEM_NUMBER = re.compile(r'(?:com|com_able|ablup)[0-9]+')
+
+
+class State(IntEnum):
+    GENERATED = 0
+    LEGACY = 1
+    BLOCKED = 2
+
+
+class Span(NamedTuple):
+    line: int
+    start: int
+    stop: int
+
+
+class Issue(NamedTuple):
+    code: str
+    at: Span
+    state: State = State.BLOCKED
+    # Local manifest key and unit ordinal, never part of the aggregate report.
+    via: tuple[str, int] | None = None
+
+
+class Inclusive(NamedTuple):
+    low: int
+    high: int
+
+    def __str__(self) -> str:
+        return f'{self.low} TO {self.high}'
+
+
+class Private(NamedTuple):
+    name: str
+    size: int
+    dynamic: bool
+    at: Span
+
+
+class CaseTest(NamedTuple):
+    operator: str
+    bound: int
+
+    def __str__(self) -> str:
+        return f'IS {self.operator} {self.bound}'
+
+
+class BitWrite(NamedTuple):
+    dest: Slot
+    bits: tuple[int, ...]
+
+
+class Op(NamedTuple):
+    kind: str
+    value: str | Operand | Store | Fill | Counted | Call | Format | BitWrite | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    at: Span
+    # Source binding constraint, not part of the canonical author operation.
+    exact_target: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Unit:
+    name: str
+    header: Span
+    ops: tuple[Op, ...]
+    issues: tuple[Issue, ...]
+    params: tuple[Parameter, ...] = ()
+
+    private: tuple[Private, ...] = ()
+    method: Span | None = None
+    source_name: str = ''
+
+    @property
+    def state(self) -> State:
+        return max((i.state for i in self.issues), default=State.GENERATED)
+
+
+AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
+          '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
+          '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '赋值': 'SET', '若式': 'IF',
+          '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
+          '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
+          '方法': '#FUNCTION', '方法返回': 'RETURNF', '私有': '#DIM', '恢复字色': 'RESETCOLOR',
+          '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
+          '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
+          '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
+          '字色': 'SETCOLOR', '底色': 'SETBGCOLOR', '恢复底色': 'RESETBGCOLOR',
+          '字形': 'FONTSTYLE', '加粗': 'FONTBOLD', '倾斜': 'FONTITALIC', '恢复字形': 'FONTREGULAR',
+          '分隔线': 'DRAWLINE', '清行': 'CLEARLINE', '自定分隔线': 'DRAWLINEFORM',
+          '输入整数': 'INPUT', '输入文本': 'INPUTS', '置位': 'SETBIT', '清位': 'CLEARBIT', '翻位': 'INVERTBIT'}
+# Keep D output atomic: skip/style scope includes interpolation, newline and wait.
+DEFAULT_OUTPUT = {
+    'default-text': ('原色接写', '原色插值'),
+    'default-line': ('原色说', '原色插值说'),
+    'default-pause-line': ('原色说等候', '原色插值说等候'),
+}
+TEXT = {'PRINT': 'text', 'PRINTL': 'line', 'PRINTW': 'pause-line',
+        'PRINTFORM': 'text', 'PRINTFORML': 'line', 'PRINTFORMW': 'pause-line'}
+for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default-pause-line')):
+    for command, word in zip(('PRINTD', 'PRINTFORMD'), DEFAULT_OUTPUT[mode]):
+        TEXT[command + suffix] = mode
+        AUTHOR[word] = command + suffix
+FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
+                  'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
+AUTHOR.update({'尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP'})
+# Only a literal identifier with optional constant, unpadded interpolation.
+FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
+
+
+def fixed_target(arg: str) -> tuple[str, str] | None:
+    pos = 0
+    pieces = []
+    while match := FORM_PART.match(arg, pos):
+        if match[1] and int(match[1]) >= 2**63:
+            return None
+        pieces.append(match[1] or match[2] or match[0])
+        pos = match.end()
+    rest = arg[pos:].lstrip(' \t')
+    name = ''.join(pieces)
+    if not NAME.fullmatch(name) or (rest and rest[0] not in '(,'):
+        return None
+    return name, rest
+
+
+LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
+LOOPS = frozenset(LOOP_END.values())
+FLOW = {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
+ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
+STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
+DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
+RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
+    'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
+    'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
+# ff3ce7e VariableData.cs:158–360: union of both registration tables, by key
+# (including aliases), not just the subset we support as operands.
+SYSTEM_VARIABLES = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | frozenset('''
+    ARGF LOCALF RESULTF RAND RANDDATA NO CSTR ISASSI SAVEDATA_TEXT CDFLAG DITEMTYPE DA DB DC DD DE TA TB
+    ITEMPRICE BASENAME CDFLAGNAME1 CDFLAGNAME2 CSTRNAME DAYNAME EQUIPNAME EXNAME EXPNAME GLOBALNAME
+    GLOBALSNAME MARKNAME MONEYNAME PALAMNAME SAVESTRNAME SOURCENAME STAINNAME STRNAME TCVARNAME
+    TEQUIPNAME TIMENAME TSTRNAME
+    GAMEBASE_ALLOWVERSION GAMEBASE_AUTHER GAMEBASE_AUTHOR GAMEBASE_DEFAULTCHARA GAMEBASE_GAMECODE
+    GAMEBASE_INFO GAMEBASE_NOITEM GAMEBASE_TITLE GAMEBASE_URL GAMEBASE_VERSION GAMEBASE_VERSIONNAME GAMEBASE_YEAR
+    DRAWLINESTR EMUERA_VERSION LASTLOAD_TEXT LASTLOAD_VERSION MONEYLABEL WINDOW_TITLE
+    __FILE__ __FUNCTION__ __INT_MAX__ __INT_MIN__ __LINE__
+'''.split())
+# Additional reserved words for the narrow private-parameter path only.
+PRIVATE_RESERVED = RESERVED | FORM_TRANSFERS.keys() | {
+    'INT', 'REFFUNC', 'PRIVATE', 'REFF', '__DEBUG__', '__SKIP__', '_', 'VARIADIC', 'ARGF', 'LOCALF', 'RESULTF'}
+INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
+
+
+@dataclass
+class Block:
+    kind: str
+    at: Span
+    fallback: bool = False
+    has_case: bool = False
+    counter: Slot | None = None
+    text_selector: bool = False
+
+
+def case_values(arg: str, text: bool) -> tuple[int | Inclusive | CaseTest | Literal, ...]:
+    values: list[int | Inclusive | CaseTest | Literal] = []
+    for item in arguments(',' + arg):
+        if text:
+            # Exact equality only. Ordered string comparison depends on SCExpression.
+            if not QUOTED.fullmatch(item):
+                raise Unsupported('case-value')
+            values.append(Literal(item[1:-1]))
+            continue
+        match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
+        bounds = [match[2]] if match else re.split(r'[ \t]+TO[ \t]+', item, flags=re.I | re.ASCII)
+        if len(bounds) > 2 or not all(map(integer_literal, bounds)):
+            raise Unsupported('case-value')
+        first = int(bounds[0])
+        if match:
+            values.append(CaseTest(match[1], first))
+        else:
+            values.append(first if len(bounds) == 1 else Inclusive(first, int(bounds[1])))
+    return tuple(values)
+
+
+def call_value(item: str, symbols: Symbols) -> Operand:
+    # A single literal fragment in a quoted format is already a string value.
+    if item.startswith('@"') and QUOTED.fullmatch(item[1:]):
+        body = item[2:-1]
+        if not any(ch in body for ch in '%{}'):
+            formatted(body, symbols)  # Reuse the triple-symbol policy; QUOTED already excludes escapes.
+            return Literal(body)
+    return expression(item, symbols, actual=True)
+
+
+def counted(key: str, arg: str, symbols: Symbols) -> Counted:
+    if key == 'REPEAT':
+        count = expression(arg, symbols)
+        if not isinstance(count, int) or count <= 0:
+            raise Unsupported('repeat-bound')
+        return Counted(Slot('COUNT', (0,)), 0, count, 1)
+    fields = arguments(',' + arg)
+    if len(fields) not in (3, 4):
+        raise Invalid('for-arity')
+    dest = slot(fields[0], symbols)
+    if (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private) or not isinstance(dest.indices[0], int):
+        raise Unsupported('for-counter')
+    step = fields[3] if len(fields) == 4 else '1'
+    if not INTEGER.fullmatch(step) or not 0 < abs(int(step)) < 2**63:
+        raise Unsupported('for-step')
+    return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), int(step))
+
+
+def color(arg: str) -> int:
+    parts = arguments(',' + arg)
+    if len(parts) not in (1, 3):
+        raise Invalid('color-arity')
+    if len(parts) == 1 and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', parts[0]):
+        return int(parts[0], 16)
+    if not all(INTEGER.fullmatch(v) for v in parts):
+        raise Unsupported('color-value')
+    values = tuple(map(int, parts))
+    limit = 0xffffff if len(values) == 1 else 255
+    if any(not 0 <= n <= limit for n in values):
+        raise Unsupported('color-range')
+    return values[0] if len(values) == 1 else (values[0] << 16) | (values[1] << 8) | values[2]
+
+
+def classify(line: str) -> str:
+    """Fixed vocabulary only; these are still BLOCKED, not compatibility hits."""
+    if '=' in line:
+        return 'unsupported-store'
+    key = line.upper().split(' ', 1)[0]
+    if key.startswith(('PRINT', 'DATA', 'ENDDATA')):
+        return 'unsupported-output'
+    if key.startswith(('FOR', 'NEXT', 'REPEAT', 'REND', 'WHILE', 'WEND', 'DO', 'LOOP')):
+        return 'unsupported-loop'
+    if key.startswith(('JUMP', 'TRY', 'GOTO', '$', 'RETURNF')):
+        return 'unsupported-transfer'
+    return 'unknown'
+
+
+def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
+          symbols: Symbols | None = None) -> tuple[Unit, ...]:
+    """Unlinked units. Spans address original bytes, not Unicode offsets."""
+    offset = len(BOM_UTF8) if raw.startswith(BOM_UTF8) else 0
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        start = offset + exc.start
+        pos = Span(raw.count(b'\n', 0, start) + 1, start, offset + exc.end)
+        return (Unit('', pos, (), (Issue('encoding', pos),)),)
+
+    # Scope is file-local during compilation, and cleared at every header.
+    symbols = replace(symbols, private={}, private_parameter=None) if symbols is not None else Symbols()
+    private: list[Private] = []
+    method: Span | None = None
+    units: list[Unit] = []
+    header = Span(1, offset, offset)
+    name = source_name = ''
+    params: tuple[Parameter, ...] = ()
+    pending: str | None = None
+    ops: list[Op] = []
+    errors: dict[str, Issue] = {}
+    blocks: list[Block] = []
+    skip: Span | None = None
+    single: Span | None = None
+
+    def reject(code: str, at: Span, state: State = State.BLOCKED) -> None:
+        if code not in errors or state > errors[code].state:
+            errors[code] = Issue(code, at, state)
+            ops.clear()
+
+    def bind_parameter() -> None:
+        nonlocal pending, params
+        if pending is None:
+            return
+        # Close the header once, even if the first statement subsequently fails.
+        target, pending = pending, None
+        if (not method and not errors
+                and any(d.name == target and d.size == 1 and not d.dynamic for d in private)
+                and not any(key.casefold() == target.casefold() for key in symbols.reserved)):
+            symbols.private_parameter = target
+            params = (Parameter(slot(target, symbols), 0),)
+        else:
+            reject('signature', header, State.BLOCKED if author else State.LEGACY)
+
+    def finish() -> None:
+        nonlocal single
+        bind_parameter()
+        if single:
+            reject('dangling-sif', single)
+        if skip:
+            reject('skip-boundary', skip)
+        if blocks:
+            reject('unclosed-' + blocks[0].kind, blocks[0].at)
+        if not ops and not errors:
+            # Process.ScriptProc ends an ordinary function at the next label or EOF.
+            if name and not author and not method and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name):
+                ops.append(Op('fallthrough', 0, header))
+            else:
+                reject('empty', header)
+        if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
+            reject('invalid-fallthrough', ops[0].at)
+        if method and not errors and (ops[-1].kind != 'return-method' or blocks):
+            reject('method-fallthrough', method)
+        units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method, source_name))
+        symbols.private.clear()
+        symbols.private_parameter = None
+        private.clear()
+        single = None
+        blocks.clear()
+        ops.clear()
+        errors.clear()
+
+    def statement(line: str, at: Span) -> None:
+        nonlocal single, method
+        parts = re.split(r'[ \t]', line, maxsplit=1)
+        token, arg = parts[0], parts[1] if len(parts) == 2 else ''
+        key = AUTHOR.get(token, '') if author else token.upper()
+        if key in ('#DIM', '#FUNCTION'):
+            if ops or single or blocks:
+                raise Invalid('late-declaration')
+            if key == '#FUNCTION':
+                if arg.strip() or method or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                    raise Invalid('method-header')
+                method = at
+                if name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known:
+                    reject('method-policy', at)
+                return
+            dim = DECL.fullmatch(arg.strip(' \t'))
+            if not dim:
+                reject('directive', at, State.BLOCKED if author else State.LEGACY)
+                return
+            bank = dim[2].upper()
+            size = int(dim[3] or '1')
+            if (size > 1_000_000 or bank in RESERVED or bank in symbols.reserved
+                    or bank in symbols.private or not symbols.headers_known
+                    or (pending and (bank in SYSTEM_VARIABLES or dim[2].casefold().upper() in SYSTEM_VARIABLES))):
+                raise Invalid('private-declaration')
+            spelling = bank_name(dim[2], pending)
+            symbols.private[bank] = size
+            private.append(Private(spelling, size, (dim[1] or '').upper() == 'DYNAMIC', at))
+            return
+        bind_parameter()
+        output = TEXT.get(key)
+        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
+                       or key in FORM_TRANSFERS or output in ('pause-line', 'default-pause-line')):
+            raise Invalid('unsafe-method')
+        top = blocks[-1] if blocks else None
+        if top and top.kind == 'select' and not top.has_case and key != 'CASE':
+            raise Invalid('missing-case')
+        if single and key in FLOW:
+            raise Invalid('partial-sif')
+        if output:
+            if 'FORM' in key:
+                try:
+                    value = formatted(arg, symbols)
+                except Unsupported:
+                    if output in DEFAULT_OUTPUT:
+                        raise Unsupported('unsupported-output')
+                    reject('format', at, State.BLOCKED if author else State.LEGACY)
+                    return
+            else:
+                value = arg
+            if not errors:
+                if output in DEFAULT_OUTPUT:
+                    ops.append(Op(output, value, at))
+                    return
+                ops.append(Op('format' if isinstance(value, Format) else 'text', value, at))
+                if output != 'text':
+                    ops.append(Op('newline', None, at))
+                if output == 'pause-line':
+                    ops.append(Op('wait', None, at))
+            return
+
+        arg = arg.strip(' \t')
+        exact_target = None
+        if not author and key in FORM_TRANSFERS:
+            fixed = fixed_target(arg)
+            if not fixed:
+                reject('dynamic', at, State.LEGACY if arg else State.BLOCKED)
+                return
+            exact_target, rest = fixed
+            key = FORM_TRANSFERS[key]
+            arg = exact_target + rest
+        if key in ('IF', 'SIF', 'ELSEIF'):
+            if key == 'ELSEIF':
+                if not top or top.kind != 'if' or top.fallback:
+                    raise Invalid('branch')
+            elif key == 'IF':
+                blocks.append(Block('if', at))
+            else:
+                single = at
+            if author and token == '若':
+                if arg not in aliases:
+                    raise Invalid('condition')
+                cond = Slot('FLAG', (aliases[arg],))
+            else:
+                try:
+                    cond = expression(arg, symbols)
+                except Unsupported as exc:
+                    state = State.LEGACY if key == 'IF' and not author else State.BLOCKED
+                    reject('expression-' + str(exc), at, state)
+                    return
+            if key != 'ELSEIF' and isinstance(cond, Slot) and cond.bank == 'FLAG' and isinstance(cond.indices[0], int):
+                op = Op('if-flag', cond.indices[0], at)
+            else:
+                op = Op('elseif' if key == 'ELSEIF' else 'if', cond, at)
+        elif key in ('ELSE', 'ENDIF', 'CASEELSE', 'ENDSELECT'):
+            kind = 'if' if key in ('ELSE', 'ENDIF') else 'select'
+            if arg or not top or top.kind != kind:
+                raise Invalid('branch')
+            if key.startswith('END'):
+                blocks.pop()
+                op = Op('end' if kind == 'if' else 'end-select', None, at)
+            else:
+                if top.fallback:
+                    raise Invalid('branch')
+                top.fallback = True
+                op = Op('else' if kind == 'if' else 'default', None, at)
+        elif key == 'SELECTCASE':
+            selection = Block('select', at)
+            blocks.append(selection)
+            selector = expression(arg, symbols, actual=True)
+            selection.text_selector = is_text(selector)
+            op = Op('select', selector, at)
+        elif key == 'CASE':
+            if not top or top.kind != 'select' or top.fallback:
+                raise Invalid('branch')
+            top.has_case = True
+            op = Op('case', case_values(arg, top.text_selector), at)
+        elif author and key == 'FALLTHROUGH':
+            if arg or method or ops or blocks or single or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                raise Invalid('invalid-fallthrough')
+            op = Op('fallthrough', 0, at)
+        elif key in ('FOR', 'REPEAT'):
+            loop = counted(key, arg, symbols)
+            if any(b.counter == loop.counter for b in blocks):
+                raise Invalid('nested-counter')
+            blocks.append(Block(key.lower(), at, counter=loop.counter))
+            op = Op(key.lower(), loop, at)
+        elif key == 'WHILE' or (key == 'DO' and not arg):
+            blocks.append(Block(key.lower(), at))
+            op = Op(key.lower(), expression(arg, symbols) if key == 'WHILE' else None, at)
+        elif key in LOOP_END:
+            if not top or top.kind != LOOP_END[key] or (key != 'LOOP' and arg):
+                raise Invalid('loop-boundary')
+            blocks.pop()
+            op = Op(key.lower(), expression(arg, symbols) if key == 'LOOP' else None, at)
+        elif key in ('BREAK', 'CONTINUE') and not arg:
+            enclosing = next((b for b in reversed(blocks) if b.kind in LOOPS), None)
+            if not enclosing:
+                raise Invalid('outside-loop')
+            # Even BREAK advances a counted loop. Keep the nearest loop kind explicit.
+            op = Op(key.lower(), enclosing.kind, at)
+        elif key in ('SETCOLOR', 'SETBGCOLOR'):
+            op = Op('foreground' if key == 'SETCOLOR' else 'background', color(arg), at)
+        elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
+            # Replacement uses just the low four bits. Negative constants warn;
+            # do not fold arbitrary expressions or erase their effects.
+            mask = arg or '0'
+            if not NUMBER.fullmatch(mask) or int(mask) >= 2**63:
+                raise Unsupported('font-style')
+            op = Op('font-style', int(mask) & 15, at)
+        elif key in ('FONTBOLD', 'FONTITALIC') and not arg:
+            # These modify the current style, which may come from a caller.
+            op = Op('add-bold' if key == 'FONTBOLD' else 'add-italic', None, at)
+        elif key == 'CLEARLINE':
+            op = Op('clear-lines', expression(arg, symbols), at)
+        elif key == 'DRAWLINE' and not arg:
+            op = Op('separator-line', None, at)
+        elif key == 'DRAWLINEFORM':
+            # A custom bar includes its newline. Its width remains a host decision.
+            if (not arg or not arg.isprintable() or not line.endswith(arg)
+                    or any(c in arg for c in ';\\%{}')):
+                raise Unsupported('bar-pattern')
+            op = Op('custom-bar', formatted(arg, symbols), at)
+        elif key in ('INPUT', 'INPUTS') and not arg:
+            # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
+            op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
+        elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
+            target, *fields = arguments(',' + arg)
+            dest = slot(target, symbols)
+            if not fields or any(not NUMBER.fullmatch(v) or int(v) > 63 for v in fields):
+                raise Unsupported('bit-position')
+            # Read and write the destination for EACH bit, in order, even for duplicates.
+            op = Op(key.lower(), BitWrite(dest, tuple(map(int, fields))), at)
+        elif key == 'RESETBGCOLOR' and not arg:
+            op = Op('reset-background', None, at)
+        elif key == 'WAIT' and not arg:
+            op = Op('wait', None, at)
+        elif key == 'RESETCOLOR' and not arg:
+            op = Op('reset-foreground', None, at)
+        elif key == 'VARSET':
+            bank, sep, rhs = arg.partition(',')
+            bank = bank_name(bank.strip(' \t'), symbols.private_parameter)
+            if bank not in ARRAYS and bank.upper() not in symbols.private:
+                raise Unsupported('fill-target')
+            op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
+        elif key == 'RETURNF':
+            if not method:
+                raise Invalid('not-method')
+            op = Op('return-method', expression(arg, symbols), at)
+        elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
+            try:
+                if key == 'RETURN':
+                    if not arg or integer_literal(arg):
+                        op = Op('return', int(arg or '0'), at)
+                    else:
+                        op = Op('return', expression(arg, symbols), at)
+                else:
+                    match = NAME.match(arg)
+                    if not match:
+                        raise Invalid('call-name')
+                    args = tuple(call_value(item, symbols) for item in arguments(arg[match.end():]))
+                    op = Op(key.lower(), Call(match[0].casefold(), args), at, exact_target)
+            except Unsupported as exc:
+                reject('operands-' + str(exc), at, State.BLOCKED if author or key.endswith('JUMP') else State.LEGACY)
+                return
+        elif not author and line.startswith(('#', '[')):
+            reject('directive', at, State.LEGACY)
+            return
+        else:
+            statement_text = arg if author else line
+            assign = ASSIGN.fullmatch(statement_text)
+            step = STEP.fullmatch(statement_text)
+            if (not assign and not step) or (author and key != 'SET'):
+                raise Invalid(classify(line))
+            if step:
+                dest, operator, rhs = slot(step[1], symbols), step[2][0] + '=', 1
+            elif assign:
+                dest, operator, rhs = slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
+            else:
+                raise Invalid('assignment')
+            if operator != '=' and any(isinstance(i, str) for i in dest.indices):
+                # AddConst uses PlusValue with one index evaluation. Other compound
+                # updates can read the index again after evaluating a dynamic RHS.
+                if operator not in ('+=', '-=') or not isinstance(rhs, int) or rhs < 0:
+                    raise Unsupported('update-index')
+            op = Op('store', Store(dest, rhs, operator), at)
+        if not errors:
+            ops.append(op)
+
+    for number, physical in enumerate(text.split('\n'), 1):
+        stop = offset + len(physical.encode('utf-8'))
+        at = Span(number, offset, stop - int(physical.endswith('\r')))
+        offset = stop + 1
+        line = physical.removesuffix('\r').lstrip(' \t')
+        if '\r' in line or '\x00' in line:
+            reject('control', at)
+            continue
+        if not line:
+            continue
+        if not author:
+            # The candidate preserves everything after the first raw PRINT separator.
+            if '[[' in line:
+                reject('rename', at)
+                continue
+            # DRAWLINEFORM consumes the rest of the physical line as a format too.
+            command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
+            if command not in TEXT and command != 'DRAWLINEFORM':
+                if ';' in line and line.partition(';')[0].upper() in TEXT:
+                    reject('print-separator', at)
+                    continue
+                if ';!;' in line or ';#;' in line:
+                    reject('conditional-comment', at)
+                    continue
+                # The host consumes one command separator before lexing comments.
+                # A space before ';' has already served as that separator.
+                if command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;')):
+                    line = line.replace(';', ' ', 1)
+                line = strip_comment(line).rstrip(' \t')
+            marker = line if line.startswith('[') else ''
+            if marker == '[SKIPSTART]':
+                if skip:
+                    reject('nested-skip', at)
+                skip = at
+                continue
+            if marker == '[SKIPEND]':
+                if not skip:
+                    reject('unexpected-skip', at)
+                skip = None
+                continue
+            # ErbLoader evaluates disabled regions before ParseLabelLine. Inert
+            # headers cannot terminate an active function or shadow a real label.
+            if skip:
+                if marker or line.startswith(('{', '}')):
+                    reject('complex-skip', at)
+                continue
+        if not line or line.startswith(';'):
+            continue
+        if (line.startswith('场景 ') if author else line.startswith('@')):
+            if name or errors:
+                finish()
+            header = at
+            method = None
+            params = ()
+            label = (line[3:] if author else line[1:]).strip(' \t')
+            match = NAME.match(label)
+            source_name = match[0] if match else ''
+            name = source_name.casefold()
+            if not match:
+                reject('header', at)
+            elif match.end() != len(label):
+                try:
+                    if name in EVENTS:
+                        raise Invalid('event-signature')
+                    tail = label[match.end():]
+                    params = parameters(tail)
+                except Invalid as exc:
+                    reject(str(exc), at)
+                except Unsupported:
+                    # Only the canonical draft can spell the implicit index and default.
+                    suffix = r':0[ \t]*=[ \t]*0' if author else ''
+                    candidate = re.fullmatch(r'\([ \t]*([^\W\d]\w*)' + suffix + r'[ \t]*\)', tail.strip(' \t'))
+                    if (candidate and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
+                            and candidate[1].upper() not in PRIVATE_RESERVED
+                            and candidate[1].casefold().upper() not in PRIVATE_RESERVED
+                            and candidate[1].casefold() not in symbols.methods):
+                        pending = candidate[1]
+                    else:
+                        reject('signature', at, State.BLOCKED if author else State.LEGACY)
+            continue
+        if not name:
+            if not errors:
+                header = at
+            reject('orphan', at)
+            continue
+        closing = single
+        try:
+            statement(line, at)
+        except (Invalid, Unsupported) as exc:
+            reject(str(exc), at)
+        if closing:
+            if not errors:
+                ops.append(Op('end', None, closing))
+            single = None
+    finish()
+    return tuple(units)
