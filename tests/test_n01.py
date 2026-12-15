@@ -727,6 +727,52 @@ class NarrativeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rejected.draft('style.erb')
 
+    def test_n0130_exact_table_subscript(self):
+        profile = Profile.native_rules()
+        table = '1,潮\n2,潮・岸\n3,潮·岸\n4,岸'
+        self.write('CSV/Talent.csv', table)
+        self.write('a.erb', '@Scene\nRETURN TALENT:TARGET:潮・岸 + TALENT:潮·岸')
+        result = self.session.build(self.root, profile)
+        self.assertIn('TALENT:TARGET:2 + TALENT:TARGET:3', result.draft('a.erb'))
+        for value in ('TALENT:TARGET:潮・岸外', 'TALENT:TARGET:潮 ・岸', 'TALENT:潮・岸:2', '潮・岸'):
+            self.write('a.erb', '@Scene\nRETURN ' + value)
+            self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('a.erb', '@Scene\nRETURN TALENT:TARGET:潮・岸')
+        for conflict in ('5,潮・岸', '2,重号'):
+            self.write('CSV/Talent.csv', table + '\n' + conflict)
+            self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('CSV/Talent.csv', table)
+        self.write('collision.erh', '#DIM CONST 潮・岸 = 5')
+        self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+
+    def test_n0130_alias_binding_and_stable_updates(self):
+        profile = Profile.native_rules()
+        self.write('keys.erh', '#DIM CONST StepBase = 3\n#DIM CONST StepAlias = StepBase')
+        operators = ('+=', '-=', '*=', '/=', '%=')
+        self.write('main.erb', '@SYSTEM_TITLE\n' + '\n'.join(
+            f'FLAG:(LOCAL:1 + 1) {op} FLAG:(ARG:1 + StepAlias) + 1' for op in operators))
+        result = self.session.build(self.root, profile, native=True)
+        self.assertEqual(result.symbols.constant('StepAlias'), 3)
+        self.assertEqual(tuple(o.value.operator for o in result.files['main.erb'][0].ops), operators)
+        story = result.draft('main.erb')
+        self.assertNotIn('StepAlias', story)
+        self.write('other.erb', '@StepBase\nWAIT')
+        shadowed = self.session.build(self.root, profile)
+        self.assertNotIn('StepAlias', shadowed.symbols.constants)
+        self.assertFalse(shadowed.files['main.erb'][0].ops)
+        with self.assertRaisesRegex(ValueError, 'constant name conflict'):
+            self.session.build(self.root, profile, native=True)
+        self.write('other.erb', '@Side\n#FUNCTION\nRETURNF 1')
+        self.write('main.erb', '@BadRhs\nFLAG:ARG += LOCAL + Side()\n'
+                   '@BadDraw\nFLAG:ARG *= FLAG:(RAND:3)\n'
+                   '@BadDest\nFLAG:(LOCAL + Side()) %= 4\n'
+                   '@Fixed\nFLAG:2 += Side()')
+        checked = self.session.build(self.root, profile)
+        self.assertEqual(checked.symbols.constant('StepAlias'), 3)
+        units = checked.files['main.erb']
+        self.assertEqual([u.issues[0].code for u in units[:3]], ['update-index', 'update-index', 'unstable-index'])
+        self.assertEqual(units[3].state, State.GENERATED)
+
     def test_index_expression_closure_and_refusals(self):
         from tools.n01.terms import Index, Slot
 

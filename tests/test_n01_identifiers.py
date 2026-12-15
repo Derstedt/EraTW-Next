@@ -1,0 +1,58 @@
+"""Original native declaration and keyword boundaries, independent of the loader."""
+import unittest
+
+from tools.n01.symbols import PackageNames, Symbols, builtin_conflicts
+
+
+class IdentifierTests(unittest.TestCase):
+    def test_whole_declaration_not_its_suffix_or_values(self):
+        raw = ('#DIM CONST Dawn = 17\n#DIM SAVEDATA 岸・Dawn, Dawn\n'
+               '#DIMS CONST 雾（MAX） = "MIN"\n#DEFINE 山·GETBIT Dawn').encode()
+        package = PackageNames()
+        self.assertFalse(builtin_conflicts(raw, package))
+        self.assertEqual(package.declarations, {'DAWN': 1, '岸・DAWN': 1, '雾（MAX）': 1, '山·GETBIT': 1})
+        symbols = Symbols(native=True)
+        symbols.header('names.erh', raw)
+        self.assertEqual(symbols.constant('Dawn'), 17)
+        self.assertEqual(symbols.reserved, set(package.declarations))
+        self.assertEqual(builtin_conflicts(b'#DIM STATIC getbit', package), {'GETBIT'})
+        builtin_conflicts(b'#DIM DYNAMIC dawn', package)
+        self.assertEqual(package.declarations['DAWN'], 2)
+        symbols.header('joined.erh', b'{\n#DIM Store =\nDawn\n}')
+        self.assertEqual(symbols.constant('Dawn'), 17)
+        symbols.header('shadow.erh', b'{\n#DIM\ndawn\n}')
+        self.assertIsNone(symbols.constant('Dawn'))
+
+    def test_alias_rows_record_only_the_left_side(self):
+        for lines in (['#DIM CONST Tide = 14', '#DIM CONST Wave = Tide'],
+                      ['#DIM CONST Wave = Tide', '#DIM CONST Tide = 14']):
+            raw = ('\ufeff; demo\r\n' + '\r\n'.join(lines)).encode()
+            symbols = Symbols(native=True)
+            symbols.header('vals.erh', raw, strict=True)
+            self.assertEqual(symbols.constant('Tide'), 14)
+            self.assertIsNone(symbols.constant('Wave'))
+            self.assertEqual(symbols.alias_rows, [('Wave', 'Tide', 'vals.erh', lines.index('#DIM CONST Wave = Tide') + 2)])
+            package = PackageNames()
+            builtin_conflicts(raw, package)
+            self.assertEqual(package.declarations, {'TIDE': 1, 'WAVE': 1})
+        for bad in ('#DIM CONST Wave = Tide + 1', '#DIM CONST Wave = Tide;!; + 2',
+                    '[IF_DEBUG]\n#DIM CONST Wave = Tide\n[ENDIF]', '{\n#DIM CONST Wave = Tide\n}',
+                    '#DIM CONST Wave = [[Tide]]', '#DIM Wave = Tide', '#DIM CONST Wave, 1 = Tide'):
+            symbols = Symbols(native=True)
+            symbols.header('bad.erh', bad.encode())
+            self.assertFalse(symbols.alias_rows)
+            with self.assertRaises(ValueError):
+                symbols.header('bad.erh', bad.encode(), strict=True)
+        with self.assertRaises(ValueError):
+            Symbols().header('legacy.erh', b'#DIM CONST Wave = Tide', strict=True)
+
+    def test_exact_csv_keys(self):
+        symbols = Symbols(native=True)
+        raw = '1,雾（晨）\n2,潮・岸\n3,潮·岸\n4,风+雪\n5,潮・岸\n6,\n7,海　风'.encode()
+        for table in ('TALENT', 'TCVAR', 'FLAG'):
+            symbols.table(f'CSV/{table}.csv', raw)
+            self.assertEqual({key: d.number for (bank, key), d in symbols.names.items() if bank == table},
+                             {'雾（晨）': 1, '潮·岸': 3})
+        legacy = Symbols()
+        legacy.table('CSV/Talent.csv', raw)
+        self.assertFalse(legacy.names)

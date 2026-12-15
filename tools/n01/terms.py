@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .symbols import BUILTINS, PURE_BUILTINS, Symbols
+from .symbols import BUILTINS, PURE_BUILTINS, Symbols, _IDENTIFIER
 
 
 class Unsupported(ValueError):
@@ -43,8 +43,11 @@ _STRING = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*"')
 TOKEN = re.compile(_STRING.pattern + r'|\w+（\w+）|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
 
 
+_FORM_START = ('@"', r'\@')
+
+
 def _quoted_end(text: str, start: int, level: int = 0) -> int:
-    """Exclusive end of a string or @-form. Scan boundaries; do not unescape."""
+    """Exclusive end of a string, @-form or conditional operand. Scan boundaries; do not unescape."""
     if text[start] == '"':
         match = _STRING.match(text, start)
         if not match:
@@ -52,14 +55,17 @@ def _quoted_end(text: str, start: int, level: int = 0) -> int:
         return match.end()
     if level >= 16:
         raise Unsupported('complexity')
-    pos = start + 2  # @"
+    pos = start + 2
+    if text[start] == '\\':  # A standalone yen-at is also a string operand in Analyse.
+        return _conditional_parts(text, pos, level + 1)[1]
     while pos < len(text):
         ch = text[pos]
         if ch == '"':
             return pos + 1
         if ch == '\\':
             if text.startswith(r'\@', pos):
-                raise Unsupported('string-form')
+                pos = _conditional_parts(text, pos + 2, level + 1)[1]
+                continue
             pos += 2
         elif ch in '%{':
             pos = interpolation_end(text, pos, level + 1) + 1
@@ -75,7 +81,7 @@ def interpolation_end(text: str, start: int, level: int = 0) -> int:
     depth = 0
     while pos < len(text):
         ch = text[pos]
-        if ch == '"' or text.startswith('@"', pos):
+        if ch == '"' or text.startswith(_FORM_START, pos):
             pos = _quoted_end(text, pos, level)
             continue
         if ch == closing and not depth:
@@ -95,14 +101,19 @@ def interpolation_end(text: str, start: int, level: int = 0) -> int:
 
 
 def _expression_tokens(text: str) -> list[str]:
-    if '@"' not in text:
+    if '@"' not in text and r'\@' not in text and (':' not in text or text.isascii()):
         return TOKEN.findall(text)
     tokens = []
     pos = 0
     while match := TOKEN.search(text, pos):
-        if text.startswith('@"', match.start()):
+        if text.startswith(_FORM_START, match.start()):
             pos = _quoted_end(text, match.start())
             tokens.append(text[match.start():pos])
+        elif tokens and tokens[-1] == ':' and (word := _IDENTIFIER.match(text, match.start())):
+            # Only a subscript can consume a full CSV key. Never widen NAME,
+            # match a prefix, or combine tokens separated by whitespace.
+            tokens.append(word[0])
+            pos = word.end()
         else:
             tokens.append(match[0])
             pos = match.end()
@@ -208,7 +219,19 @@ class Choice:
     no: Operand
 
 
-Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice
+@dataclass(frozen=True, slots=True)
+class ConditionalText:
+    test: Operand
+    yes: Format | str
+    no: Format | str
+
+    def render(self) -> str:
+        def arm(value):
+            return (value if isinstance(value, Format) else Format((value,))).render(arm=True)
+        return r'\@' + render(self.test) + '?' + arm(self.yes) + '#' + arm(self.no) + r'\@'
+
+
+Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
@@ -227,7 +250,7 @@ _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLA
 
 
 def is_text(value: Operand) -> bool:
-    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod))
+    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, ConditionalText))
             or isinstance(value, Expr) and value.op == '+' and len(value.args) == 2 and is_text(value.args[0])
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
@@ -271,6 +294,8 @@ def render(value: Operand) -> str:
     if isinstance(value, Literal):
         text = value.text.replace('\\', '\\\\').replace('"', r'\"').replace('\n', r'\n').replace('\t', r'\t')
         return '"' + text + '"'
+    if isinstance(value, ConditionalText):
+        return value.render()
     if isinstance(value, RandomIndex):
         return 'RAND:(' + render(value.bound) + ')'
     if isinstance(value, Draw):
@@ -376,7 +401,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                 indices.append(part)
             continue
         key = part.upper()
-        if key in ARRAYS:
+        if symbols and symbols.native and not re.fullmatch(r'\w+', part):
+            # Punctuated names require exact, unique table evidence, never
+            # a macro, variable or declaration with competing ownership.
+            if (not symbols.headers_known or i != int(character_array) or (table, part) not in symbols.names
+                    or key in symbols.reserved or part.casefold().upper() in symbols.reserved
+                    or key in symbols.private or key in symbols.macros or part in symbols.shared):
+                raise Unsupported('index')
+            indices.append(symbols.names[table, part].number)
+        elif key in ARRAYS:
             indices.append(key)
         elif part.isascii() and part.isdigit():
             indices.append(unsigned(part))
@@ -477,17 +510,23 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if is_text(child):
                 raise Invalid('unary-type')
             left = Expr(token, (child,))
-        elif token.startswith('@"') and symbols and symbols.native:
-            # Only direct string operands can be concatenated without a cast.
-            body = token[2:-1]
-            form = formatted(body, symbols)
+        elif token.startswith(_FORM_START) and symbols and symbols.native:
+            # Bare yen-at and @"..." are string operands. Keep conditionals lazy;
+            # unpadded braces use the same Int64.ToString() as unary TOSTR.
+            form = formatted(token[2:-1] if token.startswith('@"') else token, symbols)
             parts = form.fragments if isinstance(form, Format) else (form,)
-            operands = [Literal(v) if isinstance(v, str) else v for v in parts]
-            if not 1 <= len(operands) <= 16 or not all(map(is_text, operands)):
+            if not 1 <= len(parts) <= 16:
                 raise Unsupported('string-form')
-            left = operands[0]
-            for part in operands[1:]:
-                left = Expr('+', (left, part))
+            for i, part in enumerate(parts):
+                if isinstance(part, str):
+                    part = Literal(part)
+                elif isinstance(part, PaddedLiteral):
+                    raise Unsupported('string-form')
+                elif not is_text(part):
+                    if 'TOSTR' not in symbols.builtins or 'TOSTR' in symbols.reserved or 'TOSTR' in symbols.private:
+                        raise Unsupported('string-form')
+                    part = Builtin('TOSTR', (part,))
+                left = Expr('+', (left, part)) if i else part
         elif QUOTED.fullmatch(token):
             left = Literal(token[1:-1])
         elif symbols and symbols.native and _STRING.fullmatch(token):
@@ -648,13 +687,13 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
 
 
 def strip_comment(line: str) -> str:
-    if '"' not in line:
+    if '"' not in line and r'\@' not in line:
         return line.partition(';')[0]
     pos = 0
     while pos < len(line):
         if line[pos] == ';':
             return line[:pos]
-        if line[pos] == '"' or line.startswith('@"', pos):
+        if line[pos] == '"' or line.startswith(_FORM_START, pos):
             try:
                 pos = _quoted_end(line, pos)
             except (Invalid, Unsupported):
@@ -683,7 +722,7 @@ def arguments(text: str, *, holes: bool = False) -> tuple[str, ...]:
     items = []
     while i < len(text):
         ch = text[i]
-        if ch == '"' or text.startswith('@"', i):
+        if ch == '"' or text.startswith(_FORM_START, i):
             i = _quoted_end(text, i)
             continue
         if ch == '(':
@@ -825,27 +864,16 @@ class PaddedLiteral:
     align: str | None
 
 
-@dataclass(frozen=True, slots=True)
-class ConditionalText:
-    test: Operand
-    yes: Format | str
-    no: Format | str
-
-    def render(self) -> str:
-        def arm(value):
-            return (value if isinstance(value, Format) else Format((value,))).render()
-        return r'\@' + render(self.test) + '?' + arm(self.yes) + '#' + arm(self.no) + r'\@'
-
-
 class Format(NamedTuple):
     fragments: tuple[str | Operand | PaddedLiteral | ConditionalText, ...]
 
-    def render(self) -> str:
+    def render(self, *, arm: bool = False) -> str:
         def part(item):
             if isinstance(item, str):
-                return ''.join(ENCODE.get(c, c) for c in item)
+                return ''.join(r'\#' if arm and c == '#' else ENCODE.get(c, c) for c in item)
             if isinstance(item, ConditionalText):
-                return item.render()
+                # An arm ends at a bare yen-at. Nest via a percent expression instead.
+                return '%' + item.render() + '%' if arm else item.render()
             if isinstance(item, PaddedLiteral):
                 suffix = ',' + item.align if item.align else ''
                 return f'%"{item.text}",{item.width}{suffix}%'
@@ -932,28 +960,19 @@ def _unicode_text(match: re.Match, symbols: Symbols | None) -> str:
     return char * count
 
 
-def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:
-    # ff3ce7e AnalyseYenAt: delimiters inside interpolations and quoted
-    # operands are not arm separators. A second yen-at closes the current arm.
+def _conditional_parts(text: str, start: int, level: int = 0) -> tuple[list[str], int]:
+    # AnalyseYenAt lexes the test as an expression but both arms as forms.
+    # Bare quotes in an arm are text; only an interpolation starts a new expression.
+    if level >= 16:
+        raise Unsupported('complexity')
     pos = start
     parts = []
     depth = 0
     while pos < len(text):
         char = text[pos]
-        if char == '\\':
-            if text.startswith(r'\@', pos):
-                if not parts:
-                    raise Invalid('conditional-boundary')
-                parts.append(text[start:pos])
-                test = expression(parts[0], symbols)
-                yes = formatted(parts[1], symbols, trim=True)
-                no = formatted(parts[2], symbols, trim=True) if len(parts) == 3 else ''
-                return ConditionalText(test, yes, no), pos + 2
-            pos += 2
-            continue
         if not parts:
-            if char == '"' or text.startswith('@"', pos):
-                pos = _quoted_end(text, pos)
+            if char == '"' or text.startswith(_FORM_START, pos):
+                pos = _quoted_end(text, pos, level + 1)
                 continue
             if char == '(':
                 depth += 1
@@ -961,14 +980,31 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
                 depth -= 1
                 if depth < 0:
                     raise Invalid('parentheses')
+            elif not depth and char == '?':
+                parts.append(text[start:pos])
+                start = pos + 1
         elif char in '%{':
-            pos = interpolation_end(text, pos) + 1
+            pos = interpolation_end(text, pos, level + 1) + 1
             continue
-        if (not parts and not depth and char == '?') or (len(parts) == 1 and char == '#'):
+        elif char == '\\':
+            if text.startswith(r'\@', pos):
+                parts.append(text[start:pos])
+                return parts, pos + 2
+            pos += 2
+            continue
+        elif len(parts) == 1 and char == '#':
             parts.append(text[start:pos])
             start = pos + 1
         pos += 1
     raise Invalid('conditional-boundary')
+
+
+def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:
+    parts, end = _conditional_parts(text, start)
+    test = expression(parts[0], symbols)
+    yes = formatted(parts[1], symbols, trim=True)
+    no = formatted(parts[2], symbols, trim=True) if len(parts) == 3 else ''
+    return ConditionalText(test, yes, no), end
 
 
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
@@ -1002,7 +1038,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                 continue
             # Form escapes differ from ReadString: after the special cases,
             # the host appends the next character verbatim (including punctuation).
-            if text[pos] not in ESCAPES and not (symbols and symbols.native and not trim):
+            if text[pos] not in ESCAPES and not (symbols and symbols.native):
                 raise Unsupported('format-mode')
             decoded = ESCAPES.get(text[pos], text[pos])
             if not trim or parts or literal or decoded not in ' \t':
@@ -1035,14 +1071,21 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                 protected = 0
             if char == '{':
                 parts.append(expression(body, symbols))
-            elif body.startswith('"'):
-                padded = _PADDED.fullmatch(body)
-                if (not padded or int(padded[2]) > 4096 or not padded[1].isprintable()
+            elif (padded := _PADDED.fullmatch(body)):
+                if (int(padded[2]) > 4096 or not padded[1].isprintable()
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
-            elif (re.fullmatch(r'\w+[ \t]*\(.*\)', body) or
-                  symbols and symbols.native and body.startswith('(') and body.endswith(')')):
+            elif symbols and symbols.native and any(c in body for c in '("+\\'):
+                # Native percent fields are string expressions, not just method calls.
+                # Leave simple slots on the existing path (including CSV names).
+                value = expression(body, symbols, actual=True)
+                if not is_text(value):
+                    raise Unsupported('format-type')
+                parts.append(value)
+            elif body.startswith('"'):
+                raise Unsupported('format-mode')
+            elif re.fullmatch(r'\w+[ \t]*\(.*\)', body):
                 value = expression(body, symbols, actual=True)
                 if not isinstance(value, (Builtin, CsvText, TextMethod, Expr)) or not is_text(value):
                     raise Unsupported('format-type')
@@ -1061,6 +1104,8 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
         literal.pop()
     if literal:
         parts.append(''.join(literal))
+    if not parts:
+        return ''  # A trimmed arm of just escaped whitespace has no subwords.
     if len(parts) == 1 and isinstance(parts[0], str) and '\n' not in parts[0]:
         return parts[0]
     return Format(tuple(parts))

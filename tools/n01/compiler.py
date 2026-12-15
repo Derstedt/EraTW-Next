@@ -16,7 +16,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     interpolation_end, is_text, parameters, slot, strip_comment)
 
 IR_VERSION = 20
-COMPILER = 'n01.29'
+COMPILER = 'n01.30'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -442,6 +442,76 @@ def _forward_ops(ops: list[Op]) -> list[Op] | None:
     return result if used == labels.keys() else None
 
 
+def _structure_exit(ops: list[Op]) -> list[Op] | None:
+    """Lower a single forward join to a one-pass DO, never a branch entry.
+
+    All sources must already be in the destination arm, or in earlier arms
+    of the *same* IF/SELECT with a final ELSE/CASEELSE destination. In the
+    latter case execute only the balanced suffix following the label, then
+    exit the common block. The ordinary fallback still runs its own prefix.
+    """
+    stack = []  # (opening index, current arm index)
+    label = stop = None
+    jumps = []
+    for i, op in enumerate(ops):
+        kind = op.kind
+        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'forward'):
+            return None  # never capture another transfer
+        if kind in ('if', 'if-flag', 'select'):
+            stack.append((i, i))
+        elif kind in ('else', 'elseif', 'case', 'default'):
+            stack[-1] = (stack[-1][0], i)
+        elif kind in ('end', 'end-select'):
+            if label is not None and stack[-1][0] == opening:
+                stop = i
+            stack.pop()
+        elif kind == 'local-goto':
+            if label is not None:
+                return None
+            jumps.append(i)
+        elif kind == 'local-label':
+            if label is not None or not jumps or any(ops[j].value != op.value for j in jumps):
+                return None
+            label = i
+            opening, arm = stack[-1] if stack else (-1, -1)
+    if label is None:
+        return None
+
+    if jumps[0] > arm:
+        # Every source is within this arm (possibly nested). Fallthrough
+        # evaluates LOOP 0; BREAK on a DO never increments COUNT.
+        start, stop = arm + 1, label + 1
+        suffix = []
+    else:
+        if (jumps[0] <= opening or jumps[-1] >= arm or stop is None
+                or ops[arm].kind not in ('else', 'default')):
+            return None
+        start = opening
+        suffix = ops[label + 1:stop]
+        stop += 1
+    # Limit amplification as well as the host's per-unit instruction count.
+    if len(suffix) * len(jumps) > 65536 or len(ops) + 1 + len(suffix) * len(jumps) > 1_000_000:
+        return None
+    result = ops[:start] + [Op('do', None, ops[start].at)]
+    for op in ops[start:stop]:
+        if op.kind == 'local-goto':
+            result.extend(suffix)  # retain original spans and binding constraints
+            result.append(Op('break', 'do', op.at))
+        elif op.kind != 'local-label':
+            result.append(op)
+    result.append(Op('loop', 0, ops[label].at))
+    result.extend(ops[stop:])
+    depth = 0
+    for op in result:
+        if op.kind in ('if', 'if-flag', 'select', 'do'):
+            depth += 1
+            if depth > 256:
+                return None
+        elif op.kind in ('end', 'end-select', 'loop'):
+            depth -= 1
+    return result
+
+
 def _text_assignment(line: str, symbols: Symbols):
     match = TEXT_ASSIGN.fullmatch(line)
     if match:
@@ -708,6 +778,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     structured = _forward_ops(ops)
                 if structured is None and not author:
                     structured = _structure_retries(ops)
+                    if structured is None and symbols.native:
+                        structured = _structure_exit(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -1156,7 +1228,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 result = (int(arg, 16) if symbols.native and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', arg)
                           else expression(arg, symbols))
                 op = Op('return-method', result, at)
-        elif key in ('RETURN', 'CALL', 'JUMP') or ((author or exact_target) and key in ('TRYCALL', 'TRYJUMP')):
+        elif key in ('RETURN', 'CALL', 'JUMP') or (
+                (author or exact_target or symbols.native) and key in ('TRYCALL', 'TRYJUMP')):
             try:
                 if key == 'RETURN':
                     if not arg or integer_literal(arg):
@@ -1169,6 +1242,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         raise Invalid('call-name')
                     args = tuple(call_value(item, symbols) if item else None
                                  for item in arguments(arg[match.end():], holes=symbols.native))
+                    if not author and key in ('TRYCALL', 'TRYJUMP'):
+                        # As for a constant TRYFORM, require an exact closed
+                        # package target. Missing targets are not no-ops here.
+                        exact_target = match[0]
                     op = Op(key.lower(), Call(match[0].casefold(), args), at, exact_target)
             except Unsupported as exc:
                 reject('operands-' + str(exc), at, State.BLOCKED if author or key.endswith('JUMP') else State.LEGACY)
@@ -1189,9 +1266,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 raise Invalid('assignment')
             if operator != '=' and any(isinstance(i, (str, Index, KeywordIndex)) for i in dest.indices):
-                # AddConst uses PlusValue with one index evaluation. Other compound
-                # updates can read the index again after evaluating a dynamic RHS.
-                if operator not in ('+=', '-=') or not isinstance(rhs, int) or rhs < 0:
+                # ff3ce7e ArgumentBuilder:1001-1020. AddConst evaluates indices
+                # once; a binary update can read them again after the RHS.
+                add_const = operator in ('+=', '-=') and isinstance(rhs, int) and rhs >= 0
+                if not add_const and not (symbols.native and stable_index(dest) and stable_index(rhs)):
                     raise Unsupported('update-index')
             op = Op('store', Store(dest, rhs, operator), at)
         if not errors:

@@ -18,6 +18,52 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0130_branch_exits_and_closed_try(self):
+        profile = Profile.native_rules()
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        entry = source / 'branches.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nIF RAND:2\nSELECTCASE ARG\nCASE 1\nGOTO Tail\n'
+                          b'CASEELSE\nGOTO Tail\nENDSELECT\nCALL SkipMe\nELSE\nCALL Prefix\n'
+                          b'$Tail\nSIF RAND:3\nTRYCALL SharedTail\nENDIF\nRETURN 0\n'
+                          b'@Alternative\nSELECTCASE RAND:2\nCASE 0\nSIF ARG\nGOTO Done\n'
+                          b'CASEELSE\n$Done\nWAIT\nENDSELECT\nRETURN 1\n'
+                          b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
+                          b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
+        pack = json.loads(compile_pack(source, profile=profile))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.30', 20))
+        ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
+        # Only the selected arm executes the suffix. No copied guard, prefix
+        # or selector; both taken edges break before the source continuation.
+        tail = ['if', 'trycall', 'end']
+        self.assertEqual([o['kind'] for o in ops], ['do', 'if', 'select', 'case', *tail, 'break',
+                         'default', *tail, 'break', 'end-select', 'call', 'else', 'call', *tail,
+                         'end', 'loop', 'return'])
+        self.assertEqual(ops[4:7], ops[9:12])
+        self.assertEqual(ops[4:7], ops[17:20])
+        self.assertEqual([ops[i]['at'][0] for i in (7, 12, 14, 16, 18, 21)], [5, 7, 9, 11, 14, 12])
+        self.assertEqual((ops[7]['value'], ops[21]['value'], ops[5]['exact_target']), ('do', 0, 'SharedTail'))
+        self.assertEqual([o['kind'] for o in alternative], ['do', 'select', 'case', 'if', 'wait',
+                         'break', 'end', 'default', 'wait', 'end-select', 'loop', 'return'])
+        self.assertEqual([o['kind'] for o in local], ['if', 'do', 'if', 'break', 'end', 'call',
+                         'loop', 'tryjump', 'end'])
+        (draft / 'branches.story').write_text(Session().build(source, profile).draft(entry.name), encoding='utf-8')
+        rebound = json.loads(compile_pack(draft, profile=profile, drafts=True))
+        for a, b in zip(pack['units'], rebound['units'], strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']],
+                             [(o['kind'], o['value']) for o in b['ops']])
+        for body in ('GOTO BranchTail\nIF ARG\nWAIT\nELSE\n$BranchTail\nWAIT\nENDIF',
+                     'IF ARG\nGOTO BranchTail\nELSE\nIF LOCAL\n$BranchTail\nWAIT\nENDIF\nENDIF',
+                     'IF ARG\nGOTO BranchTail\nELSE\n$BranchTail\nGOTO BranchTail\nENDIF',
+                     'IF ARG\nGOTO BranchTail\nELSE\n$BranchTail\nREPEAT 2\nBREAK\nREND\nENDIF',
+                     'TRYCALL Missing', 'TRYJUMP Wrong\n@wrong\nRETURN',
+                     'TRYCALL ProbeValue\n@ProbeValue\n#FUNCTION\nRETURNF 1',
+                     'IF ProbeValue()\nWAIT\nENDIF\n@ProbeValue\n#FUNCTION\nRETURNF 1\n@ProbeValue\n#FUNCTION\nRETURNF 2'):
+            entry.write_text('@SYSTEM_TITLE\n' + body, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=body):
+                compile_pack(source, profile=profile)
+
     def test_n0129_joined_and_nested_form(self):
         profile = Profile.native_rules()
         root = self.root / 'source'
@@ -30,7 +76,7 @@ class NativePackTests(unittest.TestCase):
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.29', 20))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.30', 20))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -558,7 +604,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.29', 20))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.30', 20))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

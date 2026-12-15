@@ -206,6 +206,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 case "Slot": return Slot(x);
                 case "Literal": return Literal(x);
+                case "ConditionalText": return FormPart(x); // Same lazy formatYenAt when used as a string argument.
                 case "Builtin": return Builtin(x);
                 case "GetNum": return GetNum(x);
                 case "Choice":

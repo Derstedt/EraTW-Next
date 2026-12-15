@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
+from .aliases import resolve_aliases
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
@@ -589,6 +590,7 @@ class Session:
                         definition = symbols.constants[name]
                         raise ValueError(f'{definition.path}:{definition.line}: constant name conflict')
                     symbols.constants.pop(name, None)
+            resolve_aliases(symbols, package, forbidden, strict=native)
             for name, decl in list(symbols.shared.items()):
                 key = name.casefold().upper()
                 if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden

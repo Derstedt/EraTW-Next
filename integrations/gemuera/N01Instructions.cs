@@ -102,9 +102,11 @@ internal sealed partial class ErbLoader
         Require(op is "+=" or "-=" or "*=" or "/=" or "%=", "assignment");
         if (!dest.isAllConst)
         {
-            Require(op is "+=" or "-=" && rhs is SingleTerm && ((SingleTerm)rhs).Int >= 0, "dynamic update");
-            long delta = ((SingleTerm)rhs).Int;
-            return new SpSetArgument(dest, new SingleTerm(op == "+=" ? delta : -delta)) { AddConst = true };
+            if (op is "+=" or "-=" && rhs is SingleTerm { Int: >= 0 } delta)
+                return new SpSetArgument(dest, null) { IsConst = true, AddConst = true, ConstInt = op == "+=" ? delta.Int : -delta.Int };
+            // Slot(write: true) already checks the entire index tree. SET reads it again
+            // after evaluating the RHS, so neither side may call a method or draw RAND.
+            Require(PureIndex(value.GetProperty("value")), "effectful dynamic update");
         }
         return new SpSetArgument(dest, OperatorMethodManager.ReduceBinaryTerm(Binary(op[..1]), dest, rhs));
     }

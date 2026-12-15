@@ -50,7 +50,10 @@ def _header_code(line: str) -> str:
     return line if tail.startswith(('!;', '#;')) else code
 
 
-def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple[str, int]]:
+_ALIAS = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*([^\W\d]\w*)')
+
+
+def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple[str, int | str]]:
     rows = {}
     joined = False
     for row, line in enumerate(lines, 1):
@@ -62,6 +65,10 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
             if text != ('}' if joined else '{'):
                 return {}
             joined = not joined
+        elif not joined and native and (alias := _ALIAS.fullmatch(_header_code(text).rstrip(' \t'))):
+            if all(len(word) <= 512 and not word.startswith('_') and
+                   re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', word) for word in alias.groups()):
+                rows[row] = (alias[1], alias[2])
         elif not joined and (m := _CONSTANT.fullmatch(_header_code(text).rstrip(' \t'))):
             name = m[1]
             power = m[2][1:2] in ('p', 'P')
@@ -173,7 +180,26 @@ _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 # LexicalAnalyzer.ReadSingleIdentifier (ff3ce7e): a rejected legacy name
 # may contain non-ASCII punctuation. Keep its entire spelling as a possible
 # dispatch target, without widening either the IR identifier or method syntax.
-_PACKAGE_HEAD = re.compile(r'''(?:@|场景[ \t])[ \t]*([^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+)''')
+_IDENTIFIER = re.compile(r'''[^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+''')
+_PACKAGE_HEAD = re.compile(r'(?:@|场景[ \t])[ \t]*(' + _IDENTIFIER.pattern + ')')
+_DECL_HEAD = re.compile(r'(#(?:DIMS?F?|DEFINE|FUNCTION[SF]?(?:_REF)?)|私有(?:字符串)?)[ \t\u3000]+', re.I)
+_MODIFIERS = frozenset('CONST REF OUT STATIC DYNAMIC GLOBAL SAVEDATA CHARADATA'.split())
+
+
+def _declared(code: str) -> str | None:
+    """Only the LHS declares a name. Dimensions and initializers are reads."""
+    head = _DECL_HEAD.match(code)
+    if not head:
+        return None
+    pos = head.end()
+    variable = head[1].upper().startswith(('#DIM', '私有'))
+    while word := _IDENTIFIER.match(code, pos):
+        if not variable or word[0].upper() not in _MODIFIERS:
+            return word[0]
+        pos = word.end()
+        while pos < len(code) and code[pos] in ' \t\u3000':
+            pos += 1
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +335,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
         # variables and defaults may reference a builtin without shadowing it.
         label = _LABEL.match(code)
         if package is not None:
-            if code.startswith(('@', '场景 ')):
+            if code.startswith(('@', '场景 ', '场景\t')):
                 head = _PACKAGE_HEAD.match(code)
                 if not head:
                     return unknown()
@@ -324,16 +350,19 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 package.strings.add(current)
             elif code.startswith((';!;', ';#;')) and '@' in code:
                 package.opaque = True
-        if package is not None and re.match(r'(?:#(?:DIMS?F?|DEFINE|FUNCTIONS?_REF)|私有(?:字符串)?)[ \t]', code, re.I):
-            # Count rejected declarations too. A private or macro in a different
-            # file can invalidate an otherwise unchanged shared-slot binding.
-            left = code.partition('=')[0].partition(',')[0]
-            for word in re.findall(r'\w+', left)[1:]:
-                package.declarations[word.casefold().upper()] += 1
-        if re.match(r'#DIMS?[ \t]', code, re.ASCII | re.I):
-            # One declaration; any joined initializer is a value, not a name.
-            code = code.partition('=')[0]
-        tokens = (label[1],) if label else re.findall(r'\w+', code)
+        if package is not None:
+            declaration = _declared(code)
+            if declaration:
+                package.declarations[declaration.casefold().upper()] += 1
+                tokens = (declaration,)
+            elif head := _PACKAGE_HEAD.match(code):
+                tokens = (head[1],)
+            else:
+                tokens = _IDENTIFIER.findall(code)
+        else:
+            if re.match(r'#DIMS?[ \t]', code, re.ASCII | re.I):
+                code = code.partition('=')[0]
+            tokens = (label[1],) if label else re.findall(r'\w+', code)
         for token in tokens:
             conflicts.update(BUILTINS.intersection((token.upper(), token.casefold().upper())))
     return unknown() if joined is not None else conflicts
@@ -357,6 +386,7 @@ class Symbols:
     macros: dict[str, Definition] = field(default_factory=dict)
     constants: dict[str, Definition] = field(default_factory=dict)  # exact spelling
     constant_keys: dict[str, str] = field(default_factory=dict)
+    alias_rows: list[tuple[str, str, str, int]] = field(default_factory=list)
     powers: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
     seen_tables: set[str] = field(default_factory=set)
@@ -379,14 +409,23 @@ class Symbols:
         shared_ok = self.native and not any(
             '[[' in line or '\x00' in line or '\r' in line.removesuffix('\r')
             or line.lstrip().startswith(('[', ';!;', ';#;')) for line in lines)
-        joined = False
+        joined: list[str] | None = None
         for row, line in enumerate(lines, 1):
             code = _header_code(line).strip()
             if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
                 raise ValueError(f'{path}:{row}: unsupported header')
-            if code in ('{', '}'):
-                joined = code == '{'
-            if shared_ok and not joined and (decl := _SHARED.fullmatch(code)):
+            # Joined declarations can shadow a name, but cannot provide a
+            # one-line value or storage declaration with a proven source row.
+            if self.native and line.strip() == '{':
+                joined = []
+                continue
+            if joined is not None:
+                if line.strip() != '}':
+                    joined.append(line.strip())
+                    continue
+                code = _header_code(' '.join(joined)).strip()
+                joined = None
+            elif shared_ok and (decl := _SHARED.fullmatch(code)):
                 name = decl[3]
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
@@ -403,30 +442,36 @@ class Symbols:
                     self.macros.pop(name.upper(), None)
                     self.constants.pop(self.constant_keys.pop(name.casefold().upper(), ''), None)
                     continue
-            # A closed list of plain text literals declares just its left-hand
-            # side. The contents cannot shadow a CSV keyword or a builtin.
-            if self.native and shared_ok and not joined and re.fullmatch(
-                    r'#DIMS[ \t]+CONST[ \t]+[^\W\d]\w*(?:\s*,\s*[0-9]+)?\s*=\s*'
-                    r'"[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*', code):
-                code = code.partition('=')[0]
-            # Any other header use of the same key defeats the single-definition
-            # proof, even inside a continuation or an unsupported declaration.
-            for token in re.findall(r'\w+', code):
+            # A native reference, including a bare alias RHS, is not a second
+            # declaration. Retain conservative legacy scanning.
+            if self.native:
+                name = _declared(code)
+                tokens = (name,) if name else _IDENTIFIER.findall(code)
+            else:
+                tokens = re.findall(r'\w+', code)
+            literal = literals.get(row)
+            for token in tokens:
                 key = token.casefold().upper()
                 previous = self.constant_keys.pop(key, None)
                 if previous is not None:
                     del self.constants[previous]
-                if row in literals and literals[row][0] == token and key not in self.reserved:
-                    if token.casefold() not in self.methods:
-                        self.constants[token] = Definition(path, row, literals[row][1])
-                        self.constant_keys[key] = token
-                        if re.fullmatch(r'1[pP][0-9]+', code.partition('=')[2].strip()):
-                            self.powers.add(token)
+                if not literal or token != literal[0]:
+                    continue
+                value = literal[1]
+                if isinstance(value, str):
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate constant alias')
+                    self.alias_rows.append((token, value, path, row))
+                elif key not in self.reserved and token.casefold() not in self.methods:
+                    self.constants[token] = Definition(path, row, value)
+                    self.constant_keys[key] = token
+                    if re.fullmatch(r'1[pP][0-9]+', code.partition('=')[2].strip()):
+                        self.powers.add(token)
             if not code.startswith('#'):
                 continue
             match = re.fullmatch(r'#DEFINE[ \t]+([^\W\d]\w*)[ \t]+(0|[1-9][0-9]{0,17})', code, re.I)
-            if strict and row in literals and literals[row][0] in self.constants:
-                self.reserved.add(literals[row][0].upper())
+            if strict and literal and (literal[0] in self.constants or isinstance(literal[1], str)):
+                self.reserved.add(literal[0].upper())
                 continue
             if strict and (not match or match[1].upper() in self.reserved):
                 raise ValueError(f'{path}:{row}: unsupported or duplicate definition')
@@ -438,9 +483,11 @@ class Symbols:
                     self.macros.pop(key, None)
                 self.reserved.add(key)
             else:
-                for token in re.findall(r'\w+', code.upper()):
-                    self.reserved.add(token)
-                    self.macros.pop(token, None)
+                for token in tokens if self.native else re.findall(r'\w+', code.upper()):
+                    self.reserved.add(token.upper())
+                    self.macros.pop(token.upper(), None)
+                    if self.native:
+                        self.reserved.add(token.casefold().upper())
 
     def _rename_table(self, lines: list[str] | None) -> None:
         # ParserMediator.LoadEraExRenameFile: left is the replacement, right
@@ -509,7 +556,10 @@ class Symbols:
             numbers[number] += 1
             labels[label] += 1
             rows.append((label, Definition(path, row, number)))
-        pattern = r'[^\W\d]\w*(?:（\w+）)?' if self.native and bank == 'TCVAR' else r'[^\W\d]\w*'
         for label, definition in rows:
-            if numbers[definition.number] == labels[label] == 1 and re.fullmatch(pattern, label):
+            if numbers[definition.number] != 1 or labels[label] != 1:
+                continue
+            if re.fullmatch(r'[^\W\d]\w*', label) or (
+                    self.native and label and label.isprintable() and not label[0].isdigit()
+                    and _IDENTIFIER.fullmatch(label)):
                 self.names[bank, label] = definition
