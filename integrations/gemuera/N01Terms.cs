@@ -51,9 +51,21 @@ namespace MinorShift.Emuera.GameProc
                     && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
             int dimensions = (token.IsArray1D ? 1 : 0) + (token.IsCharacterData ? 1 : 0);
             Require(!token.IsArray2D && !token.IsArray3D && dimensions == indices.Length, "slot dimension");
-            if (token.IsArray1D && !parameter && !token.IsPrivate && indices[^1] is SingleTerm index)
-                Require(index.Int < token.GetLength(), "slot range");
+            if (token.IsArray1D && !parameter && indices[^1] is SingleTerm index)
+                Require(index.Int >= 0 && index.Int < token.GetLength(), "slot range");
             return new VariableTerm(token, indices);
+        }
+
+        // SET may read an lvalue again for an update. Keep effects out of its complete index tree.
+        private static bool PureIndex(J x)
+        {
+            if (x.ValueKind is JsonValueKind.Number or JsonValueKind.String) return true;
+            return Text(x.GetProperty("type")) switch {
+                "Slot" => x.GetProperty("indices").EnumerateArray().All(PureIndex),
+                "Index" => PureIndex(x.GetProperty("value")),
+                "Expr" => x.GetProperty("args").EnumerateArray().All(PureIndex),
+                _ => false
+            };
         }
 
         private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false)
@@ -62,9 +74,8 @@ namespace MinorShift.Emuera.GameProc
             string bank = Id(value.GetProperty("bank"));
             var indices = Items(value.GetProperty("indices"), 2);
             bool shared = sharedNames.TryGetValue(bank, out var spelling);
-            if (shared) Require(!parameter && spelling == bank && indices.Length == 1
-                                && indices[0].ValueKind == JsonValueKind.Number, "shared slot");
-            var args = indices.Select<J, IOperandTerm>((i, position) =>
+            if (shared) Require(!parameter && spelling == bank && indices.Length == 1, "shared slot");
+            var args = indices.Select<J, IOperandTerm>(i =>
             {
                 if (i.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(i, int.MaxValue));
                 if (i.ValueKind == JsonValueKind.String)
@@ -74,15 +85,8 @@ namespace MinorShift.Emuera.GameProc
                     return index;
                 }
                 Typed(i, "Index", "value");
-                Require(!write, "computed destination");
                 J expr = i.GetProperty("value");
-                if (textDestination)
-                {
-                    Require(bank == "CSTR" && position == 0 && indices.Length == 2 && indices[1].ValueKind == JsonValueKind.Number
-                            && Id(expr.GetProperty("bank")) == "ARG" && Items(expr.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
-                            "character destination");
-                    return Slot(expr);
-                }
+                if (write || textDestination) Require(PureIndex(expr), "effectful destination index");
                 return Integer(expr);
             }).ToArray();
             var term = Variable(bank, args, write, parameter, shared);
@@ -93,12 +97,8 @@ namespace MinorShift.Emuera.GameProc
                 Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false }
                         && term.Identifier.IsCharacterData == (bank == "CSTR"), "string capability");
             }
-            if (term.Identifier.IsPrivate)
-            {
-                if (term.Identifier.IsString) Require(privateTextNames?.Contains(bank) == true, "private text spelling");
-                Require(args.Length == 1 && indices[0].ValueKind == JsonValueKind.Number && args[0] is SingleTerm idx
-                        && idx.Int < term.Identifier.GetLength(), "private index");
-            }
+            if (term.Identifier.IsPrivate && term.Identifier.IsString)
+                Require(privateTextNames?.Contains(bank) == true, "private text spelling");
             return term;
         }
 
@@ -187,6 +187,13 @@ namespace MinorShift.Emuera.GameProc
                 case "Method": case "TextMethod":
                     var (label, actuals) = Bind(x, x.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
                     return UserDefinedMethodTerm.Create(label, actuals, out _) ?? throw Reject("method binding");
+                case "RandomIndex":
+                    Typed(x, "RandomIndex", "bound");
+                    var upper = Integer(x.GetProperty("bound"));
+                    Require(!Config.CompatiRAND && (upper is not SingleTerm fixedLimit || fixedLimit.Int > 0), "random bound");
+                    // RandToken evaluates the bound once and rejects a nonpositive runtime value.
+                    return new VariableTerm(GlobalStatic.IdentifierDictionary.GetVariableToken("RAND", null, false),
+                        new[] { upper });
                 case "Draw":
                     Typed(x, "Draw", "bound", "modulo");
                     long bound = x.GetProperty("bound").GetInt64();
@@ -208,7 +215,7 @@ namespace MinorShift.Emuera.GameProc
                             "~" => OperatorCode.BitNot, _ => throw Reject("unary operator")
                         }, args[0]);
                     }
-                    Require(args[0].GetEraType() == args[1].GetEraType() && (args[0].IsInteger || op is "==" or "!="), "binary type");
+                    Require(args[0].GetEraType() == args[1].GetEraType() && (args[0].IsInteger || op is "+" or "==" or "!="), "binary type");
                     return OperatorMethodManager.ReduceBinaryTerm(Binary(op), args[0], args[1]);
                 default: throw Reject("unsupported operand");
             }

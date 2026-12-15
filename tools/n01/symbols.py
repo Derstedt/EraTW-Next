@@ -339,6 +339,7 @@ class Symbols:
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     private: dict[str, int] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
+    const_text: set[str] = field(default_factory=set)
     private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.
     builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)

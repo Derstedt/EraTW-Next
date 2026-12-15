@@ -103,7 +103,7 @@ class NarrativeTests(unittest.TestCase):
     def test_text_store_limits_and_nested_dependencies(self):
         profile = Profile.native_rules()
         for n, statement in enumerate(("RESULTS '= 1", "ARGS '= 1,2", 'CALLNAME:TARGET = x',
-                                       'CSTR:(ARG:1 + 2):0 = x', 'STR:2147483648 = x', 'LOCALS += ARG',
+                                       'CSTR:(RAND:3):0 = x', 'STR:2147483648 = x', 'LOCALS += ARG',
                                        'RETURN STRLEN(ARGS)', 'RETURN STRLENS(2)', 'RETURN GETBIT(1,64)',
                                        'RETURN FINDELEMENT(FLAG,"x")', 'RETURN FINDELEMENT(CHARANUM,1)',
                                        'RETURN FINDELEMENT(FLAG:1,2)', 'RETURN FINDCHAR(FLAG,2)')):

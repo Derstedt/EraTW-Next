@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir16", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir17", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -177,8 +177,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.24"
-                        && root.GetProperty("ir").GetInt32() == 16, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.25"
+                        && root.GetProperty("ir").GetInt32() == 17, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -270,6 +270,10 @@ namespace MinorShift.Emuera.GameProc
                         if (line is GotoLabelLine) continue;
                         if (line is not InstructionLine op) throw Reject("invalid native line");
                         Require(!line.IsError && op.Argument != null, "native link");
+                        if (op.FunctionCode is FunctionCode.PRINTDATA or FunctionCode.PRINTDATAL)
+                            Require(op.JumpTo is InstructionLine { FunctionCode: FunctionCode.ENDDATA }
+                                    && op.dataList is { Count: > 0 } && op.dataList.All(group => group.Count == 1
+                                        && group[0].FunctionCode == FunctionCode.DATAFORM && group[0].Argument is ExpressionArgument), "print data link");
                         if (op.FunctionCode == FunctionCode.GOTO)
                             Require(op.Argument.IsConst && op.JumpTo is GotoLabelLine anchor && anchor.ParentLabelLine == label
                                     && anchor.LabelName == op.Argument.ConstStr && anchor.NextLine is InstructionLine, "forward link");
@@ -322,22 +326,26 @@ namespace MinorShift.Emuera.GameProc
             foreach (var d in Items(unit.GetProperty("private"), 1024))
             {
                 bool text = d.GetProperty("type").ValueEquals("PrivateText");
-                if (text) Typed(d, "PrivateText", "name", "size", "dynamic", "at", "initial");
+                if (text) Typed(d, "PrivateText", "name", "size", "dynamic", "at", "initial", "const");
                 else Typed(d, "Private", "name", "size", "dynamic", "at");
                 Position(source, d.GetProperty("at"));
                 var name = Id(d.GetProperty("name"));
                 int size = Number(d.GetProperty("size"), text ? 65536 : 1000000, 1);
                 Require(!sharedNames.Contains(name) && locals.Add(name) && (cells += size) <= 8000000, "private limits");
                 bool isStatic = !d.GetProperty("dynamic").GetBoolean();
-                string[] initial = text ? Items(d.GetProperty("initial"), isStatic ? size : 0).Select(Text).ToArray() : null;
+                bool constant = text && d.GetProperty("const").GetBoolean();
+                Require(!constant || isStatic, "dynamic constant");
+                string[] initial = text ? Items(d.GetProperty("initial"), isStatic ? size : 0, constant ? size : 0).Select(Text).ToArray() : null;
                 if (!text && isStatic && size == 1) scalar.Add(name);
                 string error = "";
                 int severity = 0;
                 GlobalStatic.IdentifierDictionary.CheckUserPrivateVarName(ref error, ref severity, name.ToUpper());
                 Require(!Banks.Contains(name.ToUpperInvariant()) && severity == 0 && label.AddPrivateVariable(new UserDefinedVariableData {
                     Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = isStatic,
-                    Lengths = new[] { size }, TypeIsStr = text, DefaultStr = initial is { Length: > 0 } ? initial : null
+                    Lengths = new[] { size }, TypeIsStr = text, Const = constant, DefaultStr = initial is { Length: > 0 } ? initial : null
                 }), "private declaration");
+                if (constant) Require(label.GetPrivateVariable(Config.ICVariable ? name.ToUpper() : name)
+                    is { IsString: true, IsStatic: true, IsConst: true }, "private constant");
             }
             var parameters = Items(unit.GetProperty("params"), 256);
             Require(parameters.Length == 0 || (!label.IsEvent && label.LabelName is not ("SYSTEM_TITLE" or "SYSTEM_LOADEND")), "system arity");

@@ -15,8 +15,8 @@ from pathlib import Path
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Builtin, Call, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
-                    Store, TextMethod, TextStore, calls, is_text, render)
+from .terms import (Builtin, Call, CopyArray, Counted, Expr, Fill, Format, Invalid, Literal, Method, NAME, PaddedLiteral,
+                    SplitText, Store, TextMethod, TextStore, calls, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -138,6 +138,8 @@ class Build:
             for decl in unit.private:
                 mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
                 if isinstance(decl, PrivateText):
+                    if decl.const:
+                        mode = 'CONST'
                     suffix = ' = ' + ', '.join(f'"{v}"' for v in decl.initial) if decl.initial else ''
                     lines.append(f'私有字符串 {mode} {decl.name}, {decl.size}{suffix}')
                 else:
@@ -165,6 +167,18 @@ class Build:
                         lines.append(('说 ' if newline else '接写 ') + str(value))
                 elif op.kind == 'if-flag':
                     lines.append(f'若 {aliases[value]}' if value in aliases else f'若式 FLAG:{value}')
+                elif op.kind in ('print-data', 'print-data-line'):
+                    lines.append('随机输出' if op.kind == 'print-data' else '随机输出行')
+                    for choice in value:
+                        form = choice if isinstance(choice, Format) else Format((choice,))
+                        lines.append('候选 ' + form.render())
+                    lines.append('结束随机输出')
+                elif isinstance(value, SplitText):
+                    lines.append('拆分 ' + value.render())
+                elif isinstance(value, CopyArray):
+                    lines.append(f'复制数组 "{value.source}", "{value.dest}"')
+                elif op.kind == 'clear-array':
+                    lines.append('清空数组 ' + value)
                 elif op.kind == 'clear-text':
                     lines.append('清空整列 ' + value)
                 elif isinstance(value, Fill):

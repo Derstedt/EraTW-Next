@@ -18,6 +18,62 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir17_arrays_random_and_data(self):
+        profile = Profile.native_rules()
+        source = self.root / 'erb'
+        source.mkdir()
+        (source / 'values.erh').write_bytes(b'#DIMS SharedWords, 4\n#DIM SharedScore, 3')
+        sample = source / 'sample.erb'
+        sample.write_text(r'''@SYSTEM_TITLE
+#DIMS CONST Palette, 2 = "red", "blue"
+#DIMS DYNAMIC Parts, 4
+#DIM Owner
+VARSET SharedWords
+ARRAYCOPY "Parts", "SharedWords"
+ARGS '= REPLACE(ARGS, "\\s+", " ") + "!"
+SPLIT ARGS, " ", Parts
+SPLIT ARGS, ",", SharedWords, LOCAL:2
+SharedWords:(ARG:1 + 1) '= Parts:(RAND:RESULT)
+SharedScore:LOCAL = CFLAG:Owner:0
+CFLAG:Owner:0 = SharedScore:(ARG)
+PRINTDATAL
+DATAFORM %Palette:(ARG)% ; retained
+DATAFORM {Size()}
+DATAFORM %Palette:(RAND(2))%
+ENDDATA
+PRINTDATA
+DATAFORM first
+ENDDATA
+ARGS '= @"item%ARGS%"
+@Size(ARG=2)
+#FUNCTION
+RETURNF ARG''', encoding='utf-8')
+        unit = json.loads(compile_pack(source, profile=profile))['units'][0]
+        self.assertEqual([v['const'] for v in unit['private'][:2]], [True, False])
+        ops = unit['ops']
+        self.assertEqual([v['kind'] for v in ops[:2]], ['clear-array', 'copy-array'])
+        self.assertEqual(ops[2]['value']['value']['args'][0]['args'][1]['text'], r'\s+')
+        self.assertIsNone(ops[3]['value']['count'])
+        self.assertEqual(ops[4]['value']['count']['indices'], [2])
+        self.assertEqual(json.dumps(ops[5]).count('"RandomIndex"'), 1)
+        self.assertEqual(json.dumps(ops[8]).count('"RandomIndex"'), 1)
+        self.assertEqual(ops[6]['value']['value']['indices'][0]['type'], 'Index')
+        self.assertEqual(ops[8]['value'][1]['fragments'][0]['args'], [2])
+        self.assertEqual(ops[9]['kind'], 'print-data')
+        build = Session().build(source, profile)
+        copy = self.root / 'draft'
+        copy.mkdir()
+        (copy / 'sample.story').write_text(build.draft(sample.name), encoding='utf-8')
+        (copy / 'values.erh').write_text(build.shared_header(), encoding='utf-8')
+        other = json.loads(compile_pack(copy, drafts=True, profile=profile))['units'][0]
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other['ops']])
+        for bad in ('Palette = bad', 'SPLIT ARGS, ",", Palette', 'ARRAYCOPY "ARGS", "Palette"',
+                    'VARSET Palette', 'SharedScore:(RAND:3) = 1', 'RETURN RAND(0)',
+                    'PRINTDATA\nENDDATA', 'PRINTDATA\nDATAFORM text', 'ARRAYCOPY "SharedScore", "ARGS"'):
+            sample.write_text('@SYSTEM_TITLE\n#DIMS CONST Palette = "x"\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_ir16_adaptations_and_boundaries(self):
         p = Profile.native_rules()
         source = self.root / 'erb'
@@ -287,7 +343,7 @@ class NativePackTests(unittest.TestCase):
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.24', 16))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.25', 17))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

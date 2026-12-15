@@ -9,12 +9,13 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, Store, TEXT_BANKS, TextStore, Unsupported,
+                    CopyArray, Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, SplitText, Store,
+                    TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 16
-COMPILER = 'n01.24'
+IR_VERSION = 17
+COMPILER = 'n01.25'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -67,6 +68,7 @@ class PrivateText(NamedTuple):
     dynamic: bool
     at: Span
     initial: tuple[str, ...]
+    const: bool
 
 
 class CaseTest(NamedTuple):
@@ -84,7 +86,7 @@ class BitWrite(NamedTuple):
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | tuple[Format | str, ...] | Fill | Counted | Call | Format | BitWrite | tuple[int, str] | tuple[int | Inclusive | CaseTest | Literal, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -113,7 +115,8 @@ class Unit:
 AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
           '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '纯文本插值': 'PRINTPLAINFORM',
-          '赋值': 'SET', '若式': 'IF',
+          '赋值': 'SET', '若式': 'IF', '拆分': 'SPLIT', '复制数组': 'ARRAYCOPY', '清空数组': 'CLEAR_ARRAY',
+          '随机输出': 'PRINTDATA', '随机输出行': 'PRINTDATAL', '候选': 'DATAFORM', '结束随机输出': 'ENDDATA',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
           '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '私有字符串': '#DIMS',
@@ -166,9 +169,15 @@ LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
 CATCH_FLOW = {'TRYCCALLFORM', 'CATCH', 'ENDCATCH'}
 FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
-ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
-TEXT_ASSIGN = re.compile(r"(\w+)((?::\w+)*|:\(ARG:[0-9]+\):[0-9]+)[ \t]*('=|\+=|=(?!=))(.*)")
-STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
+# Bound nesting for lvalues. Each alternative consumes either a parenthesized
+# atom or a single non-parenthesis, so malformed input cannot split runs many ways.
+_PAREN = r'\([^()\r\n]*\)'
+for _level in range(7):
+    _PAREN = r'\((?:[^()\r\n]|' + _PAREN + r')*\)'
+_SUBS = r'(?::(?:\w+|' + _PAREN + r'))*'
+ASSIGN = re.compile(r'(\w+' + _SUBS + r')[ \t]*([+\-*/%]?=)(?!=)(.*)')
+TEXT_ASSIGN = re.compile(r'(\w+)(' + _SUBS + r")[ \t]*('=|\+=|=(?!=))(.*)")
+STEP = re.compile(r'(\w+' + _SUBS + r')[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
     'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
@@ -408,21 +417,51 @@ def _text_assignment(line: str, symbols: Symbols):
     return None
 
 
+def _write_slot(text: str, symbols: Symbols, *, string: bool = False) -> Slot:
+    if '(' in text:
+        if not symbols.native or not re.fullmatch(r'\w+' + _SUBS, text):
+            raise Unsupported('computed-target')
+        target = expression(text, symbols, actual=True)
+    else:
+        target = slot(text, symbols, string=string)
+    if not isinstance(target, Slot) or is_text(target) != string or target.bank in READONLY:
+        raise Invalid('destination')
+    if target.bank in symbols.const_text:
+        raise Invalid('const-write')
+    for index in target.indices:
+        if isinstance(index, Index) and not stable_index(index.value):
+            raise Unsupported('unstable-index')
+        if isinstance(index, int) and not 0 <= index <= 2147483647:
+            raise Invalid('destination-index')
+    return target
+
+
 def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
     if not symbols.headers_known or (bank not in symbols.shared and bank.upper() in symbols.reserved):
         raise Unsupported('text-destination')
-    if '(' in indices:
-        if bank.upper() != 'CSTR':
-            raise Unsupported('text-index')
-        target = expression(bank + indices, symbols, actual=True)
-        if (not isinstance(target, Slot) or not isinstance(target.indices[0], Index)
-                or target.indices[0].value.indices[0] > 2147483647):
-            raise Invalid('text-index')
-    else:
-        target = slot(bank + indices, symbols, string=True)
-    if any(isinstance(i, int) and i > 2147483647 for i in target.indices):
-        raise Invalid('text-index')
-    return target
+    return _write_slot(bank + indices, symbols, string=True)
+
+
+def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, str]:
+    if not symbols.headers_known or not NAME.fullmatch(name):
+        raise Unsupported('array-name')
+    if write and name in symbols.const_text:
+        raise Invalid('const-write')
+    if name in symbols.shared:
+        return name, symbols.shared[name].kind
+    bank = name.upper()
+    if bank in symbols.private_text:
+        if name != symbols.private_text[bank]:
+            raise Invalid('private-spelling')
+        return name, 'str'
+    if bank in symbols.private:
+        return bank_name(name, symbols.private_parameters), 'int'
+    if bank not in symbols.reserved:
+        if bank in TEXT_BANKS - {'CSTR'}:
+            return bank, 'str'
+        if bank in ARRAYS:
+            return bank, 'int'
+    raise Unsupported('array-name')
 
 
 def _returns_on_all_branches(ops: list[Op]) -> bool:
@@ -484,7 +523,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
-    symbols = replace(symbols, private={}, private_text={}, private_parameters=()) if symbols is not None else Symbols()
+    symbols = replace(symbols, private={}, private_text={}, const_text=set(), private_parameters=()) if symbols is not None else Symbols()
     private: list[Private | PrivateText] = []
     pure_body = True
     style_slots: set[str] = set()
@@ -501,6 +540,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     skip: Span | None = None
     single: Span | None = None
     transfer: Span | None = None
+    data_block: tuple[str, Span] | None = None
+    choices: list[Format | str] = []
 
     def reject(code: str, at: Span, state: State = State.BLOCKED) -> None:
         if code not in errors or state > errors[code].state:
@@ -524,7 +565,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('signature', header, State.BLOCKED if author else State.LEGACY)
 
     def finish() -> None:
-        nonlocal single, transfer
+        nonlocal single, transfer, data_block
+        if data_block:
+            reject('unclosed-print-data', data_block[1])
+            data_block = None
+            choices.clear()
         bind_parameter()
         if single:
             reject('dangling-sif', single)
@@ -568,6 +613,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                           source_name, returns, empty_candidate, adapted_return))
         symbols.private.clear()
         symbols.private_text.clear()
+        symbols.const_text.clear()
         symbols.private_parameters = ()
         style_slots.clear()
         private.clear()
@@ -577,10 +623,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         errors.clear()
 
     def statement(line: str, at: Span) -> None:
-        nonlocal single, method, transfer, returns
+        nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
+        if data_block:
+            if key == 'DATAFORM' and len(choices) < 65536:
+                choices.append(formatted(arg, symbols))
+            elif key == 'ENDDATA' and not arg.strip() and choices:
+                kind, start = data_block
+                if not errors:
+                    ops.append(Op(kind, tuple(choices), start))
+                data_block = None
+                choices.clear()
+            else:
+                raise Invalid('print-data-body')
+            return
         if key in ('#DIM', '#FUNCTION') or (symbols.native and key in ('#FUNCTIONS', '#DIMS')):
             if ops or single or blocks:
                 raise Invalid('late-declaration')
@@ -596,7 +654,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 return
             text_decl = key == '#DIMS'
             left, sep, initial = arg.partition('=') if text_decl else (arg, '', '')
-            dim = DECL.fullmatch(left.strip(' \t'))
+            left = left.strip(' \t')
+            const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
+            if const:
+                left = left.split(None, 1)[1]
+            dim = DECL.fullmatch(left)
             if not dim:
                 reject('directive', at, State.BLOCKED if author else State.LEGACY)
                 return
@@ -615,11 +677,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not all(QUOTED.fullmatch(item) for item in values):
                     raise Unsupported('private-text-initial')
                 size = int(dim[3]) if dim[3] else max(1, len(values))
-                if not len(values) <= size <= 65536:
+                if not len(values) <= size <= 65536 or (const and (dynamic or len(values) != size)):
                     raise Invalid('private-text-size')
+                if const:
+                    symbols.const_text.add(dim[2])
                 symbols.private_text[bank] = dim[2]
                 symbols.private[bank] = size
-                private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values)))
+                private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
             spelling = bank_name(dim[2], pending)
             symbols.private[bank] = size
@@ -639,6 +703,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
+        if symbols.native and key in ('PRINTDATA', 'PRINTDATAL'):
+            if arg.strip() or method or single:
+                raise Unsupported('print-data-header')
+            data_block = ('print-data-line' if key == 'PRINTDATAL' else 'print-data', at)
+            return
         if output:
             if 'FORM' in key:
                 try:
@@ -852,7 +921,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
         elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
             target, *fields = arguments(',' + arg)
-            dest = slot(target, symbols)
+            dest = _write_slot(target, symbols)
             if not fields or any(not NUMBER.fullmatch(v) or int(v) > 63 for v in fields):
                 raise Unsupported('bit-position')
             # Read and write the destination for EACH bit, in order, even for duplicates.
@@ -863,6 +932,25 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
             op = Op('reset-foreground', None, at)
+        elif symbols.native and key == 'SPLIT':
+            items = arguments(',' + arg)
+            if len(items) not in (3, 4):
+                raise Invalid('split-arity')
+            text, delimiter = (call_value(item, symbols) for item in items[:2])
+            dest, kind = _array(items[2], symbols, write=True)
+            if kind != 'str' or not is_text(text) or not is_text(delimiter):
+                raise Invalid('split-type')
+            count = _write_slot(items[3], symbols) if len(items) == 4 else None
+            op = Op('split-text', SplitText(text, delimiter, dest, count), at)
+        elif symbols.native and key == 'ARRAYCOPY':
+            items = arguments(',' + arg)
+            if len(items) != 2 or not all(QUOTED.fullmatch(item) for item in items):
+                raise Unsupported('copy-array')
+            source, kind = _array(items[0][1:-1], symbols)
+            dest, other = _array(items[1][1:-1], symbols, write=True)
+            if kind != other:
+                raise Invalid('copy-type')
+            op = Op('copy-array', CopyArray(source, dest), at)
         elif symbols.native and key == 'CALLF':
             if not re.fullmatch(r'[^\W\d]\w*[ \t]*\(.*\)', arg):
                 raise Unsupported('call-method')
@@ -874,6 +962,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if arg in symbols.reserved or not symbols.headers_known:
                 raise Unsupported('fill-target')
             op = Op('clear-text', arg, at)
+        elif (symbols.native and (key == 'VARSET' or author and key == 'CLEAR_ARRAY')
+              and (arg in symbols.shared or arg.upper() in symbols.private)):
+            dest, _ = _array(arg, symbols, write=True)
+            op = Op('clear-array', dest, at)
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
             bank = bank_name(bank.strip(' \t'), symbols.private_parameters)
@@ -919,12 +1011,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
             if step:
-                dest, operator, rhs = slot(step[1], symbols), step[2][0] + '=', 1
+                dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
-                dest, operator, rhs = slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
+                dest, operator, rhs = _write_slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
             else:
                 raise Invalid('assignment')
-            if operator != '=' and any(isinstance(i, str) for i in dest.indices):
+            if operator != '=' and any(isinstance(i, (str, Index)) for i in dest.indices):
                 # AddConst uses PlusValue with one index evaluation. Other compound
                 # updates can read the index again after evaluating a dynamic RHS.
                 if operator not in ('+=', '-=') or not isinstance(rhs, int) or rhs < 0:
@@ -951,7 +1043,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
-            if command not in TEXT and command != 'DRAWLINEFORM' and not (text_set and text_set[3] == '='):
+            if (command not in TEXT and command != 'DRAWLINEFORM' and not (data_block and command == 'DATAFORM')
+                    and not (text_set and text_set[3] == '=')):
                 if ';' in line and line.partition(';')[0].upper() in TEXT:
                     reject('print-separator', at)
                     continue

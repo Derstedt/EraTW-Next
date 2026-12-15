@@ -39,7 +39,14 @@ NAME = re.compile(r'[^\W\d]\w*')
 LEVEL = {op: level for level, group in enumerate((
     '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
 QUOTED = re.compile(r'"[^"\\\r\n]*"')
-TOKEN = re.compile(QUOTED.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+_STRING = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*"')
+TOKEN = re.compile(_STRING.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+
+
+def _unquote(text: str) -> str:
+    # LexicalAnalyzer.ReadString (ff3ce7e), before the regex engine sees the pattern.
+    escapes = {'s': ' ', 'S': '\u3000', 't': '\t', 'n': '\n', 'e': r'\e'}
+    return re.sub(r'\\(.)', lambda m: escapes.get(m[1], m[1]), text[1:-1])
 
 
 class Index(NamedTuple):
@@ -74,6 +81,11 @@ class Draw:
     # Preserve exactly one draw at this position; do not sample or fold it.
     bound: int
     modulo: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RandomIndex:
+    bound: Operand
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +128,7 @@ class Choice:
     no: Operand
 
 
-Operand = int | Slot | Expr | Draw | Method | Literal | StyleRead | CsvText | Builtin | Choice
+Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | Builtin | Choice
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
@@ -133,6 +145,7 @@ _SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RE
 
 def is_text(value: Operand) -> bool:
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod))
+            or isinstance(value, Expr) and value.op == '+' and len(value.args) == 2 and is_text(value.args[0])
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
@@ -169,7 +182,10 @@ def render(value: Operand) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, Literal):
-        return '"' + value.text + '"'
+        text = value.text.replace('\\', '\\\\').replace('"', r'\"').replace('\n', r'\n').replace('\t', r'\t')
+        return '"' + text + '"'
+    if isinstance(value, RandomIndex):
+        return 'RAND:(' + render(value.bound) + ')'
     if isinstance(value, Draw):
         return 'RAND:' + str(value.bound if value.modulo is None else value.modulo)
     if isinstance(value, CsvText):
@@ -215,6 +231,34 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     return _resolve_slot(base, parts, symbols, string)
 
 
+def _declared_index(indices, size, symbols):
+    if len(indices) != 1:
+        return False
+    index = indices[0]
+    if isinstance(index, int):
+        return 0 <= index < size
+    if not symbols.native:
+        return False
+    if isinstance(index, str):
+        indices[0] = Index(Slot(index, (0,)))
+    elif isinstance(index.value, int):
+        return 0 <= index.value < size
+    return True
+
+
+def stable_index(value) -> bool:
+    """A destination must not invoke a method or sample, even via a nested index."""
+    if isinstance(value, (int, Literal, CsvText, StyleRead)):
+        return True
+    if isinstance(value, Slot):
+        return all(not isinstance(i, Index) or stable_index(i.value) for i in value.indices)
+    if isinstance(value, (Expr, Builtin)):
+        return all(map(stable_index, value.args))
+    if isinstance(value, Choice):
+        return all(map(stable_index, (value.test, value.yes, value.no)))
+    return False
+
+
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
     if bank == 'RAND':
@@ -241,6 +285,14 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(unsigned(part))
         elif symbols and symbols.headers_known and key in symbols.macros:
             indices.append(symbols.macros[key].number)
+        elif symbols and symbols.native and (key in symbols.private or part in symbols.shared):
+            if key in symbols.private_text or (part in symbols.shared and symbols.shared[part].kind == 'str'):
+                raise Invalid('index-type')
+            indices.append(Index(_resolve_slot(part, [], symbols, False)))
+        elif symbols and symbols.native and (fixed := symbols.constant(part)) is not None:
+            if not 0 <= fixed <= 2147483647:
+                raise Invalid('index')
+            indices.append(fixed)
         elif (symbols and symbols.headers_known and i == int(character_array)
               and key not in symbols.reserved and key not in symbols.private
               and key not in READONLY | CHAR_ARRAYS | STRINGS | NAMES | {'CSTR', 'NO', 'RAND'}
@@ -251,8 +303,8 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     if symbols and bank.upper() in symbols.private_text:
         if not indices:
             indices.append(0)
-        if (not string or symbols.private_text[bank.upper()] != token or len(indices) != 1
-                or type(indices[0]) is not int or not 0 <= indices[0] < symbols.private[bank.upper()]):
+        if (not string or symbols.private_text[bank.upper()] != token
+                or not _declared_index(indices, symbols.private[bank.upper()], symbols)):
             raise Invalid('private-text-index')
         return SharedTextSlot(token, tuple(indices))
     if symbols and token in symbols.shared:
@@ -261,13 +313,13 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Invalid('shared-type')
         if not indices:
             indices.append(0)
-        if len(indices) != 1 or not isinstance(indices[0], int) or not 0 <= indices[0] < shared.size:
+        if not _declared_index(indices, shared.size, symbols):
             raise Invalid('shared-index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
         if not indices:
             indices.append(0)
-        if len(indices) != 1 or not isinstance(indices[0], int) or indices[0] >= symbols.private[bank.upper()]:
+        if not _declared_index(indices, symbols.private[bank.upper()], symbols):
             raise Invalid('private-index')
         # Identity is relative to the owning Unit, never to the caller.
         return Slot(bank, tuple(indices))
@@ -315,8 +367,25 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if is_text(child):
                 raise Invalid('unary-type')
             left = Expr(token, (child,))
+        elif token == '@' and symbols and symbols.native and QUOTED.fullmatch(tokens[pos]):
+            # A quoted form made of text and string slots has the same left-to-right
+            # value as concatenation. No padding, numeric formatting or implicit casts.
+            body = tokens[pos][1:-1]
+            pos += 1
+            if not re.fullmatch(r'(?:[^%{}]|%\w+(?::\w+)*%)*', body):
+                raise Unsupported('string-form')
+            form = formatted(body, symbols)
+            parts = form.fragments if isinstance(form, Format) else (form,)
+            operands = [Literal(v) if isinstance(v, str) else v for v in parts]
+            if not 1 <= len(operands) <= 16 or not all(map(is_text, operands)):
+                raise Unsupported('string-form')
+            left = operands[0]
+            for part in operands[1:]:
+                left = Expr('+', (left, part))
         elif QUOTED.fullmatch(token):
             left = Literal(token[1:-1])
+        elif symbols and symbols.native and _STRING.fullmatch(token):
+            left = Literal(_unquote(token))
         elif token.isascii() and token.isdigit():
             left = unsigned(token)
         elif NAME.fullmatch(token):
@@ -341,6 +410,26 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 1
             if subs and key != 'RAND':
                 left = _resolve_slot(token, subs, symbols, string)
+            elif key == 'RAND' and symbols and symbols.native and (not subs and tokens[pos] == '(' or
+                    len(subs) == 1 and (isinstance(subs[0], Index) or NAME.fullmatch(subs[0]))):
+                if symbols.compati_rand is not False or key in symbols.reserved:
+                    raise Unsupported('random-policy')
+                if not subs:
+                    pos += 1
+                    limit = parse(1)
+                    if tokens[pos] != ')':
+                        raise Invalid('random-bound')
+                    pos += 1
+                elif isinstance(subs[0], Index):
+                    limit = subs[0].value
+                else:
+                    limit = symbols.constant(subs[0])
+                    if limit is None:
+                        limit = _resolve_slot(subs[0], [], symbols, False)
+                if is_text(limit) or (isinstance(limit, int) and limit <= 0) or (
+                        isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
+                    raise Invalid('random-bound')
+                left = RandomIndex(limit)
             elif not subs and tokens[pos] == '(' and token == 'CSVCSTR':
                 if (not symbols or token not in symbols.builtins or pos + 4 >= len(tokens)
                         or tokens[pos + 2] != ',' or tokens[pos + 4] != ')' or
@@ -409,7 +498,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if not (is_text(left) and is_text(right)):
                     raise Invalid('mixed-types')
                 # Ordered string comparisons require SCExpression; equality does not.
-                if operator not in ('==', '!='):
+                if operator not in ('==', '!=') and not (operator == '+' and symbols and symbols.native):
                     raise Unsupported('string-operator')
             left = Expr(operator, (left, right))
         # ? and # both bind below logical operators. Do not fold either arm:
@@ -438,8 +527,13 @@ def strip_comment(line: str) -> str:
     if '"' not in line:
         return line.partition(';')[0]
     quoted = False
+    escaped = False
     for i, ch in enumerate(line):
-        if ch == '"':
+        if escaped:
+            escaped = False
+        elif quoted and ch == '\\':
+            escaped = True
+        elif ch == '"':
             quoted = not quoted
         elif ch == ';' and not quoted:
             return line[:i]
@@ -463,8 +557,13 @@ def arguments(text: str) -> tuple[str, ...]:
     depth = start = 0
     quoted = False
     items = []
+    escaped = False
     for i, ch in enumerate(text):
-        if ch == '"':
+        if escaped:
+            escaped = False
+        elif quoted and ch == '\\':
+            escaped = True
+        elif ch == '"':
             quoted = not quoted
         elif not quoted:
             if ch == '(':
@@ -561,6 +660,24 @@ class TextStore(NamedTuple):
         return self.dest.render() + " '= " + render(self.value)
 
 
+class SplitText(NamedTuple):
+    text: Operand
+    delimiter: Operand
+    dest: str
+    count: Slot | None
+
+    def render(self) -> str:
+        fields = [render(self.text), render(self.delimiter), self.dest]
+        if self.count is not None:
+            fields.append(self.count.render())
+        return ', '.join(fields)
+
+
+class CopyArray(NamedTuple):
+    source: str
+    dest: str
+
+
 class Fill(NamedTuple):
     bank: str
     value: Operand
@@ -613,7 +730,7 @@ def dynamic_name(form: Format | str) -> bool:
             return any(map(runtime, (value.test, value.yes, value.no)))
         if isinstance(value, (Expr, Builtin)):
             return any(map(runtime, value.args))
-        return isinstance(value, (Slot, Method, Draw, StyleRead, CsvText))
+        return isinstance(value, (Slot, Method, Draw, RandomIndex, StyleRead, CsvText))
 
     return (isinstance(form, Format) and any(map(runtime, form.fragments))
             and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
@@ -633,6 +750,14 @@ def calls(value):
         for index in value.indices:
             if isinstance(index, Index):
                 yield from calls(index.value)
+    elif isinstance(value, RandomIndex):
+        yield from calls(value.bound)
+    elif isinstance(value, SplitText):
+        yield from calls(value.text)
+        yield from calls(value.delimiter)
+    elif type(value) is tuple:
+        for item in value:
+            yield from calls(item)
     elif isinstance(value, Counted):
         yield from calls(value.start)
         yield from calls(value.limit)
@@ -763,9 +888,10 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
-            elif re.fullmatch(r'\w+[ \t]*\(.*\)', body):
+            elif (re.fullmatch(r'\w+[ \t]*\(.*\)', body) or
+                  symbols and symbols.native and body.startswith('(') and body.endswith(')')):
                 value = expression(body, symbols, actual=True)
-                if not isinstance(value, (Builtin, CsvText, TextMethod)) or not is_text(value):
+                if not isinstance(value, (Builtin, CsvText, TextMethod, Expr)) or not is_text(value):
                     raise Unsupported('format-type')
                 parts.append(value)
             elif re.search(r':[ \t]*\(', body):

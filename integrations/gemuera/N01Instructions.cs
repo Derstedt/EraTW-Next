@@ -40,7 +40,7 @@ internal sealed partial class ErbLoader
         // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
         {
-            "Slot" or "Method" or "TextMethod" or "Draw" or "StyleRead" or "CsvText" => true,
+            "Slot" or "Method" or "TextMethod" or "Draw" or "RandomIndex" or "StyleRead" or "CsvText" => true,
             "Expr" or "Builtin" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
             "Choice" => Dynamic(part.GetProperty("test")) || Dynamic(part.GetProperty("yes")) || Dynamic(part.GetProperty("no")),
             _ => false
@@ -57,7 +57,7 @@ internal sealed partial class ErbLoader
         J source = value.GetProperty("value");
         var rhs = kind == "text-store" ? Form(source) : Operand(source);
         Require(rhs.GetEraType() == EraType.String, "string assignment");
-        // Destination indices are constants or direct integer slots, never effectful expressions.
+        // Slot validates the entire destination index tree before a read-modify-write.
         if (kind == "append-text") rhs = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Plus, dest, rhs);
         return new SpSetArgument(dest, rhs);
     }
@@ -77,6 +77,40 @@ internal sealed partial class ErbLoader
             return new SpSetArgument(dest, new SingleTerm(op == "+=" ? delta : -delta)) { AddConst = true };
         }
         return new SpSetArgument(dest, OperatorMethodManager.ReduceBinaryTerm(Binary(op[..1]), dest, rhs));
+    }
+
+    private VariableTerm ArrayHead(string name, bool write, bool declaredOnly = false)
+    {
+        bool shared = sharedNames.TryGetValue(name, out var spelling);
+        Require(!shared || name == spelling, "shared array spelling");
+        var head = Variable(name, new IOperandTerm[] { new SingleTerm(0) }, false, shared: shared);
+        var token = head.Identifier;
+        Require(token.IsArray1D && !token.IsCharacterData && !token.IsCalc && (!write || !token.IsConst), "array capability");
+        if (token.IsPrivate && token.IsString) Require(privateTextNames.Contains(name), "private array spelling");
+        if (!shared && !token.IsPrivate)
+            Require(!declaredOnly && (token.IsInteger || name is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"),
+                    "array bank");
+        return head;
+    }
+
+    private SpSplitArgument SplitText(J value)
+    {
+        Typed(value, "SplitText", "text", "delimiter", "dest", "count");
+        var text = Operand(value.GetProperty("text"));
+        var delimiter = Operand(value.GetProperty("delimiter"));
+        var dest = ArrayHead(Id(value.GetProperty("dest")), true);
+        Require(text.IsString && delimiter.IsString && dest.IsString, "split type");
+        J count = value.GetProperty("count");
+        var number = Nil(count) ? Variable("RESULT", new IOperandTerm[] { new SingleTerm(0) }, true) : Slot(count, true);
+        return new SpSplitArgument(text, delimiter, dest.Identifier, number);
+    }
+
+    private SpCopyArrayArgument CopyArray(J value)
+    {
+        Typed(value, "CopyArray", "source", "dest");
+        string source = Id(value.GetProperty("source")), dest = Id(value.GetProperty("dest"));
+        Require(ArrayHead(source, false).GetEraType() == ArrayHead(dest, true).GetEraType(), "array type");
+        return new SpCopyArrayArgument(new SingleTerm(source), new SingleTerm(dest));
     }
 
     private SpForNextArgment Counted(J value, bool repeat)
@@ -162,6 +196,12 @@ internal sealed partial class ErbLoader
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
                 case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
+                case "print-data": case "print-data-line":
+                    // nestCheck groups each DATAFORM separately. PRINTDATA owns the draw and newline.
+                    Require(!label.IsMethod, "print data in method");
+                    Emit(kind == "print-data" ? "PRINTDATA" : "PRINTDATAL", new PrintDataArgument(null));
+                    foreach (var choice in Items(v, 65536, 1)) Emit("DATAFORM", new ExpressionArgument(Form(choice)));
+                    Emit("ENDDATA", new VoidArgument()); break;
                 case "newline": Require(Nil(v)); Emit("PRINTL", new ExpressionArgument(new SingleTerm(""))); break;
                 case "default-text": Emit("PRINTFORMD", new ExpressionArgument(Form(v))); break;
                 case "default-line": Emit("PRINTFORMDL", new ExpressionArgument(Form(v))); break;
@@ -236,6 +276,11 @@ internal sealed partial class ErbLoader
                 case "fallthrough": Require(!label.IsSystem && !label.IsMethod && ops.Length == 1 && v.GetInt64() == 0); break;
                 case "store": Emit("SET", Store(v)); break;
                 case "text-store": case "string-store": case "append-text": Emit("SET", TextStore(v, kind)); break;
+                case "split-text": Emit("SPLIT", SplitText(v)); break;
+                case "copy-array": Emit("ARRAYCOPY", CopyArray(v)); break;
+                case "clear-array":
+                    var array = ArrayHead(Id(v), true, declaredOnly: true);
+                    Emit("VARSET", new SpVarSetArgument(array, array.IsString ? new SingleTerm("") : new SingleTerm(0), null, null)); break;
                 case "clear-text":
                     string local = Text(v);
                     Require(local is "LOCALS" or "ARGS", "clear bank");
