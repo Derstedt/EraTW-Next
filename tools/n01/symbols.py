@@ -15,7 +15,8 @@ class Definition(NamedTuple):
 
 # ConstantData.loadNameCsvsInParallel / GetKeywordDictionary. Only these tables
 # have a verified name-column and slot correspondence for this subset.
-TABLES = frozenset('ABL EXP TALENT PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR'.split())
+TABLES = frozenset('ABL EXP TALENT PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
+                   'SOURCE EX STAIN CSTR ITEM TRAIN'.split())
 
 
 @dataclass

@@ -13,7 +13,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Call, Counted
                     arguments, expression, formatted, parameters, slot)
 
 IR_VERSION = 4
-COMPILER = 'n01.4'
+COMPILER = 'n01.5'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -103,7 +103,7 @@ ASSIGN = re.compile(r'(\w+(?::\w+)*)[ \t]*([+\-*/%]?=)(?!=)(.*)')
 STEP = re.compile(r'(\w+(?::\w+)*)[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
-    'RAND', 'NO', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
+    'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
     'CALL', 'RETURN', 'RETURNF', 'VARSET', 'WAIT', 'TO', 'IS'}
 INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
 
@@ -430,7 +430,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     reject('conditional-comment', at)
                     continue
                 line = line.partition(';')[0].rstrip(' \t')
-            marker = line.upper() if line.startswith('[') else ''
+            marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
                 if skip:
                     reject('nested-skip', at)
@@ -441,14 +441,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     reject('unexpected-skip', at)
                 skip = None
                 continue
-            if skip and not line.startswith('@'):
+            # ErbLoader evaluates disabled regions before ParseLabelLine. Inert
+            # headers cannot terminate an active function or shadow a real label.
+            if skip:
                 if marker or line.startswith(('{', '}')):
                     reject('complex-skip', at)
                 continue
         if not line or line.startswith(';'):
             continue
         if (line.startswith('场景 ') if author else line.startswith('@')):
-            if name or errors or skip:
+            if name or errors:
                 finish()
             header = at
             method = None
@@ -456,8 +458,6 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             label = (line[3:] if author else line[1:]).strip(' \t')
             match = NAME.match(label)
             name = match[0].casefold() if match else ''
-            if skip:
-                reject('skip-boundary', at)
             if not match:
                 reject('header', at)
             elif match.end() != len(label):

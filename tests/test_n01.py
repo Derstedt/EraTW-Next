@@ -251,6 +251,47 @@ class NarrativeTests(unittest.TestCase):
             self.assertEqual(group[0].state, State.BLOCKED)
             self.assertFalse(group[0].ops)
 
+    def test_disabled_headers_are_not_symbols(self):
+        self.write('entry.erb', '@entry\nCALL live')
+        raw = ('\ufeff@live\r\nSIF LOCAL\r\n[SKIPSTART]\r\n@live\r\nBROKEN\r\n'
+               '@ghost\r\n[SKIPEND]\r\nPRINTW 晴\r\nRETURN 1').encode()
+        self.write('body.erb', raw)
+        first = self.session.build(self.root)
+        unit, = first.files['body.erb']
+        self.assertEqual([op.kind for op in unit.ops], ['if', 'text', 'newline', 'wait', 'end', 'return'])
+        line, begin, end = unit.ops[1].at
+        self.assertEqual((line, raw[begin:end]), (8, 'PRINTW 晴'.encode()))
+        self.assertEqual(first.summary()['inventory']['files']['GENERATED'], 2)
+        self.write('body.erb', '[SKIPSTART]\n@live\nRETURN 1\n[SKIPEND]\n@other\nWAIT')
+        changed = self.session.build(self.root)
+        self.assertEqual(changed.reused, 1)
+        self.assertEqual(changed.files, Session().build(self.root).files)
+        self.assertEqual(changed.files['entry.erb'][0].issues[0].code, 'unresolved-call')
+        for i, block in enumerate(('[SKIPSTART]\n@hidden', '[SKIPSTART]\n[SKIPSTART]\n[SKIPEND]',
+                                   '[SKIPSTART]\n[IF_DEBUG]\n[SKIPEND]', '[SKIPSTART]\n@hidden\n[SKIPEND]')):
+            self.write(f'bad/{i}.erb', block)
+        self.assertEqual(self.session.build(self.root / 'bad').summary()['inventory']['files']['BLOCKED'], 4)
+
+    def test_format_escapes_and_shared_table_dimensions(self):
+        self.write('CSV/Palam.csv', '7,雨量')
+        self.write('CSV/CSTR.csv', '2,笔名')
+        self.write('scene.erb', '@sample\nUP:雨量 = JUEL:TARGET:雨量\n'
+                   r'PRINTFORMW \%\{\}\s\S\t\n%CSTR:TARGET:笔名%{UP:雨量}')
+        result = self.session.build(self.root)
+        unit, = result.files['scene.erb']
+        self.assertEqual([o.kind for o in unit.ops], ['store', 'format', 'newline', 'wait'])
+        self.assertEqual(unit.ops[0].value.render(), 'UP:7 = JUEL:TARGET:7')
+        fragments = unit.ops[1].value.fragments
+        self.assertEqual(fragments[0], '%{} \u3000\t\n')
+        self.assertEqual(fragments[1].render(), 'CSTR:TARGET:2')
+        self.assertEqual(len(result.draft('scene.erb').split('\n')), 5)
+        for i, statement in enumerate(('PRINTFORM trailing\\', r'PRINTFORM \@test', 'PRINTFORM %CSTR:2%',
+                                       'PRINTFORM {CSTR:TARGET:2}', 'UP:1:2 = 3', 'ITEMNAME:3 = 1')):
+            self.write(f'bad/{i}.erb', f'@bad{i}\n{statement}')
+        for group in self.session.build(self.root / 'bad').files.values():
+            self.assertFalse(group[0].ops)
+            self.assertNotEqual(group[0].state, State.GENERATED)
+
     def test_fail_closed(self):
         self.write('bad.erb', '@test\nIF FLAG:1\nWAIT')
         self.write('empty.erb', '; comment')

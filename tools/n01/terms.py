@@ -19,10 +19,19 @@ class Invalid(ValueError):
 # VariableCode + VariableParser: LOCAL and ARG are function-relative arrays,
 # not fresh call-frame temporaries. An omitted character owner requires explicit dialect evidence.
 ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT DAY TIME MONEY '
-                   'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP'.split())
+                   'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL UP DOWN PALAMLV EXPLV EJAC '
+                   'NOITEM LOSEBASE ITEMSALES PBAND BOUGHT'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP '
+                        'SOURCE EX JUEL STAIN GOTJUEL NOWEX DOWNBASE CUP CDOWN'.split())
 NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
-STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS'.split())
+STRINGS = frozenset('LOCALS ARGS RESULTS STR SAVESTR TSTR GLOBALS ABLNAME TALENTNAME TRAINNAME '
+                    'ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME'.split())
+# ConstantData.GetKeywordDictionary reuses tables, not necessarily dimensions.
+KEYWORDS = {
+    'UP': 'PALAM', 'DOWN': 'PALAM', 'JUEL': 'PALAM', 'GOTJUEL': 'PALAM',
+    'CUP': 'PALAM', 'CDOWN': 'PALAM', 'LOSEBASE': 'BASE', 'MAXBASE': 'BASE',
+    'DOWNBASE': 'BASE', 'NOWEX': 'EX', 'ITEMSALES': 'ITEM', 'TRAINNAME': 'TRAIN',
+}
 READONLY = frozenset('CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO'.split())
 NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
 NAME = re.compile(r'[^\W\d]\w*')
@@ -89,12 +98,14 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     if bank == 'RAND':
         raise Unsupported('random-policy')
     # VariableParser inserts TARGET only under the verified permissive policy.
-    if (bank in CHAR_ARRAYS and len(parts) < 2) or (bank in NAMES | {'NO'} and not parts):
+    character_array = bank in CHAR_ARRAYS or bank == 'CSTR'
+    table = KEYWORDS.get(bank, bank)
+    if (character_array and len(parts) < 2) or (bank in NAMES | {'NO'} and not parts):
         if symbols is None or symbols.system_no_target is None:
             raise Unsupported('implicit-target')
         if symbols.system_no_target:
             raise Invalid('target-forbidden')
-        parts = ['TARGET', *(parts or ['0'])] if bank in CHAR_ARRAYS else ['TARGET']
+        parts = ['TARGET', *(parts or ['0'])] if character_array else ['TARGET']
     ordinary = STRINGS if string else ARRAYS
     indices: list[int | str] = []
     for i, part in enumerate(parts):
@@ -105,9 +116,11 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
             indices.append(unsigned(part))
         elif symbols and symbols.headers_known and key in symbols.macros:
             indices.append(symbols.macros[key].number)
-        elif (symbols and symbols.headers_known and i == int(bank in CHAR_ARRAYS)
-              and key not in symbols.reserved and (bank, part) in symbols.names):
-            indices.append(symbols.names[bank, part].number)
+        elif (symbols and symbols.headers_known and i == int(character_array)
+              and key not in symbols.reserved and key not in symbols.private
+              and key not in READONLY | CHAR_ARRAYS | STRINGS | NAMES | {'CSTR', 'NO', 'RAND'}
+              and (table, part) in symbols.names):
+            indices.append(symbols.names[table, part].number)
         else:
             raise Unsupported('index')
     if not string and symbols and bank in symbols.private:
@@ -123,7 +136,7 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
         width = 1
     elif bank in (NAMES if string else {'NO'}):
         width = 1
-    elif not string and bank in CHAR_ARRAYS:
+    elif (string and bank == 'CSTR') or (not string and bank in CHAR_ARRAYS):
         width = 2
     else:
         raise Unsupported('symbol')
@@ -199,7 +212,7 @@ def expression(text: str, symbols: Symbols | None = None) -> Operand:
                 else:
                     left = Draw(bound)
             elif (symbols and symbols.headers_known and key in symbols.macros
-                    and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | {'NO', 'RAND'}):
+                    and key not in ARRAYS | CHAR_ARRAYS | NAMES | STRINGS | READONLY | {'NO', 'RAND', 'CSTR'}):
                 left = symbols.macros[key].number
             else:
                 left = slot(token, symbols)
@@ -290,8 +303,8 @@ class Format(NamedTuple):
     def render(self) -> str:
         def part(item):
             if isinstance(item, str):
-                return item
-            if isinstance(item, Slot) and item.bank in NAMES | STRINGS:
+                return ''.join(ENCODE.get(c, c) for c in item)
+            if isinstance(item, Slot) and item.bank in NAMES | STRINGS | {'CSTR'}:
                 return '%' + item.render() + '%'
             return '{' + render(item) + '}'
         return ''.join(map(part, self.fragments))
@@ -314,28 +327,53 @@ def calls(value):
             yield from calls(part)
 
 
+# LexicalAnalyzer.AnalyseFormattedString: these escape forms do not depend on
+# a configuration switch. Never fold a conditional or reinterpret escaped text.
+ESCAPES = {'s': ' ', 'S': '\u3000', 't': '\t', 'n': '\n',
+           **{c: c for c in '\\%{}*+=/$'}}
+ENCODE = {c: '\\' + c for c in '\\%{}*+=/$'} | {'\n': r'\n'}
+
+
 def formatted(text: str, symbols: Symbols | None = None) -> Format | str:
-    # Keep one output operation: interpolation must complete before the print.
-    if '\\' in text or re.search(r'([*+=/$])\1\1', text):
+    # Keep interpolation atomic. An escaped newline is part of the string, not
+    # a physical line break or a second instruction in the editable draft.
+    if re.search(r'([*+=/$])\1\1', text):
         raise Unsupported('format-mode')
-    if not ('%' in text or '{' in text or '}' in text):
+    if not any(c in text for c in '\\%{}'):
         return text
     parts: list[str | Operand] = []
-    start = 0
-    for match in re.finditer(r'%([^%]*)%|\{([^{}]*)\}', text):
-        literal = text[start:match.start()]
-        if any(c in literal for c in '%{}'):
+    literal: list[str] = []
+    pos = 0
+    while pos < len(text):
+        char = text[pos]
+        pos += 1
+        if char == '\\':
+            if pos == len(text):
+                raise Invalid('trailing-escape')
+            if text[pos] not in ESCAPES:
+                raise Unsupported('format-mode')
+            literal.append(ESCAPES[text[pos]])
+            pos += 1
+        elif char == '}':
             raise Invalid('format-delimiter')
-        if literal:
-            parts.append(literal)
-        if match[1] is not None:
-            parts.append(slot(match[1].strip(' \t'), symbols, string=True))
+        elif char in '%{':
+            if literal:
+                parts.append(''.join(literal))
+                literal.clear()
+            end = text.find('}' if char == '{' else '%', pos)
+            if end < 0:
+                raise Invalid('format-delimiter')
+            body = text[pos:end].strip(' \t')
+            if not body or '{' in body or '}' in body:
+                raise Invalid('format-delimiter')
+            if '\\' in body:
+                raise Unsupported('format-mode')
+            parts.append(expression(body, symbols) if char == '{' else slot(body, symbols, string=True))
+            pos = end + 1
         else:
-            parts.append(expression(match[2], symbols))
-        start = match.end()
-    tail = text[start:]
-    if any(c in tail for c in '%{}'):
-        raise Invalid('format-delimiter')
-    if tail:
-        parts.append(tail)
+            literal.append(char)
+    if literal:
+        parts.append(''.join(literal))
+    if len(parts) == 1 and isinstance(parts[0], str) and '\n' not in parts[0]:
+        return parts[0]
     return Format(tuple(parts))
