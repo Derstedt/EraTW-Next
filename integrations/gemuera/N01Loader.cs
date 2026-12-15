@@ -75,7 +75,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir17", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir18", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -99,6 +99,7 @@ namespace MinorShift.Emuera.GameProc
                 J at = empty.GetProperty("header");
                 Position(source, at);
                 Require(origins.Length == 0 && unit.GetProperty("params").GetArrayLength() == 0 && count > 0
+                        && Nil(unit.GetProperty("localSize")) && Nil(unit.GetProperty("localsSize"))
                         && Text(ops[0].GetProperty("kind")) is not ("fallthrough" or "placeholder")
                         && empty.GetProperty("source").GetInt32() == source && headers.Add((source, at[1].GetInt32())),
                         "placeholder pair");
@@ -137,7 +138,7 @@ namespace MinorShift.Emuera.GameProc
             var ids = GlobalStatic.IdentifierDictionary;
             foreach (var d in Items(declarations, 100000))
             {
-                Fields(d, "name", "kind", "size", "save", "source", "line");
+                Fields(d, "name", "kind", "size", "second", "save", "source", "line");
                 int source = Number(d.GetProperty("source"), sources.Length - 1);
                 int line = Number(d.GetProperty("line"), int.MaxValue, 1);
                 Require(Text(sources[source].GetProperty("path")).EndsWith(".erh", StringComparison.OrdinalIgnoreCase)
@@ -145,7 +146,12 @@ namespace MinorShift.Emuera.GameProc
                 string name = Id(d.GetProperty("name")), kind = Text(d.GetProperty("kind"));
                 int size = Number(d.GetProperty("size"), 65536, 1);
                 bool save = d.GetProperty("save").GetBoolean();
-                Require(kind is "int" or "str" && (cells += size) <= 8000000, "shared declaration");
+                J second = d.GetProperty("second");
+                int[] lengths = Nil(second) ? new[] { size } : new[] { size, Number(second, 65536, 1) };
+                Require(kind is "int" or "str" && (Nil(second) || (kind == "int" && !save)), "shared declaration");
+                long total = (long)size * (Nil(second) ? 1 : lengths[1]);
+                Require(total + cells <= 8000000, "shared limits");
+                cells += (int)total;
                 Require(!save || Config.SystemSaveInBinary, "shared save format");
                 string error = "";
                 int severity = 0;
@@ -153,10 +159,12 @@ namespace MinorShift.Emuera.GameProc
                 Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()) && !builtins.Contains(name)
                         && sharedNames.Add(name), "shared name conflict");
                 var token = parentProcess.VEvaluator.VariableData.CreateUserDefVariable(new UserDefinedVariableData {
-                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = kind == "str", Lengths = new[] { size }, Save = save
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = kind == "str", Dimension = lengths.Length,
+                    Lengths = lengths, Save = save
                 });
-                Require(token.IsStatic && token.IsArray1D && !token.IsPrivate && !token.IsCharacterData && token.IsSavedata == save
-                        && token.IsString == (kind == "str") && token.GetLength() == size, "shared storage");
+                Require(token.IsStatic && !token.IsPrivate && !token.IsCharacterData && token.IsSavedata == save
+                        && token.IsString == (kind == "str") && token.Dimension == lengths.Length
+                        && token.GetLength(0) == size && (Nil(second) || token.GetLength(1) == lengths[1]), "shared storage");
                 ids.AddUseDefinedVariable(token);
             }
         }
@@ -177,8 +185,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.25"
-                        && root.GetProperty("ir").GetInt32() == 17, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.26"
+                        && root.GetProperty("ir").GetInt32() == 18, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -211,7 +219,7 @@ namespace MinorShift.Emuera.GameProc
                 for (int i = 0; i < units.Length; ++i)
                 {
                     J u = units[i];
-                    Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "placeholders", "ops");
+                    Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "placeholders", "localSize", "localsSize", "ops");
                     int src = Number(u.GetProperty("source"), sources.Length - 1);
                     J header = u.GetProperty("header");
                     var pos = Position(src, header);
@@ -321,8 +329,20 @@ namespace MinorShift.Emuera.GameProc
 
         private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
         {
+            int LocalSize(string field, string bank)
+            {
+                J value = unit.GetProperty(field);
+                if (Nil(value)) return 0; // Let the host choose its normal default.
+                Require(!label.IsEvent && !GlobalStatic.IdentifierDictionary.getLocalIsForbid(bank), "local declaration");
+                return Number(value, 65536, 1);
+            }
+            // Local tokens are created on first lookup, so set lengths before binding any slots.
+            label.LocalLength = LocalSize("localSize", "LOCAL");
+            label.LocalsLength = LocalSize("localsSize", "LOCALS");
+            Require((cells += label.LocalLength + label.LocalsLength) <= 8000000, "local limits");
             var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var scalar = new HashSet<string>(StringComparer.Ordinal);
+            var textScalar = new HashSet<string>(StringComparer.Ordinal);
             foreach (var d in Items(unit.GetProperty("private"), 1024))
             {
                 bool text = d.GetProperty("type").ValueEquals("PrivateText");
@@ -337,6 +357,7 @@ namespace MinorShift.Emuera.GameProc
                 Require(!constant || isStatic, "dynamic constant");
                 string[] initial = text ? Items(d.GetProperty("initial"), isStatic ? size : 0, constant ? size : 0).Select(Text).ToArray() : null;
                 if (!text && isStatic && size == 1) scalar.Add(name);
+                if (text && isStatic && !constant && size == 1 && (initial.Length == 0 || initial[0] == "")) textScalar.Add(name);
                 string error = "";
                 int severity = 0;
                 GlobalStatic.IdentifierDictionary.CheckUserPrivateVarName(ref error, ref severity, name.ToUpper());
@@ -347,12 +368,15 @@ namespace MinorShift.Emuera.GameProc
                 if (constant) Require(label.GetPrivateVariable(Config.ICVariable ? name.ToUpper() : name)
                     is { IsString: true, IsStatic: true, IsConst: true }, "private constant");
             }
+            // At parameter binding time only eligible private string scalars may resolve.
+            privateTextNames = textScalar;
             var parameters = Items(unit.GetProperty("params"), 256);
             Require(parameters.Length == 0 || (!label.IsEvent && label.LabelName is not ("SYSTEM_TITLE" or "SYSTEM_LOADEND")), "system arity");
             // Keep the existing all-ARG/ARGS and lone private parameter paths separate.
             bool mixed = parameters.Length > 1 && parameters.Any(p =>
                 Id(p.GetProperty("dest").GetProperty("bank")) is not ("ARG" or "ARGS"));
             if (mixed) Require(!label.IsSystem && !label.IsMethod && parameters.Length <= 17, "mixed signature");
+            bool mixedText = mixed && parameters.Any(p => textScalar.Contains(Id(p.GetProperty("dest").GetProperty("bank"))));
             label.Arg = new VariableTerm[parameters.Length];
             label.Def = new SingleTerm[parameters.Length];
             var seen = new HashSet<(string, int)>();
@@ -364,15 +388,20 @@ namespace MinorShift.Emuera.GameProc
                 string bank = Id(dest.GetProperty("bank"));
                 int idx = Number(Items(dest.GetProperty("indices"), 1, 1)[0], 65535);
                 Require(seen.Add((bank, idx)), "duplicate parameter");
+                bool text = bank == "ARGS" || textScalar.Contains(bank);
+                label.Def[i] = text ? Literal(value) : new SingleTerm(value.GetInt64());
                 if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
                 else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);
+                else if (text) Require(mixedText && idx == 0, "string parameter");
                 else Require((!label.IsMethod || (label.MethodType == EraType.Integer && parameters.Length == 1))
                              && scalar.Contains(bank) && idx == 0 && value.GetInt64() == 0, "parameter bank");
-                label.Arg[i] = Slot(dest, bank != "ARGS", parameter: true);
-                label.Def[i] = bank == "ARGS" ? Literal(value) : new SingleTerm(value.GetInt64());
-                if (mixed) Require(i == 0 ? bank == "ARGS" && idx == 0 && label.Def[i].Str == ""
-                                          : scalar.Contains(bank) && label.Arg[i].Identifier.IsPrivate, "mixed parameter");
+                label.Arg[i] = Slot(dest, !text, parameter: true);
+                Require(label.Arg[i].GetEraType() == label.Def[i].GetEraType() && !label.Arg[i].Identifier.IsConst, "parameter type");
+                if (mixedText) Require(text && label.Def[i].Str == "" && (bank == "ARGS" || label.Arg[i].Identifier.IsPrivate), "mixed text parameter");
+                else if (mixed) Require(i == 0 ? bank == "ARGS" && idx == 0 && label.Def[i].Str == ""
+                                               : label.Arg[i].Identifier.IsPrivate, "mixed parameter");
             }
+            if (mixedText) Require(seen.Any(item => item.Item1 == "ARGS"), "missing ARGS parameter");
         }
     }
 }

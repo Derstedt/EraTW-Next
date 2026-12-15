@@ -61,7 +61,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
             raise ValueError(f'{definition.path}:{definition.line}: system variable macro')
     cells = 0
     for count, shared in enumerate(build.symbols.shared.values(), 1):
-        cells += shared.size
+        cells += shared.cells
         if count > 100_000 or cells > 8_000_000:
             path = build.manifest[shared.source].path
             raise ValueError(f'{path}:{shared.line}: shared limits')
@@ -91,6 +91,9 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                                                ops=[list(op.at) for op in unit.ops]))
                 continue
             origins[unit.name] = []
+            cells += (unit.local_size or 0) + (unit.locals_size or 0)
+            if cells > 8_000_000:
+                raise ValueError(f'{source.path}:{unit.header.line}: local limits')
             for decl in unit.private:
                 cells += decl.size
                 if cells > 8_000_000:
@@ -108,6 +111,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
         ops = [dict(kind=op.kind, value=_encode(op.value, targets, f'{path}:{op.at.line}', depth=5),
                     at=list(op.at), exact_target=op.exact_target) for op in unit.ops]
         units.append(dict(source=index, name=unit.source_name, header=list(unit.header),
+                          localSize=unit.local_size, localsSize=unit.locals_size,
                           params=_encode(unit.params, targets, header), private=_encode(unit.private, targets, header),
                           method=_encode(unit.method, targets, header), returns=unit.returns,
                           origins=origins[unit.name], placeholders=placeholders.get(unit.name, []), ops=ops))

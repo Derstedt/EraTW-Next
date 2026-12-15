@@ -49,10 +49,19 @@ namespace MinorShift.Emuera.GameProc
             if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }, "shared bank");
             Require(token != null && (shared || Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
                     && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
-            int dimensions = (token.IsArray1D ? 1 : 0) + (token.IsCharacterData ? 1 : 0);
-            Require(!token.IsArray2D && !token.IsArray3D && dimensions == indices.Length, "slot dimension");
-            if (token.IsArray1D && !parameter && indices[^1] is SingleTerm index)
-                Require(index.Int >= 0 && index.Int < token.GetLength(), "slot range");
+            if (token.IsArray2D)
+            {
+                Require(shared && token.IsInteger && !token.IsSavedata && indices.Length == 2, "matrix dimension");
+                for (int i = 0; i < 2; i++)
+                    if (indices[i] is SingleTerm cell) Require(cell.Int >= 0 && cell.Int < token.GetLength(i), "matrix range");
+            }
+            else
+            {
+                int dimensions = (token.IsArray1D ? 1 : 0) + (token.IsCharacterData ? 1 : 0);
+                Require(!token.IsArray3D && dimensions == indices.Length, "slot dimension");
+                if (token.IsArray1D && !parameter && indices[^1] is SingleTerm index)
+                    Require(index.Int >= 0 && index.Int < token.GetLength(), "slot range");
+            }
             return new VariableTerm(token, indices);
         }
 
@@ -62,8 +71,10 @@ namespace MinorShift.Emuera.GameProc
             if (x.ValueKind is JsonValueKind.Number or JsonValueKind.String) return true;
             return Text(x.GetProperty("type")) switch {
                 "Slot" => x.GetProperty("indices").EnumerateArray().All(PureIndex),
-                "Index" => PureIndex(x.GetProperty("value")),
-                "Expr" => x.GetProperty("args").EnumerateArray().All(PureIndex),
+                "Index" or "KeywordIndex" => PureIndex(x.GetProperty("value")),
+                "Literal" or "CsvText" or "StyleRead" => true,
+                "Expr" or "Builtin" => x.GetProperty("args").EnumerateArray().All(PureIndex),
+                "Choice" => PureIndex(x.GetProperty("test")) && PureIndex(x.GetProperty("yes")) && PureIndex(x.GetProperty("no")),
                 _ => false
             };
         }
@@ -74,8 +85,8 @@ namespace MinorShift.Emuera.GameProc
             string bank = Id(value.GetProperty("bank"));
             var indices = Items(value.GetProperty("indices"), 2);
             bool shared = sharedNames.TryGetValue(bank, out var spelling);
-            if (shared) Require(!parameter && spelling == bank && indices.Length == 1, "shared slot");
-            var args = indices.Select<J, IOperandTerm>(i =>
+            if (shared) Require(!parameter && spelling == bank, "shared slot");
+            var args = indices.Select<J, IOperandTerm>((i, position) =>
             {
                 if (i.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(i, int.MaxValue));
                 if (i.ValueKind == JsonValueKind.String)
@@ -84,9 +95,18 @@ namespace MinorShift.Emuera.GameProc
                     Require(index.IsInteger && !index.Identifier.IsPrivate && !index.Identifier.IsCharacterData, "index bank");
                     return index;
                 }
-                Typed(i, "Index", "value");
                 J expr = i.GetProperty("value");
                 if (write || textDestination) Require(PureIndex(expr), "effectful destination index");
+                if (i.GetProperty("type").ValueEquals("KeywordIndex"))
+                {
+                    Typed(i, "KeywordIndex", "value");
+                    Require(bank == "EQUIP" && position == 1, "keyword dimension");
+                    var key = Slot(expr);
+                    Require(key.IsString, "keyword type");
+                    // Preserve the host's runtime lookup and errors for empty or unknown names.
+                    return new VariableStrArgTerm(VariableCode.EQUIP, key, position, bank);
+                }
+                Typed(i, "Index", "value");
                 return Integer(expr);
             }).ToArray();
             var term = Variable(bank, args, write, parameter, shared);
@@ -133,7 +153,7 @@ namespace MinorShift.Emuera.GameProc
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
-            "GETDEFCOLOR", "TOUPPER", "CHARATU", "STRLENSU"
+            "GETDEFCOLOR", "GETFONT", "TOUPPER", "CHARATU", "STRLENSU"
         };
 
         private IOperandTerm Builtin(J x)
@@ -141,7 +161,7 @@ namespace MinorShift.Emuera.GameProc
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
             Require(nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            var args = Items(x.GetProperty("args"), 256, name == "GETDEFCOLOR" ? 0 : 1).Select(Operand).ToArray();
+            var args = Items(x.GetProperty("args"), 256, name is "GETDEFCOLOR" or "GETFONT" ? 0 : 1).Select(Operand).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),

@@ -83,9 +83,11 @@ internal sealed partial class ErbLoader
     {
         bool shared = sharedNames.TryGetValue(name, out var spelling);
         Require(!shared || name == spelling, "shared array spelling");
-        var head = Variable(name, new IOperandTerm[] { new SingleTerm(0) }, false, shared: shared);
+        bool matrix = shared && GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false)?.IsArray2D == true;
+        var indices = matrix ? new IOperandTerm[] { new SingleTerm(0), new SingleTerm(0) } : new IOperandTerm[] { new SingleTerm(0) };
+        var head = Variable(name, indices, false, shared: shared);
         var token = head.Identifier;
-        Require(token.IsArray1D && !token.IsCharacterData && !token.IsCalc && (!write || !token.IsConst), "array capability");
+        Require((token.IsArray1D || matrix) && !token.IsCharacterData && !token.IsCalc && (!write || !token.IsConst), "array capability");
         if (token.IsPrivate && token.IsString) Require(privateTextNames.Contains(name), "private array spelling");
         if (!shared && !token.IsPrivate)
             Require(!declaredOnly && (token.IsInteger || name is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"),
@@ -109,7 +111,10 @@ internal sealed partial class ErbLoader
     {
         Typed(value, "CopyArray", "source", "dest");
         string source = Id(value.GetProperty("source")), dest = Id(value.GetProperty("dest"));
-        Require(ArrayHead(source, false).GetEraType() == ArrayHead(dest, true).GetEraType(), "array type");
+        var from = ArrayHead(source, false).Identifier;
+        var to = ArrayHead(dest, true).Identifier;
+        Require(from.GetEraType() == to.GetEraType() && from.Dimension == to.Dimension, "array type");
+        if (from.IsArray2D) Require(from.GetLength(0) == to.GetLength(0) && from.GetLength(1) == to.GetLength(1), "matrix shape");
         return new SpCopyArrayArgument(new SingleTerm(source), new SingleTerm(dest));
     }
 
@@ -196,6 +201,13 @@ internal sealed partial class ErbLoader
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
                 case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
+                case "set-font": case "print-string": case "print-string-line": case "print-string-wait":
+                    var text = Operand(v);
+                    Require(text.IsString, "string operand");
+                    Emit(kind switch {
+                        "set-font" => "SETFONT", "print-string" => "PRINTS",
+                        "print-string-line" => "PRINTSL", _ => "PRINTSW"
+                    }, new ExpressionArgument(text)); break;
                 case "print-data": case "print-data-line":
                     // nestCheck groups each DATAFORM separately. PRINTDATA owns the draw and newline.
                     Require(!label.IsMethod, "print data in method");

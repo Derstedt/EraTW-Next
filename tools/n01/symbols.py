@@ -37,7 +37,7 @@ def _dependency_lines(path: str, raw: bytes, strict: bool) -> list[str] | None:
 # UserDefinedVariableData.Create: one literal initializer, no explicit size,
 # implies a one-element immutable integer array. Never evaluate ERH expressions.
 _CONSTANT = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*'
-                       r'(0|[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16})')
+                       r'(0|[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16}|1[pP](?:[0-9]|[1-5][0-9]|6[0-2]))')
 # Keep ASCII constants in a separate namespace from the pinned instruction
 # surface (BuiltInFunctionCode, ff3ce7e). No dependency on a host checkout.
 _COMMAND_PREFIXES = frozenset('BITMAP CLEARIMAGELAYER DT FORCE HTML PRINT QUIT RESET SET STRICT TEXT TOOLTIP'.split())
@@ -50,7 +50,7 @@ def _header_code(line: str) -> str:
     return line if tail.startswith(('!;', '#;')) else code
 
 
-def _constant_rows(lines: list[str]) -> dict[int, tuple[str, int]]:
+def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple[str, int]]:
     rows = {}
     joined = False
     for row, line in enumerate(lines, 1):
@@ -64,11 +64,16 @@ def _constant_rows(lines: list[str]) -> dict[int, tuple[str, int]]:
             joined = not joined
         elif not joined and (m := _CONSTANT.fullmatch(_header_code(text).rstrip(' \t'))):
             name = m[1]
-            if name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
+            power = m[2][1:2] in ('p', 'P')
+            if power and not native:
+                continue
+            if not power and name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
                 continue
             if name.startswith('_') or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name):
                 continue
-            value = int(m[2], 0)
+            # ff3ce7e uses binary floating-point exponentiation. Powers of
+            # two through 2**62 are exact; do not generalize this to arbitrary p.
+            value = 1 << int(m[2][2:]) if power else int(m[2], 0)
             if value < 2**63:
                 rows[row] = (name, value)
     return {} if joined else rows
@@ -160,7 +165,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
-                          'GETDEFCOLOR TOUPPER CHARATU STRLENSU'.split())
+                          'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU'.split())
 BUILTINS = PURE_BUILTINS | {'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -178,12 +183,17 @@ class Shared:
     save: bool
     source: int
     line: int
+    second: int | None = None
+
+    @property
+    def cells(self) -> int:
+        return self.size * (self.second or 1)
 
 
-# Only bare or explicitly sized one-dimensional declarations. No override,
+# A second dimension requires a non-persistent integer array. No override,
 # alias, initializer, character storage or conditional visibility is inferred.
 _SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(SAVEDATA)[ \t]+)?([^\W\d]\w*)'
-                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
+                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
 
 
 @dataclass
@@ -346,6 +356,7 @@ class Symbols:
     macros: dict[str, Definition] = field(default_factory=dict)
     constants: dict[str, Definition] = field(default_factory=dict)  # exact spelling
     constant_keys: dict[str, str] = field(default_factory=dict)
+    powers: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
     seen_tables: set[str] = field(default_factory=set)
     headers_known: bool = True
@@ -360,7 +371,7 @@ class Symbols:
         if lines is None:
             self.headers_known = False
             return
-        literals = _constant_rows(lines)
+        literals = _constant_rows(lines, native=self.native)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
         shared_ok = self.native and not any(
@@ -376,11 +387,14 @@ class Symbols:
             if shared_ok and not joined and (decl := _SHARED.fullmatch(code)):
                 name = decl[3]
                 size = int(decl[4] or '1')
-                if (size <= 65536 and len(name) <= 512 and name.casefold() == name.lower()
+                second = int(decl[5]) if decl[5] else None
+                if ((second is None or (decl[1] == 'DIM' and not decl[2] and second <= 65536
+                                        and size * second <= 8_000_000))
+                        and size <= 65536 and len(name) <= 512 and name.casefold() == name.lower()
                         and all(ord(ch) <= 0xffff and (ch.isalpha() or ch.isdecimal() or ch == '_') for ch in name)):
                     # Binary save support is a native-loader requirement when this flag is set.
                     self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',
-                                               size, bool(decl[2]), source, row)
+                                               size, bool(decl[2]), source, row, second)
                     if strict and name.upper() in self.reserved:
                         raise ValueError(f'{path}:{row}: duplicate shared declaration')
                     self.reserved.add(name.upper())
@@ -398,6 +412,8 @@ class Symbols:
                     if token.casefold() not in self.methods:
                         self.constants[token] = Definition(path, row, literals[row][1])
                         self.constant_keys[key] = token
+                        if re.fullmatch(r'1[pP][0-9]+', code.partition('=')[2].strip()):
+                            self.powers.add(token)
             if not code.startswith('#'):
                 continue
             match = re.fullmatch(r'#DEFINE[ \t]+([^\W\d]\w*)[ \t]+(0|[1-9][0-9]{0,17})', code, re.I)
@@ -457,6 +473,7 @@ class Symbols:
             numbers[number] += 1
             labels[label] += 1
             rows.append((label, Definition(path, row, number)))
+        pattern = r'[^\W\d]\w*(?:（\w+）)?' if self.native and bank == 'TCVAR' else r'[^\W\d]\w*'
         for label, definition in rows:
-            if numbers[definition.number] == labels[label] == 1 and re.fullmatch(r'[^\W\d]\w*', label):
+            if numbers[definition.number] == labels[label] == 1 and re.fullmatch(pattern, label):
                 self.names[bank, label] = definition

@@ -18,6 +18,67 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir18_shared_shapes_and_typed_holes(self):
+        profile = Profile.native_rules()
+        root, draft = self.root / 'source', self.root / 'draft'
+        root.mkdir()
+        draft.mkdir()
+        (root / 'CSV').mkdir()
+        (root / 'CSV' / 'TCVAR.csv').write_text('4,雾（晨）', encoding='utf-8')
+        header = root / 'vars.erh'
+        header.write_bytes(b'#DIM GridOne, 2, 3\n#DIM GridTwo, 2, 3\n#DIM CONST BitMark = 1p62')
+        entry = root / 'a.erb'
+        entry.write_text('''@SYSTEM_TITLE
+#LOCALSIZE 12
+#LOCALSSIZE 6
+GridOne:ARG:1 = BitMark
+ARRAYCOPY "GridOne", "GridTwo"
+VARSET GridOne
+LOCAL = GridTwo:0:2 + TCVAR:ARG:雾（晨）
+CALL Caption, "key", "value"
+RETURN Make(, , Make(1, , 2))
+@Caption, CaptionKey, ARGS
+#DIMS CaptionKey
+LOCALS = %GETFONT()%
+SETFONT "plain"
+PRINTS @"%CaptionKey%"
+PRINTSL ARGS
+PRINTSW GETFONT()
+SETFONT LOCALS
+EQUIP:ARG:CaptionKey = 1
+RETURN EQUIP:ARG:CaptionKey
+@Make(ARG=-3, ARGS="fallback", ARG:1=1)
+#FUNCTION
+RETURNF ARG''', encoding='utf-8')
+        pack = json.loads(compile_pack(root, profile=profile))
+        self.assertEqual([d['second'] for d in pack['shared']], [3, 3])
+        main, caption, method = pack['units']
+        self.assertEqual((main['localSize'], main['localsSize'], method['localSize']), (12, 6, None))
+        self.assertEqual(main['ops'][0]['value']['value'], 1 << 62)
+        self.assertEqual(main['ops'][3]['value']['value']['args'][1]['indices'], ['ARG', 4])
+        args = main['ops'][-1]['value']['args']
+        self.assertEqual((args[0]['op'], args[1]['text'], args[2]['args'][1]['text']), ('-', 'fallback', 'fallback'))
+        self.assertEqual(caption['ops'][-1]['value']['indices'][1]['type'], 'KeywordIndex')
+        self.assertEqual(caption['ops'][4]['kind'], 'print-string-wait')
+        build = Session().build(root, profile)
+        (draft / 'a.story').write_text(build.draft(entry.name), encoding='utf-8')
+        (draft / 'vars.erh').write_text(build.shared_header(), encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))
+        for a, b in zip(pack['units'], other['units'], strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        for bad in ('GridOne:2:0 = 1', 'RETURN GridOne:1', 'RETURN MAX(,1)', '#LOCALSIZE 65537',
+                    'WAIT\n@Show, box, ARGS\n#DIMS DYNAMIC box\nWAIT',
+                    'WAIT\n@Twin\n#LOCALSIZE 3\nWAIT\n@Twin\n#LOCALSIZE 4\nWAIT'):
+            entry.write_text('@SYSTEM_TITLE\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(root, profile=profile)
+        entry.write_bytes(b'@SYSTEM_TITLE\nCALL Legacy, "x", 2\n@Legacy(ARGS, Pigment)\n#DIM Pigment\nRETURN Pigment')
+        self.assertEqual(json.loads(compile_pack(root, profile=profile))['units'][1]['params'][1]['default'], 0)
+        header.write_bytes(b'#DIM GridOne, 2, 3\n#DIM GridTwo, 3, 2')
+        entry.write_bytes(b'@SYSTEM_TITLE\nARRAYCOPY "GridOne", "GridTwo"')
+        with self.assertRaisesRegex(ValueError, 'copy-shape'):
+            compile_pack(root, profile=profile)
+
     def test_ir17_arrays_random_and_data(self):
         profile = Profile.native_rules()
         source = self.root / 'erb'
@@ -225,8 +286,8 @@ RETURNF ARG''', encoding='utf-8')
                            b'@Item5\nCSTR:(ARG:1):0 = %LastWord:1%\nCSTR:TARGET:0 += LOCALS\n'
                            b'RETURN STRCOUNT(LastWord:1,"!")')
         packet = json.loads(compile_pack(self.root, profile=profile))
-        self.assertEqual(packet['shared'], [dict(name='LastScore', kind='int', size=1, save=False, source=0, line=2),
-                                            dict(name='LastWord', kind='str', size=2, save=True, source=0, line=3)])
+        self.assertEqual(packet['shared'], [dict(name='LastScore', kind='int', size=1, second=None, save=False, source=0, line=2),
+                                            dict(name='LastWord', kind='str', size=2, second=None, save=True, source=0, line=3)])
         ops = packet['units'][0]['ops']
         self.assertEqual(ops[0]['value']['value']['type'], 'Choice')
         self.assertEqual(ops[1]['value']['dest'], dict(type='Slot', bank='LastWord', indices=[1]))
@@ -343,7 +404,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.25', 17))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.26', 18))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

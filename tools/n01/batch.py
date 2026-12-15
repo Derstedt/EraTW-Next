@@ -111,7 +111,7 @@ class Build:
     def shared_header(self) -> str:
         """Companion declarations for reimport of the complete editable draft set."""
         return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ') + ('SAVEDATA ' if d.save else '')
-                       + f'{d.name}, {d.size}\n'
+                       + f'{d.name}, {d.size}' + (f', {d.second}' if d.second is not None else '') + '\n'
                        for d in self.symbols.shared.values())
 
     def draft(self, path: str) -> str:
@@ -126,13 +126,18 @@ class Build:
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
-        terms = {'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
+        terms = {'set-font': '设置字体', 'print-string': '输出字符串', 'print-string-line': '输出字符串行',
+                 'print-string-wait': '输出字符串等待', 'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
                  'load': '读档', 'return-method': '方法返回', 'return-text-method': '方法返回', 'while': '当', 'loop': '循环若',
                  'clear-lines': '清行', 'foreground': '字色', 'background': '底色', 'font-style': '字形'}
         lines = []
         for unit in group:
             params = ', '.join(p.render() for p in unit.params)
             lines.append(f'场景 {unit.source_name}' + (f'({params})' if params else ''))
+            if unit.local_size is not None:
+                lines.append(f'局部容量 {unit.local_size}')
+            if unit.locals_size is not None:
+                lines.append(f'局部字符串容量 {unit.locals_size}')
             if unit.method:
                 lines.append('字符串方法' if unit.returns == 'str' else '方法')
             for decl in unit.private:
@@ -209,7 +214,7 @@ class Build:
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.source_name, u.params, u.returns, [(type(d), d[:3], d[4:]) for d in u.private],
+            return [(u.source_name, u.params, u.returns, u.local_size, u.locals_size, [(type(d), d[:3], d[4:]) for d in u.private],
                      [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
@@ -283,9 +288,9 @@ def _explicit_methods(value, tails: dict[int, tuple]):
         if child is not original:
             changes[field.name] = child
     if isinstance(value, Method) and id(value) in tails:
-        text_positions, defaults = tails[id(value)]
+        text_positions, defaults, holes = tails[id(value)]
         args = changes.get('args', value.args)
-        changes['args'] = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
+        changes['args'] = tuple(holes[i] if arg is None else Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                 for i, arg in enumerate(args)) + defaults
     return replace(value, **changes) if changes else value
 
@@ -297,6 +302,7 @@ def same_body(first: Unit, other: Unit) -> bool:
     if (first.name != other.name or first.source_name != other.source_name
             or first.name in SYSTEM or SYSTEM_NUMBER.fullmatch(first.name)
             or first.method or other.method or first.private or other.private
+            or first.local_size != other.local_size or first.locals_size != other.locals_size
             or any(op.kind == 'placeholder' for op in first.ops)
             or first.issues or other.issues or not first.ops or len(first.ops) != len(other.ops)):
         return False
@@ -318,7 +324,8 @@ def placeholder_pair(empty: Unit, actual: Unit) -> bool:
     # Caller verifies exact count, common file and complete declaration scan.
     return (empty.source_name == actual.source_name and empty.name not in SYSTEM
             and not SYSTEM_NUMBER.fullmatch(empty.name)
-            and all(not (u.params or u.private or u.method or u.issues) for u in (empty, actual))
+            and all(not (u.params or u.private or u.method or u.issues or u.local_size or u.locals_size)
+                    for u in (empty, actual))
             and len(empty.ops) == 1 and (empty.empty_candidate or empty.ops[0].kind == 'placeholder')
             and bool(actual.ops) and actual.ops[0].kind not in ('fallthrough', 'placeholder'))
 
@@ -440,6 +447,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 # Validate a temporary signature, then apply conversions to the
                                 # rewritten children (not to stale pre-link operands).
                                 args = call.args
+                                holes = {}
+                                if method and any(a is None for a in args):
+                                    if not package or package.opaque or len(args) > len(target.params):
+                                        raise Invalid('arity')
+                                    for i, arg in enumerate(args):
+                                        if arg is None:
+                                            v = target.params[i].default
+                                            holes[i] = Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
+                                    args = tuple(holes.get(i, arg) for i, arg in enumerate(args))
                                 text_positions = set()
                                 if method and package and 'TOSTR' in package.builtins and not package.opaque:
                                     text_positions = {i for i, (arg, param) in enumerate(zip(args, target.params))
@@ -448,10 +464,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         args = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                                      for i, arg in enumerate(args))
                                 values = Call(call.name, args).values_for(target.params)
-                                if method and (text_positions or len(values) > len(args)):
+                                if method and (holes or text_positions or len(values) > len(args)):
                                     defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                                      for v in values[len(args):])
-                                    tails[id(call)] = text_positions, defaults
+                                    tails[id(call)] = text_positions, defaults, holes
                             except Invalid as exc:
                                 fail(loc, Issue(str(exc), op.at, via=(dest, index)))
                         callers[targets[0]].append((loc, op.at))
@@ -532,6 +548,12 @@ class Session:
             package.builtins = symbols.builtins
             forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
             label_keys = {key.upper() for key in package.labels}
+            for name in symbols.powers:
+                key = name.casefold().upper()
+                if (package.opaque or key in forbidden or key in label_keys or package.declarations[key] != 1):
+                    if native:
+                        raise ValueError('ambiguous binary constant')
+                    symbols.constants.pop(name, None)
             for name, decl in list(symbols.shared.items()):
                 key = name.casefold().upper()
                 if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
@@ -543,7 +565,7 @@ class Session:
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
             symbols.text_methods = symbols.methods & package.strings
         context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
-                   symbols.text_methods, tuple(symbols.shared.values()))
+                   symbols.text_methods, tuple(symbols.shared.values()), frozenset(symbols.constants))
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0

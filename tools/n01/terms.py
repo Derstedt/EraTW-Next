@@ -40,7 +40,7 @@ LEVEL = {op: level for level, group in enumerate((
     '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
 QUOTED = re.compile(r'"[^"\\\r\n]*"')
 _STRING = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*"')
-TOKEN = re.compile(_STRING.pattern + r'|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
+TOKEN = re.compile(_STRING.pattern + r'|\w+（\w+）|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
 
 
 def _unquote(text: str) -> str:
@@ -57,9 +57,16 @@ class Index(NamedTuple):
         return '(' + render(self.value) + ')'
 
 
+class KeywordIndex(NamedTuple):
+    value: Slot
+
+    def __str__(self) -> str:
+        return '(' + self.value.render() + ')'
+
+
 class Slot(NamedTuple):
     bank: str
-    indices: tuple[int | str | Index, ...]
+    indices: tuple[int | str | Index | KeywordIndex, ...]
 
     def render(self) -> str:
         return ':'.join((self.bank, *map(str, self.indices)))
@@ -91,7 +98,8 @@ class RandomIndex:
 @dataclass(frozen=True, slots=True)
 class Method:
     name: str
-    args: tuple[Operand, ...]
+    # None is a positional omission only until the package linker runs.
+    args: tuple[Operand | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,10 +138,10 @@ class Choice:
 
 Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | Builtin | Choice
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
-_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU'})
+_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT'})
 # ff3ce7e Creator.Method.cs: trailing omissions only, no holes or floats.
 _SIGNATURES = {
-    'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
+    'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
@@ -251,7 +259,7 @@ def stable_index(value) -> bool:
     if isinstance(value, (int, Literal, CsvText, StyleRead)):
         return True
     if isinstance(value, Slot):
-        return all(not isinstance(i, Index) or stable_index(i.value) for i in value.indices)
+        return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):
@@ -273,10 +281,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Invalid('target-forbidden')
         parts = ['TARGET', *(parts or ['0'])] if character_array else ['TARGET']
     ordinary = STRINGS if string else ARRAYS
-    indices: list[int | str | Index] = []
+    indices: list[int | str | Index | KeywordIndex] = []
     for i, part in enumerate(parts):
         if isinstance(part, Index):
-            indices.append(part)
+            if is_text(part.value):
+                if not (symbols and symbols.native and bank == 'EQUIP' and i == 1 and isinstance(part.value, Slot)):
+                    raise Invalid('index-expression')
+                indices.append(KeywordIndex(part.value))
+            else:
+                indices.append(part)
             continue
         key = part.upper()
         if key in ARRAYS:
@@ -285,6 +298,10 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(unsigned(part))
         elif symbols and symbols.headers_known and key in symbols.macros:
             indices.append(symbols.macros[key].number)
+        elif (symbols and symbols.native and bank == 'EQUIP' and i == 1 and
+              (key in symbols.private_text or key in STRINGS or
+               part in symbols.shared and symbols.shared[part].kind == 'str')):
+            indices.append(KeywordIndex(_resolve_slot(part, [], symbols, True)))
         elif symbols and symbols.native and (key in symbols.private or part in symbols.shared):
             if key in symbols.private_text or (part in symbols.shared and symbols.shared[part].kind == 'str'):
                 raise Invalid('index-type')
@@ -313,6 +330,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Invalid('shared-type')
         if not indices:
             indices.append(0)
+        if shared.second is not None:
+            if len(indices) != 2:
+                raise Invalid('shared-dimension')
+            for i, bound in enumerate((shared.size, shared.second)):
+                axis = [indices[i]]
+                if not _declared_index(axis, bound, symbols):
+                    raise Invalid('shared-index')
+                indices[i] = axis[0]
+            return Slot(shared.name, tuple(indices))
         if not _declared_index(indices, shared.size, symbols):
             raise Invalid('shared-index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
@@ -402,7 +428,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if tokens[pos] == '(':
                     pos += 1
                     value = parse(1)
-                    if tokens[pos] != ')' or is_text(value):
+                    if tokens[pos] != ')':
                         raise Invalid('index-expression')
                     subs.append(Index(value))
                 else:
@@ -456,7 +482,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 actual = []
                 if tokens[pos] != ')':
                     while True:
-                        actual.append(parse(1))
+                        if tokens[pos] == ',' and symbols.native and not pure:
+                            actual.append(None)
+                        else:
+                            actual.append(parse(1))
                         if tokens[pos] != ',':
                             break
                         pos += 1
@@ -748,7 +777,7 @@ def calls(value):
             yield from calls(child)
     elif isinstance(value, Slot):
         for index in value.indices:
-            if isinstance(index, Index):
+            if isinstance(index, (Index, KeywordIndex)):
                 yield from calls(index.value)
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)

@@ -9,13 +9,13 @@ from typing import NamedTuple
 
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    CopyArray, Index, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, Slot, SplitText, Store,
+                    CopyArray, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter, QUOTED, SharedTextSlot, Slot, SplitText, Store,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     is_text, parameters, slot, strip_comment)
 
-IR_VERSION = 17
-COMPILER = 'n01.25'
+IR_VERSION = 18
+COMPILER = 'n01.26'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -106,6 +106,8 @@ class Unit:
     returns: str | None = None
     empty_candidate: bool = False
     adapted_return: bool = False
+    local_size: int | None = None
+    locals_size: int | None = None
 
     @property
     def state(self) -> State:
@@ -121,6 +123,8 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
           '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '私有字符串': '#DIMS',
           '占位': 'PLACEHOLDER', '前跳': 'FORWARD', '执行方法': 'CALLF', '清空整列': 'CLEAR_TEXT', '恢复字色': 'RESETCOLOR',
+          '局部容量': '#LOCALSIZE', '局部字符串容量': '#LOCALSSIZE', '设置字体': 'SETFONT',
+          '输出字符串': 'PRINTS', '输出字符串行': 'PRINTSL', '输出字符串等待': 'PRINTSW',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
           '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
@@ -429,7 +433,7 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False) -> Slot:
     if target.bank in symbols.const_text:
         raise Invalid('const-write')
     for index in target.indices:
-        if isinstance(index, Index) and not stable_index(index.value):
+        if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
             raise Unsupported('unstable-index')
         if isinstance(index, int) and not 0 <= index <= 2147483647:
             raise Invalid('destination-index')
@@ -484,6 +488,41 @@ def _returns_on_all_branches(ops: list[Op]) -> bool:
     return returned and not branches
 
 
+def _text_parameters(tail: str, author: bool, symbols: Symbols) -> tuple[Parameter, ...]:
+    # Deferred until #DIMS confirms static, mutable, one-cell storage.
+    items = arguments(tail)
+    if not 2 <= len(items) <= 17 or 'ARGS' in symbols.reserved:
+        return ()
+    slots = set()
+    result = []
+    has_args = False
+    for item in items:
+        target, sep, default = item.partition('=')
+        if (sep and default.strip() != '""') or (author and not sep):
+            return ()
+        match = re.fullmatch(r'([^\W\d]\w*)(?::([0-9]+))?', target.strip())
+        if not match or (author and match[2] is None):
+            return ()
+        if match[2] and (not NUMBER.fullmatch(match[2]) or int(match[2]) > 65535):
+            raise Invalid('parameter-index')
+        bank, index = match[1], int(match[2] or '0')
+        if bank == 'ARGS':
+            has_args = True
+            dest = Slot(bank, (index,))
+        else:
+            reserved = PRIVATE_RESERVED | BUILTINS | SYSTEM_VARIABLES
+            if (index or bank.upper() in reserved or bank.casefold().upper() in reserved
+                    or bank.casefold() in symbols.methods):
+                return ()
+            dest = SharedTextSlot(bank, (0,))
+        key = bank.casefold().upper(), index
+        if key in slots:
+            raise Invalid('duplicate-parameter')
+        slots.add(key)
+        result.append(Parameter(dest, Literal('')))
+    return tuple(result) if has_args else ()
+
+
 def _private_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
     """Only the canonical draft spells out private index zero and its default."""
     if not tail.startswith('(') or not tail.endswith(')'):
@@ -534,6 +573,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     name = source_name = ''
     params: tuple[Parameter, ...] = ()
     pending: tuple[str, ...] = ()
+    tail = ''
+    text_params: tuple[Parameter, ...] = ()
+    lengths: dict[str, int] = {}
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -549,7 +591,25 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             ops.clear()
 
     def bind_parameter() -> None:
-        nonlocal pending, params
+        nonlocal pending, params, text_params
+        if text_params:
+            static = {d.name for d in private if isinstance(d, PrivateText) and not d.const
+                      and d.size == 1 and not d.dynamic and d.initial in ((), ('',))}
+            required = {p.dest.bank for p in text_params if p.dest.bank != 'ARGS'}
+            if method or errors:
+                reject('signature', header, State.BLOCKED if author else State.LEGACY)
+            elif required <= static:
+                params = text_params
+            elif not author:
+                # ARGS followed by bare slots also describes the older integer
+                # signature. Only the declarations distinguish those two paths.
+                try:
+                    params, pending = _private_header(tail.strip(), False, symbols)
+                except (Invalid, Unsupported):
+                    reject('signature', header, State.LEGACY)
+            else:
+                reject('signature', header)
+            text_params = ()
         if not pending:
             return
         # Close the header once, even if the first statement subsequently fails.
@@ -610,7 +670,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 reject('method-fallthrough', method)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
-                          source_name, returns, empty_candidate, adapted_return))
+                          source_name, returns, empty_candidate, adapted_return,
+                          lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE')))
+        lengths.clear()
         symbols.private.clear()
         symbols.private_text.clear()
         symbols.const_text.clear()
@@ -638,6 +700,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 choices.clear()
             else:
                 raise Invalid('print-data-body')
+            return
+        if symbols.native and key in ('#LOCALSIZE', '#LOCALSSIZE'):
+            number = arg.strip()
+            if (name in EVENTS or ops or single or blocks or key in lengths or not NUMBER.fullmatch(number)
+                    or not 1 <= int(number) <= 65536):
+                raise Invalid('local-size')
+            lengths[key] = int(number)
             return
         if key in ('#DIM', '#FUNCTION') or (symbols.native and key in ('#FUNCTIONS', '#DIMS')):
             if ops or single or blocks:
@@ -685,7 +754,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 symbols.private[bank] = size
                 private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
-            spelling = bank_name(dim[2], pending)
+            candidates = pending or tuple(p.dest.bank for p in text_params if p.dest.bank != 'ARGS')
+            spelling = bank_name(dim[2], candidates)
             symbols.private[bank] = size
             private.append(Private(spelling, size, dynamic, at))
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
@@ -932,6 +1002,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
             op = Op('reset-foreground', None, at)
+        elif symbols.native and key in ('SETFONT', 'PRINTS', 'PRINTSL', 'PRINTSW'):
+            if method and key == 'PRINTSW':
+                raise Invalid('unsafe-method')
+            operand = call_value(arg, symbols)
+            if not is_text(operand):
+                raise Invalid('expected-string')
+            kind = {'SETFONT': 'set-font', 'PRINTS': 'print-string', 'PRINTSL': 'print-string-line',
+                    'PRINTSW': 'print-string-wait'}[key]
+            op = Op(kind, operand, at)
         elif symbols.native and key == 'SPLIT':
             items = arguments(',' + arg)
             if len(items) not in (3, 4):
@@ -950,6 +1029,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             dest, other = _array(items[1][1:-1], symbols, write=True)
             if kind != other:
                 raise Invalid('copy-type')
+            src = symbols.shared.get(source)
+            dst = symbols.shared.get(dest)
+            if ((src and src.second) or (dst and dst.second)) and (
+                    not src or not dst or (src.size, src.second) != (dst.size, dst.second)):
+                raise Invalid('copy-shape')
             op = Op('copy-array', CopyArray(source, dest), at)
         elif symbols.native and key == 'CALLF':
             if not re.fullmatch(r'[^\W\d]\w*[ \t]*\(.*\)', arg):
@@ -1016,7 +1100,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 dest, operator, rhs = _write_slot(assign[1], symbols), assign[2], expression(assign[3], symbols)
             else:
                 raise Invalid('assignment')
-            if operator != '=' and any(isinstance(i, (str, Index)) for i in dest.indices):
+            if operator != '=' and any(isinstance(i, (str, Index, KeywordIndex)) for i in dest.indices):
                 # AddConst uses PlusValue with one index evaluation. Other compound
                 # updates can read the index again after evaluating a dynamic RHS.
                 if operator not in ('+=', '-=') or not isinstance(rhs, int) or rhs < 0:
@@ -1102,7 +1186,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     except Unsupported:
                         if name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
                             raise
-                        params, pending = _private_header(tail.strip(' \t'), author, symbols)
+                        text_params = _text_parameters(tail, author, symbols) if symbols.native else ()
+                        if not text_params:
+                            params, pending = _private_header(tail.strip(' \t'), author, symbols)
                 except Invalid as exc:
                     reject(str(exc), at)
                 except Unsupported:
