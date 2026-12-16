@@ -10,6 +10,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from .batch import Profile, Session, same_body
+from .equivalence import equal_ir
 from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, PrivateRef, Span
 from .terms import Call, FormCall, FormMethod, Method, Slot
 
@@ -78,7 +79,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
     for index, source in enumerate(build.manifest):
         if source.path in build.inert or (build.inactive is not None and source == build.inactive.source):
             continue  # Still present in sources, never a callable unit or origin.
-        for unit in build.files.get(source.path, ()):
+        for slot, unit in enumerate(build.files.get(source.path, ())):
             if unit.issues:
                 issue = unit.issues[0]
                 raise ValueError(f'{source.path}:{issue.at.line}: {issue.code}')
@@ -91,12 +92,21 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                     raise ValueError(f'{source.path}:{unit.header.line}: invalid placeholder')
                 placeholders[unit.name] = [dict(source=index, header=list(unit.header))]
                 continue
+            group = build.method_groups.get(unit.name)
+            if group:
+                pos = 1 + len(origins[unit.name]) if unit.name in targets else 0
+                if not profile.adapted or not unit.method or pos >= len(group) or group[pos] != (source.path, slot):
+                    raise ValueError(f'{source.path}:{unit.header.line}: invalid method group')
             if unit.name in targets:
                 primary = ordered[targets[unit.name][0]][1]
-                if not profile.adapted or not same_body(primary, unit):
+                # Compare again after argument completion. Origins are metadata,
+                # not additional executions, frame allocations or label entries.
+                if not profile.adapted or not (equal_ir(primary, unit) if group else same_body(primary, unit)):
                     raise ValueError(f'{source.path}:{unit.header.line}: ambiguous label')
-                origins[unit.name].append(dict(source=index, header=list(unit.header),
-                                               ops=[list(op.at) for op in unit.ops]))
+                origin = dict(source=index, header=list(unit.header), ops=[list(op.at) for op in unit.ops])
+                if group:
+                    origin.update(method=list(unit.method), private=[list(d.at) for d in unit.private])
+                origins[unit.name].append(origin)
                 continue
             origins[unit.name] = []
             cells += (unit.local_size or 0) + (unit.locals_size or 0)
@@ -112,6 +122,8 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                     raise ValueError(f'{source.path}:{decl.at.line}: system variable collision')
             targets[unit.name] = (len(ordered), unit.source_name)
             ordered.append((index, unit))
+    if any(len(origins.get(k, ())) + 1 != len(g) for k, g in build.method_groups.items()):
+        raise ValueError('incomplete method origins')
     if 'system_title' not in targets:
         raise ValueError('one SYSTEM_TITLE is required for a native pack')
     units = []

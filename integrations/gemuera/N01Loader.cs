@@ -118,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir33", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir34", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -131,7 +131,14 @@ namespace MinorShift.Emuera.GameProc
             var origins = Items(unit.GetProperty("origins"), 100000);
             var placeholders = Items(unit.GetProperty("placeholders"), 1);
             if (origins.Length == 0 && placeholders.Length == 0) return;
-            Require(!label.IsSystem && !label.IsEvent && !label.IsMethod && unit.GetProperty("private").GetArrayLength() == 0,
+            if (label.IsMethod)
+            {
+                Require(!label.IsSystem && !label.IsEvent && label.MethodType == EraType.Integer
+                        && placeholders.Length == 0, "method origin");
+                CheckMethodOrigins(unit, origins, executable, headers);
+                return;
+            }
+            Require(!label.IsSystem && !label.IsEvent && unit.GetProperty("private").GetArrayLength() == 0,
                     "non-ordinary origin");
             J ops = unit.GetProperty("ops");
             int count = ops.GetArrayLength();
@@ -163,6 +170,70 @@ namespace MinorShift.Emuera.GameProc
                 }
                 source = src;
                 offset = start;
+            }
+        }
+
+        private static void CheckMethodOrigins(J unit, J[] origins, HashSet<int> executable, HashSet<(int, int)> headers)
+        {
+            // Declare checks parameter identity, type and slot zero. No other private state may be shared.
+            var parameters = Items(unit.GetProperty("params"), 256)
+                .Select(p => Id(p.GetProperty("dest").GetProperty("bank"))).ToHashSet(StringComparer.Ordinal);
+            var declarations = Items(unit.GetProperty("private"), 17);
+            J primary = unit.GetProperty("header"), method = unit.GetProperty("method");
+            static bool After(J a, J b) => a[0].GetInt32() > b[0].GetInt32() && a[1].GetInt32() > b[2].GetInt32();
+            Require(After(method, primary), "method position");
+            J previous = primary;
+            foreach (J d in declarations)
+            {
+                Require(d.GetProperty("type").ValueEquals("PrivateText") && !d.GetProperty("dynamic").GetBoolean()
+                        && !d.GetProperty("const").GetBoolean() && d.GetProperty("size").GetInt32() == 1
+                        && d.GetProperty("initial").GetArrayLength() == 0 && parameters.Contains(Id(d.GetProperty("name"))),
+                        "method origin private");
+                J at = d.GetProperty("at");
+                Require(After(at, previous) && (After(at, method) || After(method, at)), "private position");
+                previous = at;
+            }
+            J ops = unit.GetProperty("ops");
+            int count = ops.GetArrayLength();
+            Require(count is >= 1 and <= 1_000_000, "method operation count");
+            foreach (J op in ops.EnumerateArray())
+            {
+                J at = op.GetProperty("at");
+                Require(!op.GetProperty("kind").ValueEquals("placeholder"), "method placeholder");
+                // An empty method's synthesized RETURNF 0 can share the #FUNCTION span.
+                if (count == 1 && op.GetProperty("kind").ValueEquals("return-method")
+                        && op.GetProperty("value").ValueKind == JsonValueKind.Number && op.GetProperty("value").GetInt64() == 0
+                        && at[0].GetInt32() == method[0].GetInt32() && at[1].GetInt32() == method[1].GetInt32()
+                        && at[2].GetInt32() == method[2].GetInt32()) continue;
+                Require(After(at, previous) && After(at, method), "method operation position");
+            }
+
+            // The compiler proves byte and typed-IR identity. Only the line and byte origins
+            // can shift in a byte-identical block; no source lookup or second binding is needed.
+            int lastSource = unit.GetProperty("source").GetInt32();
+            foreach (J origin in origins)
+            {
+                Fields(origin, "source", "header", "method", "private", "ops");
+                int src = Number(origin.GetProperty("source"), int.MaxValue);
+                J header = origin.GetProperty("header");
+                Position(src, header);
+                Require(src > lastSource && executable.Contains(src) && headers.Add((src, header[1].GetInt32())), "method origin source");
+                int lines = header[0].GetInt32() - primary[0].GetInt32();
+                int bytes = header[1].GetInt32() - primary[1].GetInt32();
+                void CheckSpan(J at, J original)
+                {
+                    Position(src, at);
+                    Require(at[0].GetInt32() - original[0].GetInt32() == lines && at[1].GetInt32() - original[1].GetInt32() == bytes
+                            && at[2].GetInt32() - original[2].GetInt32() == bytes, "method origin position");
+                }
+                CheckSpan(header, primary);
+                CheckSpan(origin.GetProperty("method"), method);
+                var spans = Items(origin.GetProperty("private"), declarations.Length, declarations.Length);
+                for (int i = 0; i < spans.Length; i++) CheckSpan(spans[i], declarations[i].GetProperty("at"));
+                var positions = Items(origin.GetProperty("ops"), count, count);
+                int index = 0;
+                foreach (J op in ops.EnumerateArray()) CheckSpan(positions[index++], op.GetProperty("at"));
+                lastSource = src;
             }
         }
 
@@ -235,8 +306,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.44"
-                        && root.GetProperty("ir").GetInt32() == 33, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.45"
+                        && root.GetProperty("ir").GetInt32() == 34, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;

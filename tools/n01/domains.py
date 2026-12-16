@@ -4,11 +4,13 @@ from __future__ import annotations
 from collections import Counter
 import re
 
-from .compiler import SYSTEM, SYSTEM_NUMBER, Private, PrivateText, Unit
+from .compiler import SYSTEM, SYSTEM_NUMBER, Private, PrivateMatrix, PrivateText, Unit
 from .dispatch import may_name, normal_text_outputs, rejected_literal_entries
+from .equivalence import equal_ir
 from .gates import gate_targets
+from .numeric import dispatch_query, project_numeric, registration_gate
 from .symbols import PackageNames
-from .terms import (Call, Format, Invalid, Literal, Method, SharedTextSlot, Slot, Store,
+from .terms import (Builtin, Call, Expr, Format, Index, Invalid, Literal, Method, SharedTextSlot, Slot, Store,
                     TextMethod, TextStore, calls, stable_index)
 
 
@@ -206,10 +208,11 @@ def _prove(target, shape, entries, dynamic, units, package):
     # may supply a normal return bound, but is never replaced or evaluated here.
     domains = {i: set() for i in sites}
     protected = {target.name: target.source_name}
+    wrappers = set()
     for caller, index, call in entries:
         if caller is target or units.get(caller.name) is not caller or type(call) is not Method:
             return {}
-        protected[caller.name] = caller.source_name
+        wrappers.add(caller.name)
         if index is None:
             # Only the selector and prefix were recovered. Other None values
             # are unknowns, NOT omitted arguments or evidence of a valid call.
@@ -232,6 +235,11 @@ def _prove(target, shape, entries, dynamic, units, package):
             targets = _targets(caller, index, call, args[param], suffix, units, package)
             if not targets:
                 return {}
+            # A dynamic entry into a wrapper cannot change an explicit literal
+            # at this call site. Protect the whole wrapper if ANY routing read
+            # depends on its state. Keep all wrappers in the self-edge check.
+            if not isinstance(args[param], Literal):
+                protected[caller.name] = caller.source_name
             domains[i].update(targets)
 
     # External dynamic roots must be impossible. The target's own wide edges are
@@ -239,7 +247,7 @@ def _prove(target, shape, entries, dynamic, units, package):
     for owner, form in dynamic:
         if owner is not target and any(may_name(form, spelling) for spelling in protected.values()):
             return {}
-    blocked = {k.upper() for k in protected}
+    blocked = {k.upper() for k in wrappers | {target.name}}
     for spellings in domains.values():
         if not spellings:
             return {}
@@ -251,6 +259,124 @@ def _prove(target, shape, entries, dynamic, units, package):
     return {(target.name, i): frozenset(names) for i, names in domains.items()}
 
 
+def _table_roles(unit: Unit, high: int):
+    """Recognize a private append-only string index and zero-initialized bit matrix.
+
+    Recover the operation tags from the arms, never from source identifiers.
+    A successful exact search for an escaped key identifies the same row in
+    the setter and reader. No other operations may mutate or export the table.
+    """
+    if (unit.issues or not unit.method or unit.returns != 'int' or len(unit.params) != 3
+            or len(unit.private) != 4 or any(d.dynamic or d.initial or getattr(d, 'const', False)
+                                          for d in unit.private if type(d) in (Private, PrivateText, PrivateMatrix))):
+        return None
+    mode, key, number = (p.dest for p in unit.params)
+    if (_parameter(unit, mode) != 0 or key != Slot('ARGS', (0,)) or number != Slot('ARG', (0,))
+            or any(p.default is None for p in unit.params)):
+        return None
+    tables = [d for d in unit.private if type(d) is PrivateMatrix]
+    vectors = [d for d in unit.private if type(d) is PrivateText and d.name != mode.bank]
+    counters = [d for d in unit.private if type(d) is Private and d.size == 1]
+    if not len(tables) == len(vectors) == len(counters) == 1:
+        return None
+    matrix, names = tables[0], vectors[0]
+    if names.size != matrix.size or names.size < 2 or matrix.second != high + 1:
+        return None
+    count = Slot(counters[0].name, (0,))
+    row = Slot('LOCAL', (0,))
+    cell = Slot(matrix.name, (Index(row), Index(number)))
+    search = Builtin('FINDELEMENT', (SharedTextSlot(names.name, (0,)), Builtin('ESCAPE', (key,)), 1, None, 1))
+    append = TextStore(SharedTextSlot(names.name, (Index(count),)), Format((key,)))
+    tags = [op.value[0] for op in unit.ops if op.kind == 'case' and len(op.value) == 1
+            and isinstance(op.value[0], Literal)]
+    if len(tags) != 3 or len(set(tags)) != 3:
+        return None
+
+    def guard(test):
+        return (('if', test), ('throw', None), ('end', None))
+
+    nonempty = guard(Expr('!', (Builtin('STRLENS', (key,)),)))
+    locate = (*guard(Expr('!', (Builtin('INRANGE', (number, 0, high)),))), *nonempty,
+              ('store', Store(row, search)), *guard(Expr('<', (row, 0))))
+    expected = (('select', mode), ('case', (tags[0],)), *nonempty, *guard(Expr('>', (search, 0))),
+                *guard(Expr('==', (count, names.size - 1))), ('store', Store(count, 1, '+=')),
+                ('text-store', append), ('case', (tags[1],)), *locate, ('store', Store(cell, 1)),
+                ('case', (tags[2],)), *locate, ('return-method', cell), ('default', None),
+                ('throw', None), ('end-select', None), ('return-method', 0))
+    # Diagnostic messages are irrelevant, but even a call in a message could reenter.
+    if any(any(calls(op.value)) for op in unit.ops):
+        return None
+    actual = tuple((op.kind, None if op.kind == 'throw' else op.value) for op in unit.ops)
+    return tuple(tags) if equal_ir(actual, expected) else None
+
+
+def _forwarded(unit: Unit, table: Unit | None = None):
+    """Only a by-value, literal-command wrapper with no other operation."""
+    if (unit.issues or not unit.method or unit.returns != 'int' or len(unit.ops) != 1
+            or unit.ops[0].kind != 'return-method' or len(unit.params) not in (1, 2)
+            or any(p.default is None for p in unit.params)):
+        return None
+    call = unit.ops[0].value
+    if type(call) is not Method or not call.args or not isinstance(call.args[0], Literal):
+        return None
+    forwarded = tuple(p.dest for p in unit.params)
+    # Drafts spell out the trailing default of the one-key append wrapper.
+    if table and len(forwarded) == 1 and len(call.args) == 3:
+        forwarded += (table.params[2].default,)
+    if not equal_ir(call.args[1:], forwarded):
+        return None
+    return call
+
+
+def _numeric_domain(query, high, units, files, sources, dynamic, expected, package):
+    lookup = units.get(query.name)
+    read = _forwarded(lookup) if lookup else None
+    if not read or len(lookup.params) != 2 or read.name not in units:
+        return None
+    table = units[read.name]
+    roles = _table_roles(table, high)
+    if not roles or read.args[0] != roles[2]:
+        return None
+    # All direct table calls must be transparent wrappers, including in
+    # rejected bodies. No dynamic call may bypass the guarded setter.
+    inventory = expected.copy()
+    wrappers = {}
+    for path, group in files.items():
+        for unit in group:
+            if unit is table:
+                inventory[path, unit.header.line, 'direct'] += 1
+            call = _forwarded(unit, table)
+            if not call or call.name != table.name:
+                continue
+            tag = call.args[0]
+            if (units.get(unit.name) is not unit or tag not in roles or tag in wrappers
+                    or len(unit.params) != (1 if tag == roles[0] else 2)):
+                return None
+            wrappers[tag] = (path, unit)
+            inventory[path, unit.ops[0].at.line, 'direct'] += 1
+    if len(wrappers) != 3 or not _complete(sources, table.name, inventory):
+        return None
+    path, setter = wrappers[roles[1]]
+    if any(may_name(form, method.source_name) for _, form in dynamic for method in (table, setter)):
+        return None
+    inventory = expected.copy()
+    inventory[path, setter.header.line, 'direct'] += 1
+    pattern = None
+    for path, group in files.items():
+        for unit in group:
+            for i, op in enumerate(unit.ops):
+                if op.kind == 'call-method' and op.value.name == setter.name:
+                    if pattern is not None or units.get(unit.name) is not unit:
+                        return None
+                    pattern = registration_gate(unit, i)
+                    if pattern is None:
+                        return None
+                    inventory[path, op.at.line, 'direct'] += 1
+    if pattern is None or not _complete(sources, setter.name, inventory):
+        return None
+    return project_numeric(pattern, high, files, package)
+
+
 def method_domains(files: dict[str, tuple[Unit, ...]], sources: dict[str, bytes | None],
                    package: PackageNames) -> dict[tuple[str, int], frozenset[str]]:
     """Evidence is local to the effective snapshot, never Session._cache or a template."""
@@ -259,6 +385,7 @@ def method_domains(files: dict[str, tuple[Unit, ...]], sources: dict[str, bytes 
     dynamic = []
     expected = Counter()
     shapes = {}
+    numeric = []
     for path, group in files.items():
         for u in group:
             for i, op in enumerate(u.ops):
@@ -267,11 +394,21 @@ def method_domains(files: dict[str, tuple[Unit, ...]], sources: dict[str, bytes 
                     expected[path, op.at.line, 'dynamic'] += 1
                     if u.name not in shapes and (shape := _sites(u)):
                         shapes[u.name] = (path, u, shape)
-    if not shapes:
+                    elif proof := dispatch_query(u, i):
+                        numeric.append((u, i, proof))
+    if not shapes and not numeric:
         return {}
     counts = Counter(u.name for group in files.values() for u in group)
     units = {u.name: u for group in files.values() for u in group
              if u.name and counts[u.name] == package.labels[u.name] == 1}
+    result = {}
+    for unit, i, (query, high) in numeric:
+        if units.get(unit.name) is unit:
+            hits = _numeric_domain(query, high, units, files, sources, dynamic, expected, package)
+            if hits is not None:  # Empty means a missing counterpart, not an unknown domain.
+                result[unit.name, i] = hits
+    if not shapes:
+        return result
     # Store only relevant callees, but walk every operand just like bind().
     # An inner Method is not interchangeable with the outer call at its span.
     direct = {key: [] for key in shapes}
@@ -282,7 +419,6 @@ def method_domains(files: dict[str, tuple[Unit, ...]], sources: dict[str, bytes 
                 for call in calls(operands):
                     if isinstance(call, Method) and call.name in direct:
                         direct[call.name].append((source, caller, index, call))
-    result = {}
     for key, (path, target, shape) in shapes.items():
         if units.get(key) is not target or key not in package.integer or key in package.strings:
             continue

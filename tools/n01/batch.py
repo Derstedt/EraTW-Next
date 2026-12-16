@@ -15,6 +15,7 @@ from pathlib import Path
 from .aliases import resolve_aliases
 from .dispatch import may_name
 from .domains import method_domains
+from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit, lower)
@@ -114,6 +115,7 @@ class Build:
     compiler: str = COMPILER
     inert: dict[str, str] = field(default_factory=dict)
     inactive: InactiveSource | None = None
+    method_groups: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
 
     def check_inert(self) -> None:
         empty = {path for path, units in self.files.items() if not units}
@@ -447,17 +449,8 @@ def same_body(first: Unit, other: Unit) -> bool:
             or first.issues or other.issues or not first.ops or len(first.ops) != len(other.ops)):
         return False
 
-    def equal(a, b):
-        if type(a) is not type(b):
-            return False
-        if isinstance(a, tuple):
-            return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
-        if is_dataclass(a):
-            return all(equal(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
-        return a == b
-
-    return (equal(first.params, other.params) and first.returns is other.returns is None
-            and all(equal(a._replace(at=b.at), b) for a, b in zip(first.ops, other.ops)))
+    return (equal_ir(first.params, other.params) and first.returns is other.returns is None
+            and equal_ir(first.ops, other.ops))
 
 
 def placeholder_pair(empty: Unit, actual: Unit) -> bool:
@@ -492,7 +485,8 @@ def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
 
 
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
-         sources: dict[str, bytes | None] | None = None) -> dict[str, tuple[Unit, ...]]:
+         sources: dict[str, bytes | None] | None = None,
+         method_groups: dict[str, tuple[tuple[str, int], ...]] | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     domains = method_domains(files, sources, package) if sources and package else {}
     names = defaultdict(list)
@@ -521,6 +515,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # representative only after checking the entire possible declaration set.
     # Propagate failures both ways, including failures discovered through cycles.
     equivalent = set()
+    equivalent_methods = set()
     placeholders = set()
     repeated_procedures = {}
     if package and not package.opaque:
@@ -549,7 +544,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 if key in equivalent:
                     continue
             first = files[primary[0]][primary[1]]
-            if all(same_body(first, files[p][j]) for p, j in others):
+            if method_groups and method_groups.get(key) == tuple(locations):
+                equivalent_methods.add(key)
+            if key in equivalent_methods or all(same_body(first, files[p][j]) for p, j in others):
                 equivalent.add(key)
                 for p, j in others:
                     callers[primary].append(((p, j), files[p][j].header))
@@ -575,7 +572,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if template not in templates:
             templates[template] = tuple(_candidates(template, index_names))
         candidates = templates[template]
-        if method:
+        domain = domains.get((files[loc[0]][loc[1]].name, op_index)) if method else None
+        if domain is not None:
+            # The proof accounts for the full declaration set, including rejected
+            # targets. Check every projected spelling before normal binding below.
+            # Never put this call site's result into the shared template cache.
+            candidates = tuple(sorted(s.casefold() for s in domain))
+            for name in candidates:
+                locations = names.get(name, ())
+                if len(locations) != 1 or (package.labels[name] != 1 and name not in equivalent_methods):
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
+                path, slot = locations[0]
+                if files[path][slot].source_name not in domain:
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
+        elif method:
             # PackageMethodName is ordinal. A possible wrong-kind hit is still
             # an error. Cache spellings, never this site's exclusion decision.
             if repeated_procedures:
@@ -593,7 +605,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     if name in repeated_procedures:
                         continue  # every spelling proved unreachable above
                     locations = names.get(name, ())
-                    if package.labels[name] != 1 or len(locations) != 1:
+                    if (package.labels[name] != 1 and name not in equivalent_methods) or len(locations) != 1:
                         fail(loc, Issue('dynamic-coverage', op.at))
                         return
                     path, slot = locations[0]
@@ -603,9 +615,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                                for name in _candidates(exact, sorted(original)))
             # The cached envelope has already passed whole-package uniqueness
             # and ordinal spelling checks. The form's value domain is site-local.
-            domain = domains.get((files[loc[0]][loc[1]].name, op_index))
-            candidates = tuple(name for name, spelling in exact_templates[exact]
-                               if (domain is None or spelling in domain) and may_name(form, spelling))
+            candidates = tuple(name for name, spelling in exact_templates[exact] if may_name(form, spelling))
         elif op.kind == 'call-form-args':
             # Procedure lookup folds case; only the integer suffix is site-specific.
             # A digit run such as 01 is not evidence that the call can resolve.
@@ -642,7 +652,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     for path, group in files.items():
         for slot, unit in enumerate(group):
             loc = (path, slot)
-            if unit.name and len(names[unit.name]) > 1:
+            if (unit.name and len(names[unit.name]) > 1
+                    or unit.method and package and package.labels[unit.name] != 1 and unit.name not in equivalent_methods):
                 fail(loc, Issue('ambiguous', unit.header))
             if unit.ops and unit.ops[0].kind == 'placeholder' and loc not in placeholders:
                 fail(loc, Issue('invalid-placeholder', unit.header))
@@ -861,6 +872,11 @@ class Session:
                     del symbols.shared[name]
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
             symbols.text_methods = symbols.methods & package.strings
+        # Parsing permission is not a binding. Never normalize the declaration
+        # count; the linker and dynamic coverage need the entire envelope.
+        grants = method_candidates(package, symbols, sources) if package and IR_VERSION >= 34 else {}
+        if grants:
+            symbols.methods |= frozenset(grants)
         context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
                    symbols.text_methods, tuple(symbols.shared.values()), frozenset(symbols.constants),
                    frozenset(symbols.time_macros.items()))
@@ -882,11 +898,16 @@ class Session:
             else:
                 units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             fresh[src] = units
-        linked = bind({s.path: units for s, units in fresh.items()}, package=package, sources=sources)
+        files = {s.path: units for s, units in fresh.items()}
+        groups = certify_methods(grants, files, sources)
+        if grants:
+            symbols.methods -= frozenset(grants.keys() - groups.keys())
+        linked = bind(files, package=package, sources=sources, method_groups=groups)
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
-        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=skipped)
+        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=skipped,
+                       method_groups=groups)
         result.check_inert()
         self._context, self._cache = context, fresh
         return result

@@ -53,6 +53,79 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0145_method_origins_and_recursive_binding(self):
+        profile, session = Profile.native_rules(), Session()
+        src, draft = self.root / 'src', self.root / 'draft'
+        src.mkdir()
+        draft.mkdir()
+        (src / 'entry.erb').write_bytes(b'@SYSTEM_TITLE\nCALLFORMF Chord{ARG}(1,"x")\n'
+                                        b'RETURN Chord7(Chord7(1,"lead"),"next")\n')
+        block = (b'@Chord7(ARG, VoiceKey, NoteKey)\n#FUNCTION\n#LOCALSIZE 1\n#LOCALSSIZE 1\n'
+                 b'#DIMS VoiceKey\n#DIMS NoteKey\nSIF ARG\nRETURNF Chord7(ARG-1,VoiceKey,NoteKey)\n'
+                 b'RETURNF ScaleTone(RAND:5)\n')
+        (src / 'left.erb').write_bytes(block)
+        (src / 'right.erb').write_bytes(b'; second\n' + block)
+        leaf = src / 'scale.erb'
+        leaf.write_bytes(b'@ScaleTone(ARG)\n#FUNCTION\nRETURNF ARG')
+        build = session.build(src, profile)
+        self.assertEqual(len(build.method_groups['chord7']), 2)
+        for source in build.manifest:
+            (draft / Path(source.path).with_suffix('.story')).write_bytes(build.draft(source.path).encode())
+        for root in (src, draft):
+            packet = json.loads(compile_pack(root, drafts=root == draft, profile=profile))
+            entry, chord, scale = packet['units']
+            origin, = chord['origins']
+            self.assertEqual((chord['source'], origin['source']), (1, 2))
+            self.assertEqual((origin['header'][0], origin['method'][0]), (2, 3) if root == src else (1, 4))
+            self.assertEqual([at[0] for at in origin['private']], [6, 7] if root == src else [5, 6])
+            self.assertEqual(len(origin['ops']), len(chord['ops']))
+            outer = entry['ops'][1]['value']
+            self.assertEqual([outer['target'], outer['args'][0]['target'], chord['ops'][1]['value']['target']], [1]*3)
+            self.assertEqual((len(outer['args']), len(entry['ops'][0]['value']['args'])), (3, 2))
+            self.assertEqual(json.dumps(packet).count('"Draw"'), 1)
+        leaf.write_bytes(b'@ScaleTone(ARG)\n#FUNCTION\nUNKNOWN')
+        failed = session.build(src, profile)
+        self.assertEqual(failed.reused, 3)
+        for path in ('entry.erb', 'left.erb', 'right.erb'):
+            self.assertEqual(failed.files[path][0].issues[0].code, 'callee')
+
+    def test_n0145_whole_group_and_effective_view(self):
+        from tools.n01.equivalence import equal_ir
+        from tools.n01.terms import SharedTextSlot, Slot
+
+        profile, session = Profile.native_rules(), Session()
+        a, b = self.root / 'a.erb', self.root / 'b.erb'
+        entry = self.root / 'entry.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nRETURN EchoRank(2)')
+        body = b'@EchoRank(ARG)\n#FUNCTION\nRETURNF ARG + 7\n'
+        a.write_bytes(body)
+        b.write_bytes(body)
+        self.assertFalse(equal_ir(Slot('Note', (0,)), SharedTextSlot('Note', (0,))))
+        with self.assertRaises(ValueError):
+            compile_pack(self.root)
+        self.assertTrue(session.build(self.root, profile).method_groups)
+        for other in (body + b'; changed bytes', body.replace(b'7', b'8'), body.lower(),
+                      body.replace(b'\n', b'\r\n'), body + body):
+            b.write_bytes(other)
+            denied = session.build(self.root, profile)
+            self.assertFalse(denied.method_groups)
+            self.assertTrue(denied.files[entry.name][0].issues)
+        for extra in (b'#DIM Hidden', b'#DIMS Unbound', b'#LOCALSIZE 2', b'UNKNOWN', b'LOCAL = ARG'):
+            rejected = body.replace(b'RETURNF', extra + b'\nRETURNF')
+            a.write_bytes(rejected)
+            b.write_bytes(rejected)
+            self.assertFalse(session.build(self.root, profile).method_groups, extra)
+        a.write_bytes(body)
+        b.write_bytes(body)
+        for path, number in (('west.erb', 1), ('east.erb', 2)):
+            (self.root / path).write_bytes(f'@ChooseTint\n#FUNCTION\nRETURNF {number}'.encode())
+        for selected, number in (('west.erb', 1), ('east.erb', 2)):
+            packet = json.loads(compile_pack(self.root, profile=profile, method_source=selected))
+            units = {u['name']: u for u in packet['units']}
+            self.assertEqual(len(units['EchoRank']['origins']), 1)
+            self.assertEqual(units['ChooseTint']['ops'][0]['value'], number)
+            self.assertFalse(units['ChooseTint']['origins'])
+
     def test_n0143_gate_prefixes(self):
         from tools.n01.compiler import lower
         from tools.n01.gates import gate_prefixes, gate_targets
@@ -412,7 +485,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.44', 33))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.45', 34))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -645,7 +718,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.44', 33))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.45', 34))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -769,7 +842,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.44', 33))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.45', 34))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -813,7 +886,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.44', 33))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.45', 34))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1341,7 +1414,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.44', 33))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.45', 34))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

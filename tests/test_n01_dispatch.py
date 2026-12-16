@@ -9,6 +9,52 @@ from tools.n01.terms import Format, Slot, calls
 
 
 class DispatchTests(unittest.TestCase):
+    def test_numeric_guard_windows(self):
+        from tools.n01.numeric import dispatch_query, registration_gate
+
+        raw = (b'@Plant(SeedKey)\n#DIMS SeedKey\n#DIM PosNum\nFOR PosNum, 0, 38\n'
+               b'TRYCCALLFORM Bud%SeedKey%{PosNum}\nCALLF MarkIt(SeedKey, PosNum)\nCATCH\nENDCATCH\nNEXT\n'
+               b'@Grow(ARG, Shade, YearNum)\n#FUNCTIONS\n#DIMS Shade\n#DIM YearNum\n#DIM Depth\n#DIMS Rows, 6\n'
+               b'SIF !INRANGE(YearNum, 0, 37)\nRETURNF ""\nSIF !HasRow(Shade, YearNum)\nRETURNF ""\n'
+               b'Depth += 1\nRows:Depth = %Shade%{YearNum}\nCALLFORMF %Shade%{YearNum}(ARG, Rows:Depth)\n'
+               b'RETURNF "done"')
+
+        def parse(data):
+            symbols = Symbols(native=True, builtins=BUILTINS, methods={'markit', 'hasrow', 'grow'},
+                              text_methods={'grow'})
+            units = lower(data, author=False, aliases={}, symbols=symbols)
+            self.assertFalse([u.issues for u in units if u.issues])
+            return units
+
+        plant, grow = parse(raw)
+        self.assertEqual(registration_gate(plant, 2), ('Bud', '', ''))
+        self.assertEqual(dispatch_query(grow, 8), (grow.ops[3].value.args[0], 37))
+        self.assertIsNone(registration_gate(parse(raw.replace(b'MarkIt(SeedKey, PosNum)', b'MarkIt(SeedKey, 1)'))[0], 2))
+        for before, after in ((b'!HasRow', b'HasRow'), (b'HasRow(Shade, YearNum)', b'HasRow(Shade, ARG)'),
+                              (b'Depth += 1', b'YearNum += 1'), (b'Depth += 1', b'Depth += HasRow(Shade, ARG)')):
+            self.assertIsNone(dispatch_query(parse(raw.replace(before, after))[1], 8), after)
+
+    def test_numeric_declared_hits(self):
+        from tools.n01.numeric import project_numeric
+
+        raw = ('@BudOak20_1\n@BudOak20_1\n@BUDI_7\n@BudOak_12\n@BudOak0_12\n'
+               '@Oak201(ARG)\n#FUNCTION\nRETURNF 1\n@Oak201(ARG)\n#FUNCTION\nRETURNF 1\n'
+               '@ı7\nWAIT\n@I7\nUNKNOWN\n@Oak012\nWAIT\n@Oak12\nWAIT\n@Oak0012\nWAIT\n@Oak3\nWAIT')
+
+        def project(text, trim=False):
+            package = PackageNames()
+            data = text.encode()
+            builtin_conflicts(data, package, erb=True)
+            group = lower(data, author=False, aliases={}, symbols=Symbols(native=True))
+            return project_numeric(('Bud', '_', ''), 37, {'tree.erb': group[1:] if trim else group}, package)
+
+        # The declared error, procedure, duplicate method and all valid
+        # decimal splits survive. The unobserved 201 is also 'Oak20' + 1.
+        self.assertEqual(project(raw), frozenset({'Oak201', 'ı7', 'I7', 'Oak012', 'Oak12'}))
+        self.assertIsNone(project(raw, trim=True))
+        self.assertEqual(project(raw + '\n@BudBad_1'), frozenset())
+        self.assertIsNone(project(raw + '\n@BudOther_902\nCALL Oak3'))
+
     def test_possible_spellings(self):
         def parse(suffix):
             return _form_method('Bud%ARGS%_' + suffix + '()', Symbols(native=True)).form
