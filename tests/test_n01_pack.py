@@ -232,6 +232,22 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(source, profile=profile)
 
+    def test_ir38_mandatory_target_and_compound_call(self):
+        entry = self.root / 'route.erb'
+        source = (b'@SYSTEM_TITLE\n; note ;#; IF TARGET == [[ignored]]\n'
+                  b'CALLFORM Path_%RESULTS%_{ARG}(ARG,ARGS,1)\nRETURN Relay(7)\n'
+                  b'@Path_East_1(ARG,ARGS,ARG:1)\nRETURN ARG\n@Relay(TARGET)\n#FUNCTION\nRETURNF TARGET')
+        entry.write_bytes(source)
+        profile = Profile.native_rules()
+        units = json.loads(compile_pack(self.root, profile=profile))['units']
+        self.assertEqual(units[0]['ops'][0]['kind'], 'call-compound-args')
+        self.assertIsNone(units[-1]['params'][0]['default'])
+        for before, after in ((b'Relay(7)', b'Relay()'), (b'(TARGET)', b'(TARGET=0)'),
+                              (b'; note ;#;', b';#;'), (b'Path_East_1', b'Other_1')):
+            entry.write_bytes(source.replace(before, after))
+            with self.assertRaises(ValueError):
+                compile_pack(self.root, profile=profile)
+
     def test_ir37_jump_catch_rejects_structural_retry(self):
         entry = self.root / 'again.erb'
         entry.write_bytes(b'@SYSTEM_TITLE\n$Again\nTRYCJUMPFORM Flower%ARGS%{ARG}(1)\n'
@@ -553,7 +569,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.48', 37))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.49', 38))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -786,7 +802,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.48', 37))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.49', 38))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -910,7 +926,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.48', 37))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.49', 38))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -954,7 +970,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.48', 37))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.49', 38))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1482,7 +1498,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.48', 37))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.49', 38))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

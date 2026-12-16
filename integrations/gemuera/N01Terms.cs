@@ -225,7 +225,7 @@ namespace MinorShift.Emuera.GameProc
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "MATCH",
+            "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
             "FINDCHARA", "CMATCH", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
@@ -263,7 +263,7 @@ namespace MinorShift.Emuera.GameProc
                 "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" or "SPRITECREATED" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
-                "EXISTCSV" => args.Length == 1 && args[0].IsInteger,
+                "EXISTCSV" or "SQRT" => args.Length == 1 && args[0].IsInteger,
                 "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
@@ -306,8 +306,18 @@ namespace MinorShift.Emuera.GameProc
                 case "CsvText":
                     Typed(x, "CsvText", "number", "index");
                     // Template lookup is not CSTR on a live character. Let the host handle absent data and bounds.
+                    J number = x.GetProperty("number");
+                    IOperandTerm template;
+                    if (number.ValueKind == JsonValueKind.Number)
+                        template = new SingleTerm(Number(number, int.MaxValue));
+                    else
+                    {
+                        Require(Items(number.GetProperty("indices"), 2).All(i => i.ValueKind == JsonValueKind.Number), "csv cell");
+                        template = Slot(number);
+                        Require(template.IsInteger, "csv template number");
+                    }
                     var csv = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "CSVCSTR", new IOperandTerm[] {
-                        new SingleTerm(Number(x.GetProperty("number"), int.MaxValue)),
+                        template,
                         new SingleTerm(Number(x.GetProperty("index"), int.MaxValue))
                     }, false);
                     Require(csv is FunctionMethodTerm && csv.GetEraType() == EraType.String, "csv text builtin");
@@ -404,13 +414,59 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
-        private void CheckFormatLeaf(J call)
+        // A padded call is evaluated by formatPercent, never as a stable index.
+        // Follow every bound operand edge; a shared descendant is not a cycle.
+        private void CheckFormatGraph(int root)
+        {
+            var active = new HashSet<int>();
+            var done = new HashSet<int>();
+            var pending = new Stack<int>();
+            pending.Push(root);
+            while (pending.TryPop(out int index))
+            {
+                if (index < 0)
+                {
+                    active.Remove(~index);
+                    done.Add(~index);
+                    continue;
+                }
+                if (done.Contains(index)) continue;
+                var label = nativeLabels[index];
+                J unit = nativeUnits[index];
+                Require(active.Add(index) && label.IsMethod && !ReferenceMethod(label)
+                        && label.Def.All(d => d != null) && unit.GetProperty("origins").GetArrayLength() == 0, "format reentry");
+                pending.Push(~index);
+                foreach (J op in unit.GetProperty("ops").EnumerateArray())
+                {
+                    string kind = Text(op.GetProperty("kind"));
+                    J value = op.GetProperty("value");
+                    if (kind is "store" or "text-store" or "string-store" or "append-text")
+                    {
+                        J dest = value.GetProperty("dest");
+                        string bank = Id(dest.GetProperty("bank"));
+                        Require(AllowedIndex(dest) && (bank is "LOCAL" or "LOCALS" or "ARG" or "ARGS"
+                                || unit.GetProperty("private").EnumerateArray().Any(d => d.GetProperty("name").ValueEquals(bank))),
+                                "format destination");
+                    }
+                    else Require(kind is "if" or "if-flag" or "elseif" or "else" or "end" or "select" or "case"
+                                 or "default" or "end-select" or "return-method" or "return-text-method", "format effect");
+                    CheckReferenceCalls(value, pending);
+                }
+            }
+        }
+
+        private void CheckFormatLeaf(J call, bool padded = false)
         {
             int index = Number(call.GetProperty("target"), nativeLabels.Length - 1);
             var label = nativeLabels[index];
             var unit = nativeUnits[index];
             Require(label.IsMethod && !ReferenceMethod(label) && unit.GetProperty("origins").GetArrayLength() == 0
                     && call.GetProperty("args").EnumerateArray().All(a => AllowedIndex(a)), "format method");
+            if (padded && label.MethodType == EraType.String && label.Arg.Length == 2 && label.Arg.All(a => a.IsInteger))
+            {
+                CheckFormatGraph(index);
+                return;
+            }
             foreach (J op in unit.GetProperty("ops").EnumerateArray())
             {
                 string kind = Text(op.GetProperty("kind"));
@@ -423,6 +479,27 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
+        private static void CheckPaddingMask(J raw)
+        {
+            // Inspect the wire shape only. Operand binds the entire expression once.
+            J[] product = Items(raw.GetProperty("args"), 2, 2);
+            J quotient = product[1];
+            Require(raw.GetProperty("op").ValueEquals("*") && product[0].GetProperty("type").ValueEquals("Literal")
+                    && product[0].GetProperty("text").ValueEquals("*") && quotient.GetProperty("type").ValueEquals("Expr")
+                    && quotient.GetProperty("op").ValueEquals("/"), "format mask");
+            J[] division = Items(quotient.GetProperty("args"), 2, 2);
+            J length = division[0];
+            Require(division[1].GetInt64() == 2 && length.GetProperty("type").ValueEquals("Builtin")
+                    && length.GetProperty("name").ValueEquals("STRLENS"), "format length");
+            J cell = Items(length.GetProperty("args"), 1, 1)[0];
+            Number(Items(cell.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+            string bank = Id(cell.GetProperty("bank"));
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
+            Require(cell.GetProperty("type").ValueEquals("Slot") && token is { IsString: true, IsReference: false,
+                    IsArray1D: true, IsCharacterData: false } && (token.IsPrivate
+                    || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"), "format mask text");
+        }
+
         private IOperandTerm PaddedTextPart(J part)
         {
             Typed(part, "PaddedText", "value", "width", "align");
@@ -432,18 +509,26 @@ namespace MinorShift.Emuera.GameProc
             string kind = Text(raw.GetProperty("type"));
             if (kind == "Slot")
             {
-                Require(left == constant && Id(raw.GetProperty("bank")) == (left ? "LOCALS" : "ARGS"), "text slot");
-                Number(Items(raw.GetProperty("indices"), 1, 1)[0], 0);
+                string bank = Id(raw.GetProperty("bank"));
+                Require(left == constant && (left ? privateNames.Contains(bank)
+                        || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"
+                        : bank == "ARGS"), "text slot");
+                Number(Items(raw.GetProperty("indices"), 1, 1)[0], left ? int.MaxValue : 0);
+            }
+            else if (kind == "Expr")
+            {
+                Require(left && constant, "mask width");
+                CheckPaddingMask(raw);
             }
             else
             {
                 Require(left && kind is ("TextMethod" or "Builtin"), "text padding");
                 Items(raw.GetProperty("args"), 2, 2);
-                if (kind == "TextMethod") CheckFormatLeaf(raw);
+                if (kind == "TextMethod") CheckFormatLeaf(raw, padded: true);
                 else Require(AllowedIndex(raw), "format arguments");
             }
             var value = Operand(raw);
-            Require(value.IsString, "text required");
+            Require(value.IsString && value is not VariableTerm { Identifier.IsReference: true }, "text required");
             if (constant) return PaddedPart(part, value);
             Number(Items(size.GetProperty("indices"), 1, 1)[0], int.MaxValue);
             var width = Slot(size);
@@ -465,7 +550,21 @@ namespace MinorShift.Emuera.GameProc
             if (kind == "PaddedInteger")
             {
                 Typed(part, kind, "value", "width", "align");
-                var slot = Slot(part.GetProperty("value"));
+                J raw = part.GetProperty("value");
+                if (raw.GetProperty("type").ValueEquals("Builtin"))
+                {
+                    J[] args = Items(raw.GetProperty("args"), 3, 3);
+                    Require(raw.GetProperty("name").ValueEquals("LIMIT") && args[0].GetProperty("type").ValueEquals("Slot")
+                            && args[1].GetInt64() == 0 && args[2].GetInt64() == 999
+                            && part.GetProperty("width").GetInt32() == 3 && Nil(part.GetProperty("align")), "padded limit");
+                    Number(Items(args[0].GetProperty("indices"), 1, 1)[0], int.MaxValue);
+                    string bank = Id(args[0].GetProperty("bank"));
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
+                    Require(token is { IsInteger: true, IsReference: false, IsArray1D: true, IsCharacterData: false }
+                            && (token.IsPrivate || Banks.Contains(bank)), "format limit cell");
+                    return PaddedPart(part, Integer(raw));
+                }
+                var slot = Slot(raw);
                 Require(slot.IsInteger, "padded integer slot");
                 return PaddedPart(part, slot);
             }

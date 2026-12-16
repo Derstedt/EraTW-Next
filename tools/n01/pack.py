@@ -140,7 +140,7 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
                           origins=origins[unit.name], placeholders=placeholders.get(unit.name, []), ops=ops))
     packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
                   sources=[asdict(s) for s in build.manifest], units=units,
-                  shared=[asdict(d) for d in build.symbols.shared.values()])
+                  shared=[d.wire() for d in build.symbols.shared.values()])
     return json.dumps(packet, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 

@@ -127,7 +127,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir37", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir38", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -264,7 +264,12 @@ namespace MinorShift.Emuera.GameProc
             var variables = parentProcess.VEvaluator.VariableData;
             foreach (var d in Items(declarations, 100000))
             {
-                Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line");
+                bool globalSave = d.TryGetProperty("global_save", out J globalFlag);
+                bool initialized = d.TryGetProperty("initial", out J initial);
+                // Each extension has exactly one extra field; Fields also rejects the pair.
+                if (globalSave) Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line", "global_save");
+                else if (initialized) Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line", "initial");
+                else Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line");
                 int source = Number(d.GetProperty("source"), sources.Length - 1);
                 int line = Number(d.GetProperty("line"), int.MaxValue, 1);
                 Require(Text(sources[source].GetProperty("path")).EndsWith(".erh", StringComparison.OrdinalIgnoreCase)
@@ -280,19 +285,33 @@ namespace MinorShift.Emuera.GameProc
                 Require(total + cells <= 8000000, "shared limits");
                 cells += (int)total;
                 Require(!save || Config.SystemSaveInBinary, "shared save format");
+                if (globalSave || initialized)
+                    Require(kind == "int" && !chara && Nil(second), "shared integer vector");
+                if (globalSave)
+                    Require(globalFlag.ValueKind == JsonValueKind.True && save, "global save declaration");
+                long[] defaults = null;
+                if (initialized)
+                {
+                    Require(!save && size == 1 && initial.ValueKind == JsonValueKind.Number, "shared initializer");
+                    long value = initial.GetInt64();
+                    Require(value >= 0, "shared initializer range");
+                    defaults = new[] { value };
+                }
                 string error = "";
                 int severity = 0;
                 ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
                 Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()) && !builtins.Contains(name)
                         && sharedNames.Add(name), "shared name conflict");
+                // The factory routes globals away from normal saves and local resets. DefaultInt
+                // seeds both construction and SetDefault; a one-time SET would lose the reset value.
                 var data = new UserDefinedVariableData {
                     Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = kind == "str", Dimension = lengths.Length,
-                    Lengths = lengths, Save = save, CharaData = chara
+                    Lengths = lengths, Save = save, CharaData = chara, Global = globalSave, DefaultInt = defaults
                 };
                 // The character factory registers the definition for allocation and binary save/load per character.
                 VariableToken token = chara ? variables.CreateUserDefCharaVariable(data) : variables.CreateUserDefVariable(data);
                 Require((chara || token is UserDefinedVariableToken { IsStatic: true })
-                        && token.IsCharacterData == chara && !token.IsPrivate && !token.IsGlobal && token.IsSavedata == save
+                        && token.IsCharacterData == chara && !token.IsPrivate && token.IsGlobal == globalSave && token.IsSavedata == save
                         && token.GetEraType() == (kind == "str" ? EraType.String : EraType.Integer) && token.Dimension == lengths.Length
                         && token.GetLength(0) == size && (Nil(second) || token.GetLength(1) == lengths[1]), "shared storage");
                 ids.AddUseDefinedVariable(token);
@@ -316,8 +335,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.48"
-                        && root.GetProperty("ir").GetInt32() == 37, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.49"
+                        && root.GetProperty("ir").GetInt32() == 38, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -581,6 +600,19 @@ namespace MinorShift.Emuera.GameProc
                             && (!mixed || (i == 0 ? token.IsString : token.IsInteger)), "reference identity");
                     label.Arg[i] = new VariableTerm(token, new IOperandTerm[] { new SingleTerm(0) });
                     // Def[i] stays null. ConvertArg must receive an actual array for every REF.
+                    continue;
+                }
+                if (bank == "TARGET")
+                {
+                    // Unlike ARG this global cell is not restored on return. Def stays null.
+                    Require(parameters.Length == 1 && idx == 0 && Nil(value) && label.IsMethod
+                            && label.MethodType == EraType.Integer && locals.Count == 0
+                            && label.LocalLength == 0 && label.LocalsLength == 0,
+                            "target parameter");
+                    var cell = Slot(dest, write: true);
+                    Require(cell.Identifier.Code == VariableCode.TARGET && !cell.Identifier.IsPrivate,
+                            "target identity");
+                    label.Arg[i] = cell;
                     continue;
                 }
                 bool text = bank == "ARGS" || textScalar.Contains(bank);

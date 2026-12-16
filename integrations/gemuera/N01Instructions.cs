@@ -75,7 +75,18 @@ internal sealed partial class ErbLoader
             _ => false
         };
         Require(!HasPaddedInteger(value), "padded dynamic name");
-        if (kind == "call-compound-args")
+        if (kind == "call-form" && value.GetProperty("fragments").GetArrayLength() == 3
+                && value.GetProperty("fragments")[2].ValueKind == JsonValueKind.String)
+        {
+            Typed(value, "Format", "fragments");
+            var parts = Items(value.GetProperty("fragments"), 3, 3);
+            string prefix = Id(parts[0]), suffix = Text(parts[2]);
+            Require(suffix.Length > 0 && suffix.All(c => c == '_' || char.IsLetterOrDigit(c)), "procedure suffix");
+            Require(parts[1].GetProperty("bank").ValueEquals("SELECTCOM"), "command slot");
+            Number(Items(parts[1].GetProperty("indices"), 1, 1)[0], 0);
+            return StrForm.NativeFormat(new[] { prefix, suffix }, new[] { StrForm.NativePart(Slot(parts[1])) });
+        }
+        if (kind == "call-compound-args" && value.GetProperty("fragments").GetArrayLength() == 2)
         {
             // This prefixless form is exactly %string-slot%{integer-slot}.
             Typed(value, "Format", "fragments");
@@ -94,7 +105,7 @@ internal sealed partial class ErbLoader
             Require(Dynamic(parts[1]), "CALLFORM dynamic suffix");
             return StrForm.NativeFormat(new[] { prefix, "" }, new[] { StrForm.NativePart(Integer(parts[1])) });
         }
-        var name = Form(value, kind is "call-form" or "try-catch-jump-form" or "try-catch-jump-form-args");
+        var name = Form(value, kind is "call-form" or "call-compound-args" or "try-catch-jump-form" or "try-catch-jump-form-args");
         Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
         return (StrFormTerm)name;
     }
@@ -164,6 +175,8 @@ internal sealed partial class ErbLoader
                 throw new CodeEE("N01 CALLFORMF: unknown package method");
             if (ReferenceMethod(target)) throw new CodeEE("N01 CALLFORMF: reference method requires direct CALLF");
             if (args.Length > target.Arg.Length) throw new CodeEE("N01 CALLFORMF: too many arguments");
+            if (target.Def.Skip(args.Length).Any(d => d == null))
+                throw new CodeEE("N01 CALLFORMF: missing required argument");
             for (int i = 0; i < args.Length; i++)
                 if (args[i].GetEraType() != target.Arg[i].GetEraType())
                     throw new CodeEE("N01 CALLFORMF: argument type mismatch");
@@ -646,6 +659,7 @@ internal sealed partial class ErbLoader
             {
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
+                case "plain-text": Emit("PRINTPLAIN", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
                 case "format-c": case "format-lc": case "format-ck": case "format-lck": case "format-cd": case "format-lcd":
                 case "format-k": case "format-kl": case "format-kw":

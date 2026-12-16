@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import re
 import unicodedata
 from typing import NamedTuple
@@ -65,7 +65,16 @@ _SYMBOL_DECIMAL = re.compile(r'#DIM[ \t]+CONST[ \t]+(' + _IDENTIFIER.pattern + r
 
 
 def _symbol_name(name: str) -> bool:
-    if len(name) > 512 or name[0].isdigit() or name.startswith('_'):
+    if len(name) > 512 or name[0].isdigit():
+        return False
+    # Full-width colon is not an axis separator. Keep both words exact,
+    # including BMP letters/digits outside the original CJK ranges.
+    if name.count('：') == 1:
+        words = name.split('：')
+        if all(w and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_')
+                         for c in w) for w in words) and name.lower() == name.casefold():
+            return True
+    if name.startswith('_'):
         return False
     symbol = False
     for i, ch in enumerate(name):
@@ -206,7 +215,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA CMATCH NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH '
+                          'FINDCHARA CMATCH NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER SQRT MATCH '
                           'CSVABL CSVBASE CSVCFLAG CSVCALLNAME EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
@@ -242,6 +251,17 @@ class Shared:
     line: int
     second: int | None = None
     chara: bool = False
+    global_save: bool = False
+    initial: int | None = None
+
+    def wire(self) -> dict:
+        # Preserve the shape of existing declarations, including source coordinates.
+        row = asdict(self)
+        if not self.global_save:
+            del row['global_save']
+        if self.initial is None:
+            del row['initial']
+        return row
 
     @property
     def cells(self) -> int:
@@ -249,10 +269,11 @@ class Shared:
 
 
 # A character owner is a runtime axis, not a second declared dimension.
-# No implicit storage modifiers, initializer or conditional visibility.
-_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?)[ \t]+)?'
+# Only a single unmodified integer cell can carry a decimal initializer.
+_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?|GLOBAL[ \t]+SAVEDATA)[ \t]+)?'
                      r'([^\W\d]\w*)'
-                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?')
+                     r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?'
+                     r'(?:[ \t]*=[ \t]*(0|[1-9][0-9]{0,18}))?')
 
 
 @dataclass
@@ -441,6 +462,8 @@ class Symbols:
     seen_tables: set[str] = field(default_factory=set)
     numeric_renames: dict[str, str] = field(default_factory=dict)
     headers_known: bool = True
+    # Only a complete manifest scan can prove a macro absent. None is unknown.
+    macro_names: set[str] | None = None
 
     def constant(self, token: str) -> int | None:
         if self.headers_known and token in self.constants and token.upper() not in self.private:
@@ -469,6 +492,23 @@ class Symbols:
         if lines is None:
             self.headers_known = False
             return
+        if self.macro_names is not None:
+            for raw_line in lines:
+                line = raw_line.strip(' \t\u3000\r')
+                if not line or line.startswith(';') and not line.startswith((';!;', ';#;', ';[[', ';![[', ';#[[')):
+                    continue
+                # HeaderFileLoader registers even empty and parameterized macros.
+                # Never use the numeric substitution table as the macro inventory.
+                if (not line.startswith('#') or '[[' in line or ';#;' in line or ';!;' in line
+                        or '\x00' in line or '\r' in raw_line.removesuffix('\r')):
+                    self.macro_names = None
+                    break
+                if line[:7].upper() == '#DEFINE':
+                    key = _declared(_header_code(line))
+                    if not key:
+                        self.macro_names = None
+                        break
+                    self.macro_names.add(key.upper())
         literals = _constant_rows(lines, native=self.native)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
@@ -512,11 +552,15 @@ class Symbols:
                 name = decl[3]
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
+                initial = int(decl[6]) if decl[6] else None
+                global_save = 'GLOBAL' in modifiers
                 # ff3ce7e UserDefinedVariable: the size limit counts declared cells,
                 # not owners. Only native one-axis character integers use this limit.
                 chara_int = decl[1] == 'DIM' and 'CHARADATA' in modifiers and second is None
                 limit = 1_000_000 if chara_int else 65536
                 if (name.upper() not in _MODIFIERS
+                        and (initial is None or (decl[1] == 'DIM' and not modifiers and not decl[4] and initial < 2**63))
+                        and (not global_save or (decl[1] == 'DIM' and second is None))
                         and (second is None or (decl[1] == 'DIM' and not modifiers and second <= 65536
                                                 and size * second <= 8_000_000))
                         and size <= limit and len(name) <= 512 and name.casefold() == name.lower()
@@ -524,7 +568,7 @@ class Symbols:
                     # Binary save support is a native-loader requirement when this flag is set.
                     self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',
                                                size, 'SAVEDATA' in modifiers, source, row, second,
-                                               chara='CHARADATA' in modifiers)
+                                               chara='CHARADATA' in modifiers, global_save=global_save, initial=initial)
                     if strict and name.upper() in self.reserved:
                         raise ValueError(f'{path}:{row}: duplicate shared declaration')
                     self.reserved.add(name.upper())

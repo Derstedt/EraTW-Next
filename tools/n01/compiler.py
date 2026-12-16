@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 37
-COMPILER = 'n01.48'
+IR_VERSION = 38
+COMPILER = 'n01.49'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -145,7 +145,7 @@ class Unit:
 
 AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
-          '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '纯文本插值': 'PRINTPLAINFORM',
+          '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '纯文本': 'PRINTPLAIN', '纯文本插值': 'PRINTPLAINFORM',
           '赋值': 'SET', '若式': 'IF', '交换': 'SWAP', '拆分': 'SPLIT', '复制数组': 'ARRAYCOPY', '清空数组': 'CLEAR_ARRAY',
           '随机输出': 'PRINTDATA', '随机输出行': 'PRINTDATAL', '候选': 'DATAFORM', '结束随机输出': 'ENDDATA',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
@@ -182,13 +182,13 @@ FORM_OUTPUT = {'PRINTFORM' + suffix: 'format-' + suffix.lower()
 FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
 FORM_OUTPUT['DEBUGPRINTFORM'] = 'debug-format'
 FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
-DEBUG_RAW = {'DEBUGPRINT': 'debug-format', 'DEBUGPRINTL': 'debug-format-line'}
+RAW_OUTPUT = {'PRINTPLAIN': 'plain-text', 'DEBUGPRINT': 'debug-format', 'DEBUGPRINTL': 'debug-format-line'}
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
 DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
 VALUE_OUTPUT = {'PRINTV': 'print-values', 'PRINTVL': 'print-values-line', 'PRINTVW': 'print-values-wait'}
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
-PRINT_SEPARATORS = (TEXT.keys() | DEBUG_RAW.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
+PRINT_SEPARATORS = (TEXT.keys() | RAW_OUTPUT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
                     | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM',
                        'TRYCJUMPFORM'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
@@ -1191,6 +1191,9 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
     items = arguments(tail)
     if not 1 <= len(items) <= 256:
         raise Invalid('arity')
+    # Only a required argument: entry assigns the real global cell, never ARG.
+    if items == ('TARGET',) and symbols.headers_known and 'TARGET' not in symbols.reserved:
+        return (('TARGET', 0, None, True),)
     slots = set()
     result = []
     reserved = PRIVATE_RESERVED | BUILTINS | SYSTEM_VARIABLES
@@ -1298,6 +1301,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if signature:
             specs, signature = signature, ()
             names, pending = pending, ()
+            if specs[0][0] == 'TARGET':
+                if returns != 'int' or private or lengths:
+                    reject('signature', header)
+                    return
+                params = (Parameter(Slot('TARGET', (0,)), None),)
+                return
             declared = {d.name: d for d in private}
             refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
             if refs:
@@ -1614,21 +1623,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             dest = _write_slot(target, symbols) if target else None
             data_block = _PrintData(DATA_OUTPUT[key], at, dest)
             return
-        if symbols.native and (key in FORM_OUTPUT or key in DEBUG_RAW):
-            if not author and (key in DEBUG_RAW or key in ('DEBUGPRINTFORM', 'DEBUGPRINTFORML')):
-                # Unlike PRINT, DEBUG_FUNC calls SkipWhiteSpace before FORM_STR.
+        if symbols.native and (key in FORM_OUTPUT or key in RAW_OUTPUT):
+            if not author and (key in RAW_OUTPUT or key in ('DEBUGPRINTFORM', 'DEBUGPRINTFORML')):
+                # Unlike PRINT, PRINTPLAIN and debug output lack IS_PRINT and skip leading whitespace.
                 # Native rules adopt ff3ce7e's SystemAllowFullSpace default.
                 arg = arg.lstrip(' \t\u3000')
                 if arg.startswith((';!;', ';#;')):
-                    raise Unsupported('debug-separator')
+                    raise Unsupported('print-separator' if key == 'PRINTPLAIN' else 'debug-separator')
                 if arg.startswith(';'):
                     arg = ''
             if method and key == 'PRINTFORMKW':
                 raise Invalid('unsafe-method')
             if not errors:
-                # DEBUGPRINT is raw: never evaluate braces, percent fields or escapes.
-                if key in DEBUG_RAW:
-                    ops.append(Op(DEBUG_RAW[key], arg, at))
+                # Raw instructions never evaluate braces, percent fields or escapes.
+                if key in RAW_OUTPUT:
+                    ops.append(Op(RAW_OUTPUT[key], arg, at))
                 else:
                     ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols), at))
             return
@@ -1730,7 +1739,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         form = None
                     if form is not None:
                         kind = 'try-catch-form' if catching else 'try-form'
-                        if key == 'TRYCJUMPFORM' or (key == 'CALLFORM' and not tail):
+                        parts = form.fragments
+                        if (key == 'CALLFORM' and not tail and len(parts) == 3
+                                and isinstance(parts[0], str) and NAME.fullmatch(parts[0])
+                                and parts[1] == Slot('SELECTCOM', (0,)) and isinstance(parts[2], str)):
+                            kind = 'call-form'
+                        elif key == 'TRYCJUMPFORM' or (key == 'CALLFORM' and (not tail or len(parts) > 2)):
                             # Jump success returns through the caller; only a miss enters CATCH.
                             prefix = form.fragments[0]
                             holes = [v for v in form.fragments if not isinstance(v, str)]
@@ -1739,17 +1753,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     or not all(isinstance(v, Slot) and stable_index(v) for v in holes)
                                     or not any(map(is_text, holes)) or all(map(is_text, holes))):
                                 raise Unsupported('dynamic')
-                            kind = 'try-catch-jump-form' if catching else 'call-form'
+                            kind = 'try-catch-jump-form' if catching else ('call-compound' if tail else 'call-form')
                         elif key == 'CALLFORM' and arg.startswith('%'):
                             # No fixed prefix: the first slot may supply any spelling.
-                            parts = form.fragments
                             if (len(parts) != 2 or not all(isinstance(v, Slot) and stable_index(v) for v in parts)
                                     or not is_text(parts[0]) or is_text(parts[1])):
                                 raise Unsupported('dynamic')
                             kind = 'call-compound'
                         elif key == 'CALLFORM':
                             # Preserve the existing single-integer form with arguments.
-                            parts = form.fragments
                             if (len(parts) != 2 or not isinstance(parts[0], str)
                                     or not NAME.fullmatch(parts[0]) or not arg.startswith(parts[0] + '{')
                                     or is_text(parts[1])):
@@ -2179,7 +2191,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     # command indentation after joining, never the print argument.
     joined: list[str] = []
     opening: Span | None = None
-    for number, physical in enumerate(text.split('\n'), 1):
+    physical_lines = text.split('\n')
+    elide_through = 0
+    for number, physical in enumerate(physical_lines, 1):
         stop = offset + len(physical.encode('utf-8'))
         at = Span(number, offset, stop - int(physical.endswith('\r')))
         offset = stop + 1
@@ -2188,9 +2202,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if '\r' in line or '\x00' in line:
             reject('control', at)
             continue
-        if not line and opening is None:
+        if number <= elide_through or not line and opening is None:
             continue
         if symbols.native and not author and not skip:
+            # A three-line, single-print macro guard is not an IF_DEBUG guard.
+            # Preserve physical offsets and never erase a label, join or nested arm.
+            if (opening is None and name and not (blocks or data_block or single or transfer)
+                    and line.startswith('[IF ') and number + 2 <= len(physical_lines)
+                    and symbols.headers_known and symbols.macro_names is not None
+                    and (guard := re.fullmatch(r'\[IF +([A-Z][A-Z0-9_]*)\][ \t]*', line))
+                    and guard[1] not in symbols.macro_names
+                    and physical_lines[number + 1].removesuffix('\r').strip(' \t') == '[ENDIF]'):
+                body = physical_lines[number].removesuffix('\r').lstrip(' \t')
+                if body.startswith('PRINTFORML ') and '[[' not in body and '\r' not in body and '\x00' not in body:
+                    elide_through = number + 2
+                    continue
             if opening is not None:
                 if line.startswith('@') and not line.startswith('@"'):
                     reject('join-boundary', opening)
@@ -2239,8 +2265,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 continue
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
-                if (symbols.native and line.startswith(';') and ';!;' not in line and ';#;' not in line
-                        and not skip and not data_block):
+                # ReadEnabledLine drops a complete comment before SKIP or DATA
+                # handling. A later marker cannot reopen a discarded physical line.
+                if (symbols.native and line.startswith(';')
+                        and not line.startswith((';!;', ';#;', ';[[', ';![[', ';#[['))):
                     continue
                 line = resolve_conditional_renames(line, symbols)
                 if '[[' in line or ']]' in line:
@@ -2250,7 +2278,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
             if (command not in TEXT and command != 'DRAWLINEFORM'
-                    and not (symbols.native and (command == 'THROW' or command in DEBUG_RAW or command in FORM_OUTPUT or command in VALUE_OUTPUT))
+                    and not (symbols.native and (command == 'THROW' or command in RAW_OUTPUT or command in FORM_OUTPUT or command in VALUE_OUTPUT))
                     and not (data_block and command in ('DATA', 'DATAFORM'))
                     and not (text_set and text_set[3] == '=')):
                 if ';' in command and command.partition(';')[0] in PRINT_SEPARATORS:

@@ -226,7 +226,7 @@ class StyleRead:
 
 @dataclass(frozen=True, slots=True)
 class CsvText:
-    number: int
+    number: int | Slot
     index: int
 
 
@@ -268,7 +268,7 @@ _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPP
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
     'EXISTCSV': ('i',), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
-    'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
+    'SQRT': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
@@ -328,7 +328,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
 
 class Parameter(NamedTuple):
     dest: Slot
-    default: int | Literal | None  # None is a mandatory REF, never a default value.
+    default: int | Literal | None  # None requires an explicit actual (REF or TARGET).
 
     def render(self) -> str:
         if self.default is None:
@@ -354,7 +354,7 @@ def render(value: Operand) -> str:
     if isinstance(value, GetNum):
         return f'GETNUM({value.bank}, {render(value.key)})'
     if isinstance(value, CsvText):
-        return f'CSVCSTR({value.number}, {value.index})'
+        return f'CSVCSTR({render(value.number)}, {value.index})'
     if isinstance(value, StyleRead):
         return value.name + '()'
     if isinstance(value, Choice):
@@ -694,13 +694,24 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 1
                 left = GetNum(table, lookup)
             elif not subs and tokens[pos] == '(' and token == 'CSVCSTR':
-                if (not symbols or token not in symbols.builtins or pos + 4 >= len(tokens)
-                        or tokens[pos + 2] != ',' or tokens[pos + 4] != ')' or
-                        not all(NUMBER.fullmatch(tokens[j]) and int(tokens[j]) <= 2147483647
-                                for j in (pos + 1, pos + 3))):
+                if not symbols or token not in symbols.builtins or pos + 4 >= len(tokens):
                     raise Unsupported('csv-text')
-                left = CsvText(int(tokens[pos + 1]), int(tokens[pos + 3]))
-                pos += 5
+                pos += 1
+                if NUMBER.fullmatch(tokens[pos]) and int(tokens[pos]) <= 2147483647:
+                    number = int(tokens[pos])
+                    pos += 1
+                elif symbols.native and NAME.fullmatch(tokens[pos]):
+                    # CsvText is a stable leaf: only a direct integer cell, never a computed axis.
+                    number = parse(1)
+                    if type(number) is not Slot or is_text(number) or not all(type(i) is int for i in number.indices):
+                        raise Unsupported('csv-text')
+                else:
+                    raise Unsupported('csv-text')
+                if (pos + 2 >= len(tokens) or tokens[pos] != ',' or tokens[pos + 2] != ')'
+                        or not NUMBER.fullmatch(tokens[pos + 1]) or int(tokens[pos + 1]) > 2147483647):
+                    raise Unsupported('csv-text')
+                left = CsvText(number, int(tokens[pos + 1]))
+                pos += 3
             elif not subs and tokens[pos] == '(' and key in BUILTINS and key not in PURE_BUILTINS:
                 if (token not in ('GETCOLOR', 'GETSTYLE') or not symbols or token not in symbols.builtins
                         or tokens[pos + 1] != ')'):
@@ -1018,7 +1029,7 @@ class PaddedLiteral:
 
 @dataclass(frozen=True, slots=True)
 class PaddedInteger:
-    value: Slot
+    value: Slot | Builtin
     width: int
     align: str | None
 
@@ -1030,7 +1041,7 @@ class FormArgs(tuple):
 
 @dataclass(frozen=True, slots=True)
 class PaddedText:
-    value: Slot | TextMethod | Builtin
+    value: Slot | TextMethod | Builtin | Expr
     width: int | Slot
     align: str | None
 
@@ -1051,7 +1062,7 @@ class Format(NamedTuple):
                 if isinstance(item, PaddedText):
                     return f'%{render(item.value)},{render(item.width)}{suffix}%'
                 if isinstance(item, PaddedInteger):
-                    return f'{{{item.value.render()},{item.width}{suffix}}}'
+                    return f'{{{render(item.value)},{item.width}{suffix}}}'
                 return f'%"{item.text}",{item.width}{suffix}%'
             if is_text(item):
                 return '%' + render(item) + '%'
@@ -1312,10 +1323,28 @@ def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedIntege
     value = expression(args[0], symbols)
     if len(args) == 1:
         return value
+    if (isinstance(value, Builtin) and value.name == 'LIMIT' and args[1:] == ('3',)
+            and value.args[1:] == (0, 999) and symbols and symbols.native and symbols.headers_known):
+        # Keep the clamp as one native call, not a second read or a folded value.
+        cell = value.args[0]
+        if (type(cell) is Slot and not is_text(cell) and len(cell.indices) == 1 and type(cell.indices[0]) is int
+                and cell.bank.upper() not in symbols.reserved
+                and (cell.bank in ARRAYS or type(symbols.private.get(cell.bank.upper())) is int)):
+            return PaddedInteger(value, 3, None)
     if (not isinstance(value, Slot) or len(args) > 3 or not NUMBER.fullmatch(args[1])
             or int(args[1]) > 4096 or (len(args) == 3 and args[2] not in ('LEFT', 'RIGHT'))):
         raise Unsupported('format-mode')
     return PaddedInteger(value, int(args[1]), args[2] if len(args) == 3 else None)
+
+
+def _padding_cell(cell: Slot, symbols: Symbols) -> bool:
+    if (len(cell.indices) != 1 or type(cell.indices[0]) is not int
+            or cell.bank.upper() in symbols.reserved):
+        return False
+    if type(cell) is SharedTextSlot:
+        key = cell.bank.upper()
+        return symbols.private_text.get(key) == cell.bank and symbols.private.get(key) is not None
+    return type(cell) is Slot and cell.bank in TEXT_BANKS - {'CSTR'}
 
 
 def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
@@ -1333,10 +1362,21 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
           or width.bank in CHAR_ARRAYS | {'NO'} or width.bank.upper() in symbols.reserved
           or symbols.private.get(width.bank.upper(), 0) is None):
         raise Unsupported('format-width')
-    if type(value) is Slot:
-        if (value.bank != ('LOCALS' if left else 'ARGS') or value.indices != (0,)
-                or value.bank in symbols.reserved or left != (type(width) is int)):
+    if isinstance(value, Slot):
+        if not _padding_cell(value, symbols) or left != (type(width) is int):
             raise Unsupported('format-mode')
+        if left and value != Slot('LOCALS', (0,)) and not NUMBER.fullmatch(args[1]):
+            raise Unsupported('format-width')
+        if not left and (value.bank != 'ARGS' or value.indices != (0,)):
+            raise Unsupported('format-mode')
+    elif isinstance(value, Expr):
+        # Preserve both native operators and STRLENS. This is the value, not the width.
+        match value:
+            case Expr('*', (Literal('*'), Expr('/', (Builtin('STRLENS', (Slot() as cell,)), 2)))):
+                if not left or not NUMBER.fullmatch(args[1]) or not _padding_cell(cell, symbols):
+                    raise Unsupported('format-mode')
+            case _:
+                raise Unsupported('format-mode')
     elif (not left or not isinstance(value, (TextMethod, Builtin)) or not is_text(value)
           or len(value.args) != 2 or not all(map(stable_index, value.args))):
         raise Unsupported('format-mode')

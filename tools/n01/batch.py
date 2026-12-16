@@ -192,8 +192,9 @@ class Build:
     def shared_header(self) -> str:
         """Companion declarations for reimport of the complete editable draft set."""
         return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ')
-                       + ('CHARADATA ' if d.chara else '') + ('SAVEDATA ' if d.save else '')
-                       + f'{d.name}, {d.size}' + (f', {d.second}' if d.second is not None else '') + '\n'
+                       + ('GLOBAL ' if d.global_save else 'CHARADATA ' if d.chara else '')
+                       + ('SAVEDATA ' if d.save else '') + d.name
+                       + (f' = {d.initial}' if d.initial is not None else f', {d.size}') + (f', {d.second}' if d.second is not None else '') + '\n'
                        for d in self.symbols.shared.values())
 
     def draft(self, path: str) -> str:
@@ -285,6 +286,8 @@ class Build:
                 elif op.kind == 'throw':
                     form = value if isinstance(value, Format) else Format((value,))
                     lines.append('抛错 ' + form.render() if value else '抛错')
+                elif op.kind == 'plain-text':
+                    lines.append('纯文本 ' + value if value else '纯文本')
                 elif op.kind == 'plain-format':
                     # Always re-escape literals: plain controls button parsing, not interpolation.
                     form = value if isinstance(value, Format) else Format((value,))
@@ -505,6 +508,46 @@ def _format_leaf(unit: Unit) -> bool:
     return True
 
 
+def _format_method(root: Unit, files, names, package: PackageNames) -> bool:
+    if _format_leaf(root):
+        return True
+    # Not a purity proof. Keep live calls, including local writes, in source order.
+    # Only a two-integer string method can opt into this closed, acyclic subgraph.
+    if (root.returns != 'str' or len(root.params) != 2
+            or any(is_text(p.dest) or type(p.default) is not int for p in root.params)):
+        return False
+    active, done = set(), set()
+    stack = [(root, False)]
+    while stack:
+        unit, leaving = stack.pop()
+        if leaving:
+            active.remove(unit.name)
+            done.add(unit.name)
+            continue
+        if unit.name in done:
+            continue
+        if (unit.name in active or not unit.method or not unit.ops or unit.issues
+                or any(p.default is None for p in unit.params) or any(isinstance(d, PrivateRef) for d in unit.private)):
+            return False
+        active.add(unit.name)
+        stack.append((unit, True))
+        local = {'LOCAL', 'LOCALS', 'ARG', 'ARGS'} | {d.name for d in unit.private}
+        for op in unit.ops:
+            if op.kind in ('store', 'text-store', 'string-store', 'append-text'):
+                if op.value.dest.bank not in local or not stable_index(op.value.dest):
+                    return False
+            elif op.kind not in ('if', 'if-flag', 'elseif', 'else', 'end', 'select', 'case', 'default',
+                                 'end-select', 'return-method', 'return-text-method'):
+                return False
+            for edge in calls(op.value):
+                targets = names.get(edge.name, ())
+                if not isinstance(edge, Method) or len(targets) != 1 or package.labels[edge.name] != 1:
+                    return False
+                path, index = targets[0]
+                stack.append((files[path][index], False))
+    return True
+
+
 def _ref_indices(value):
     """Literal reads and removal positions in a locally certified integer REF body.
 
@@ -598,7 +641,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         for slot, unit in enumerate(group):
             if unit.name:
                 names[unit.name].append((path, slot))
-            if (any(p.default is None for p in unit.params)
+            if (any(p.default is None and p.dest.bank != 'TARGET' for p in unit.params)
                     or any(isinstance(d, PrivateRef) for d in unit.private)):
                 ref_targets.add((path, slot))
             if unit.issues:
@@ -813,7 +856,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             fail(loc, Issue('index-method', op.at, via=(dest, index)))
                         elif (not target.issues and isinstance(call.args, FormArgs)
                               and (not package or package.opaque or package.labels[call.name] != 1
-                                   or len(call.args) != len(target.params) or not _format_leaf(target))):
+                                   or len(call.args) != len(target.params)
+                                   or not _format_method(target, files, names, package))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
@@ -954,6 +998,8 @@ class Session:
         package = PackageNames() if profile.adapted else None
         symbols = Symbols(native=profile.adapted, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
+        if package is not None:
+            symbols.macro_names = set()
         conflicts = {n.upper() for n in symbols.methods}
         for path in paths:
             name = path.relative_to(root).as_posix()
@@ -962,6 +1008,8 @@ class Session:
             except OSError:
                 if native or selecting:
                     raise ValueError(f'{name}:1: unreadable input') from None
+                if name.lower().endswith('.erh'):
+                    symbols.macro_names = None
                 snapshot[Source(name, None, 'unreadable')] = None
                 conflicts.update(BUILTINS)
                 if package is not None:
@@ -1057,7 +1105,7 @@ class Session:
             symbols.methods |= frozenset(grants)
         context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
                    symbols.text_methods, tuple(symbols.shared.values()), frozenset(symbols.constants),
-                   frozenset(symbols.time_macros.items()))
+                   frozenset(symbols.time_macros.items()), symbols.macro_names is not None)
         previous = self._cache if context == self._context else {}
         fresh = {}
         hits = 0
