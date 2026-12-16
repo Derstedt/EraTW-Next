@@ -240,6 +240,7 @@ class DispatchTests(unittest.TestCase):
         for old, new in ((b'Keys, Captions', b'Scores, Captions'), (b'Keys, Captions', b'Keys:1, Captions'),
                          (b'Scores, PosCell', b', PosCell'), (b'Scores, PosCell', b'Scores + 1, PosCell'),
                          (b'Scores, PosCell', b'Scores'), (b'#DIMS Keys, 3', b'#DIMS CONST Keys = "x"'),
+                         (b'#DIM PosCell', b'#DIM CONST PosCell = 2'),
                          (b';#; CALLF ShowPair7', b'CALLFORMF ShowPair{ARG}'),
                          (b';#; CALLF ShowPair7', b'PRINTS ShowPair7')):
             changed = parse(caller.replace(old, new))
@@ -250,3 +251,13 @@ class DispatchTests(unittest.TestCase):
         broken = parse(method + b'\nUNKNOWN')
         failed = bind({'panel.erb': units[:2] + broken}, package=package)['panel.erb']
         self.assertEqual([u.issues[0].via for u in failed[:2]], [('panel.erb', 1), ('panel.erb', 2)])
+
+    def test_integer_constant_and_live_case_bound_draft(self):
+        raw = (b'@Chorus\n#DIM CONST CUE_LIMIT = 8\nSELECTCASE ARG\n'
+               b'CASE IS >= CUE_LIMIT + LOCAL:1\nRETURN 1\nENDSELECT')
+        symbols = Symbols(native=True)
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse(units[0].issues)
+        draft = Build((), Profile.native_rules(), {'cue.erb': units}, 0, symbols).draft('cue.erb')
+        self.assertIn('私有 CONST CUE_LIMIT, 1 = 8\n', draft)
+        self.assertIn('取值 IS >= (CUE_LIMIT:0 + LOCAL:1)\n', draft)

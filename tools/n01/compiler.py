@@ -15,8 +15,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 30
-COMPILER = 'n01.41'
+IR_VERSION = 31
+COMPILER = 'n01.42'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -62,6 +62,7 @@ class Private(NamedTuple):
     dynamic: bool
     at: Span
     initial: tuple[int, ...] = ()
+    const: bool = False
 
 
 class PrivateMatrix(NamedTuple):
@@ -90,10 +91,10 @@ class PrivateRef(NamedTuple):
 
 class CaseTest(NamedTuple):
     operator: str
-    bound: int
+    value: int | Slot | Expr
 
     def __str__(self) -> str:
-        return f'IS {self.operator} {self.bound}'
+        return f'IS {self.operator} {render(self.value)}'
 
 
 class BitWrite(NamedTuple):
@@ -222,7 +223,7 @@ for _level in range(7):
     _PAREN = r'\((?:[^()\r\n]|' + _PAREN + r')*\)'
 _SUBS = r'(?::(?:\w+|' + _PAREN + r'))*'
 ASSIGN = re.compile(r'(\w+' + _SUBS + r')[ \t]*([+\-*/%]?=)(?!=)(.*)')
-_STAIN_UPDATE = re.compile(r'((?ai:STAIN)' + _SUBS + r')[ \t]*([|&^]=)(?!=)(.*)')
+_MASK_UPDATE = re.compile(r'((?ai:STAIN|CFLAG|TEQUIP)' + _SUBS + r')[ \t]*([|&^]=)(?!=)(.*)')
 TEXT_ASSIGN = re.compile(r'(\w+)(' + _SUBS + r")[ \t]*('=|\+=|=(?!=))(.*)")
 STEP = re.compile(r'(\w+' + _SUBS + r')[ \t]*(\+\+|--)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
@@ -384,6 +385,17 @@ def _case_bound(token: str, symbols: Symbols) -> Operand:
     return value
 
 
+def _case_arithmetic(value: Operand) -> bool:
+    # An integer result alone is insufficient: comparisons, calls and draws
+    # must not sneak into an IS bound, including through a computed subscript.
+    if isinstance(value, Slot):
+        return not is_text(value) and all(isinstance(i, (int, str)) or
+                                          isinstance(i, Index) and _case_arithmetic(i.value) for i in value.indices)
+    if isinstance(value, Expr):
+        return value.op in ('+', '-', '*', '/', '%') and all(map(_case_arithmetic, value.args))
+    return type(value) is int
+
+
 def case_values(arg: str, text: bool, symbols: Symbols, *, author: bool = False) -> tuple[CaseValue, ...]:
     values: list[CaseValue] = []
     # ReduceCaseExpressions stops at EOL after consuming the last separator.
@@ -423,10 +435,14 @@ def case_values(arg: str, text: bool, symbols: Symbols, *, author: bool = False)
             values.append(term)
             continue
         match = re.fullmatch(r'IS[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)', item)
-        fixed = _static_integer(match[2] if match else item, symbols)
-        if fixed is None:
-            raise Unsupported('case-value')
-        values.append(CaseTest(match[1], fixed) if match else fixed)
+        bound = _static_integer(match[2] if match else item, symbols)
+        if bound is None:
+            if not match or not symbols.native:
+                raise Unsupported('case-value')
+            bound = expression(match[2], symbols)
+            if not _case_arithmetic(bound):
+                raise Unsupported('case-value')
+        values.append(CaseTest(match[1], bound) if match else bound)
     return tuple(values)
 
 
@@ -530,7 +546,8 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
-    if (len(dest.indices) != 1 or (dest.bank not in ARRAYS and symbols.private.get(dest.bank.upper()) is None)
+    if (len(dest.indices) != 1 or dest.bank.upper() in symbols.const_int
+            or (dest.bank not in ARRAYS and symbols.private.get(dest.bank.upper()) is None)
             or not isinstance(dest.indices[0], int)):
         raise Unsupported('for-counter')
     raw = fields[3] if len(fields) == 4 else '1'
@@ -584,7 +601,7 @@ def classify(line: str) -> str:
     return 'unknown'
 
 
-def _structure_retries(ops: list[Op]) -> list[Op] | None:
+def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | None:
     """Turn local, backwards-only GOTOs into counter-free retry loops.
 
     ErbLoader registers $ labels per function. CONTINUE to DO evaluates LOOP's
@@ -598,8 +615,17 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
     labels: dict[str, tuple[int, int]] = {}
     folded = set()
     jumps: dict[int, int] = {}
+    for_depth = 0
     for i, op in enumerate(ops):
         kind = op.kind
+        if native and kind == 'for':
+            for_depth += 1
+            continue
+        if kind == 'next' and for_depth:
+            for_depth -= 1
+            continue
+        if for_depth and kind in ('local-label', 'local-goto'):
+            return None  # Neither endpoint may split a counted loop.
         if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args'):
             return None  # never capture an existing loop transfer
         if kind in ('if', 'if-flag', 'select'):
@@ -626,7 +652,7 @@ def _structure_retries(ops: list[Op]) -> list[Op] | None:
             # not its destination, so both normal and retry paths stay nested.
             depth = 0 if arm == -1 else arms.index(arm) + 1
             jumps[start] = openings[depth] if depth < len(arms) else i
-    if len(jumps) != len(labels):
+    if for_depth or len(jumps) != len(labels):
         return None
     result = []
     active = []
@@ -847,7 +873,7 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
         target = slot(text, symbols, string=string)
     if not isinstance(target, Slot) or is_text(target) != string or target.bank in READONLY:
         raise Invalid('destination')
-    if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text:
+    if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text or target.bank.upper() in symbols.const_int:
         raise Invalid('const-write')
     if symbols.private.get(target.bank.upper(), 0) is None:
         raise Invalid('ref-write')
@@ -882,7 +908,7 @@ def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
 def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, str]:
     if not symbols.headers_known or not NAME.fullmatch(name):
         raise Unsupported('array-name')
-    if write and name in symbols.const_text:
+    if write and (name in symbols.const_text or name.upper() in symbols.const_int):
         raise Invalid('const-write')
     if name in symbols.shared:
         if symbols.shared[name].chara:
@@ -1075,7 +1101,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
-    symbols = replace(symbols, private={}, private_text={}, const_text=set(), private_parameters=()) if symbols is not None else Symbols()
+    symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
+                      private_parameters=()) if symbols is not None else Symbols()
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     pure_body = True
     style_slots: set[str] = set()
@@ -1126,7 +1153,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     decl = declared.get(bank)
                     text = isinstance(decl, PrivateText)
                     if ((author and bare) or not isinstance(decl, (Private, PrivateText)) or decl.size != 1
-                            or decl.initial or (not text and decl.dynamic) or (text and decl.const)):
+                            or decl.initial or decl.const or (not text and decl.dynamic)):
                         reject('signature', header, State.BLOCKED if author else State.LEGACY)
                         return
                     dest = (SharedTextSlot if text else Slot)(bank, (0,))
@@ -1171,7 +1198,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if symbols.native:
                     structured = _forward_ops(ops)
                 if structured is None and not author:
-                    structured = _structure_retries(ops)
+                    structured = _structure_retries(ops, native=symbols.native)
                     if structured is None and symbols.native:
                         structured = _structure_exit(ops)
             if structured is None:
@@ -1212,6 +1239,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         symbols.private.clear()
         symbols.private_text.clear()
         symbols.const_text.clear()
+        symbols.const_int.clear()
         symbols.private_parameters = ()
         style_slots.clear()
         private.clear()
@@ -1269,8 +1297,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     symbols.private_text[bank] = spelling
                 private.append(PrivateRef(spelling, text_decl, at))
                 return
-            const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
+            const = symbols.native and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
             if const:
+                if not sep:
+                    raise Invalid('private-const-initial')
                 left = left.split(None, 1)[1]
             second = None
             if symbols.native and not text_decl and not sep and left.count(',') == 2:
@@ -1293,9 +1323,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or (pending and (bank in SYSTEM_VARIABLES or dim[2].casefold().upper() in SYSTEM_VARIABLES))):
                 raise Invalid('private-declaration')
             dynamic = (dim[1] or '').upper() == 'DYNAMIC'
+            if const and not text_decl and (dim[1] or bank in HOST_FUNCTIONS or dim[2].casefold().upper() in HOST_FUNCTIONS):
+                raise Invalid('private-const-declaration')
             if text_decl:
+                # A uniquely bound string method may own its exact namesake
+                # lookup table. Parenthesized calls remain distinct from slots.
+                own_table = (const and not dim[1] and returns == 'str' and dim[2] == source_name
+                             and name in symbols.text_methods and name in symbols.methods)
                 if (bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
-                        or dim[2].casefold() in symbols.methods or len(dim[2]) > 512 or (dynamic and sep)):
+                        or (dim[2].casefold() in symbols.methods and not own_table)
+                        or len(dim[2]) > 512 or (dynamic and sep)):
                     raise Invalid('private-text-declaration')
                 values = arguments(',' + initial) if sep else ()
                 if not all(QUOTED.fullmatch(item) for item in values):
@@ -1324,7 +1361,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('private-declaration')
                 items = arguments(',' + initial)
                 size = size if dim[3] else len(items)
-                if not 1 <= len(items) <= size <= 1_000_000:
+                if not 1 <= len(items) <= size <= 1_000_000 or (const and len(items) != size):
                     raise Invalid('private-size')
                 for item in items:
                     number = _static_integer(item, symbols)
@@ -1332,7 +1369,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         raise Unsupported('private-initial')
                     numbers.append(number)
             symbols.private[bank] = size
-            private.append(Private(spelling, size, dynamic, at, tuple(numbers)))
+            private.append(Private(spelling, size, dynamic, at, tuple(numbers), const))
+            if const:
+                symbols.const_int.add(bank)
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
                     and dim[2].casefold().upper() not in SYSTEM_VARIABLES | BUILTINS):
                 style_slots.add(dim[2])
@@ -1651,17 +1690,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('arity')
             dest = _write_slot(fields[0], symbols)
             op = Op('power', (dest, expression(fields[1], symbols), expression(fields[2], symbols)), at)
-        elif symbols.native and key == 'GETBIT':
-            # FunctionIdentifier projects GETBIT as METHOD_Instruction: the
-            # integer result is assigned to RESULT:0 after evaluating both terms.
+        elif symbols.native and key in ('GETBIT', 'GETCOLOR'):
+            # METHOD_Instruction evaluates the projected method, then writes RESULT:0.
             if (not symbols.headers_known or key not in symbols.builtins
                     or any(k in symbols.reserved or k in symbols.private for k in (key, 'RESULT'))):
                 raise Unsupported('builtin-shadow')
-            fields = arguments(',' + arg)
-            if len(fields) != 2:
-                raise Invalid('arity')
-            args = expression(fields[0], symbols), _bit_position(fields[1], symbols)
-            op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, args, symbols)), at)
+            if key == 'GETCOLOR':
+                if arg:
+                    raise Invalid('arity')
+                value = StyleRead(key)
+            else:
+                fields = arguments(',' + arg)
+                if len(fields) != 2:
+                    raise Invalid('arity')
+                args = expression(fields[0], symbols), _bit_position(fields[1], symbols)
+                value = _builtin(key, args, symbols)
+            op = Op('store', Store(Slot('RESULT', (0,)), value), at)
         elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
             target, *fields = arguments(',' + arg)
             dest = _write_slot(target, symbols)
@@ -1752,6 +1796,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'VARSET':
             bank, sep, rhs = arg.partition(',')
             bank = bank_name(bank.strip(' \t'), symbols.private_parameters)
+            if bank.upper() in symbols.const_int:
+                raise Invalid('const-write')
             if bank.upper() in symbols.private_text or (bank not in ARRAYS and bank.upper() not in symbols.private):
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
@@ -1807,7 +1853,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             statement_text = arg if author else line
             assign = ASSIGN.fullmatch(statement_text)
             if not assign and symbols.native:
-                assign = _STAIN_UPDATE.fullmatch(statement_text)
+                assign = _MASK_UPDATE.fullmatch(statement_text)
             step = STEP.fullmatch(statement_text)
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
@@ -1820,8 +1866,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 raise Invalid('assignment')
             kind = 'store'
-            if symbols.native and ((dest.bank == 'STAIN' and operator in ('|=', '&=', '^=')) or
-                                   (dest.bank == 'EXP' and operator in ('+=', '-=') and not stable_index(dest))):
+            if symbols.native and operator in ('|=', '&=', '^='):
+                # These are masks, not SETBIT positions. Only STAIN has the
+                # wider operator/RHS contract; the other two use a fixed mask.
+                if dest.bank != 'STAIN' and (dest.bank not in ('CFLAG', 'TEQUIP') or operator != '|='
+                                             or type(rhs) is not int or not 0 <= rhs < 2**63):
+                    raise Unsupported('character-mask')
+                dest = _character_cell(dest)
+                kind = 'character-update'
+            elif symbols.native and dest.bank == 'EXP' and operator in ('+=', '-=') and not stable_index(dest):
                 # Bind the target once, including method axes even for an AddConst RHS.
                 dest = _character_cell(dest)
                 kind = 'character-update'

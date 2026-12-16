@@ -180,12 +180,15 @@ internal sealed partial class ErbLoader
         var axes = target.GetProperty("indices").EnumerateArray();
         Require(cell.ArgumentCount == 2 && axes.All(i => i.ValueKind != JsonValueKind.Object
                 || i.GetProperty("type").ValueEquals("Index")), "character update indices");
+        J rhs = value.GetProperty("value");
         Require(cell.Identifier.Code switch {
+            VariableCode.CFLAG or VariableCode.TEQUIP when update == "|=" =>
+                rhs.ValueKind == JsonValueKind.Number && rhs.GetInt64() >= 0,
             VariableCode.SOURCE or VariableCode.BASE or VariableCode.CFLAG or VariableCode.EXP => additive && !cell.isAllConst,
             VariableCode.STAIN => update is "|=" or "&=" or "^=",
             _ => false
         }, "character update");
-        return (FunctionIdentifier.N01FixedUpdate(Binary(update[..1])), new SpSetArgument(cell, Integer(value.GetProperty("value"))));
+        return (FunctionIdentifier.N01FixedUpdate(Binary(update[..1])), new SpSetArgument(cell, Integer(rhs)));
     }
 
     private SpSetArgument Store(J value)
@@ -310,10 +313,21 @@ internal sealed partial class ErbLoader
             // CaseExpression.GetBool evaluates low first and skips high when low exceeds the selector.
             return new CaseExpression { CaseType = CaseExpressionType.To, LeftTerm = low, RightTerm = high };
         }
-        Typed(v, "CaseTest", "operator", "bound");
+        // IS admits live arithmetic, not a general expression (even inside a subscript).
+        static bool CaseArithmetic(J x) => x.ValueKind == JsonValueKind.Number || Text(x.GetProperty("type")) switch {
+            "Slot" => x.GetProperty("indices").EnumerateArray().All(i =>
+                i.ValueKind is JsonValueKind.Number or JsonValueKind.String
+                || i.GetProperty("type").ValueEquals("Index") && CaseArithmetic(i.GetProperty("value"))),
+            "Expr" => Text(x.GetProperty("op")) is "+" or "-" or "*" or "/" or "%"
+                      && x.GetProperty("args").EnumerateArray().All(CaseArithmetic),
+            _ => false
+        };
+        Typed(v, "CaseTest", "operator", "value");
         string op = Text(v.GetProperty("operator"));
         Require(op is "==" or "!=" or "<" or ">" or "<=" or ">=", "case operator");
-        return new CaseExpression { CaseType = CaseExpressionType.Is, Operator = Binary(op), LeftTerm = new SingleTerm(v.GetProperty("bound").GetInt64()) };
+        J bound = v.GetProperty("value");
+        Require(CaseArithmetic(bound), "case arithmetic");
+        return new CaseExpression { CaseType = CaseExpressionType.Is, Operator = Binary(op), LeftTerm = Integer(bound) };
     }
 
     // Validation only: native nestCheck/setJumpTo build and execute all control transfers.

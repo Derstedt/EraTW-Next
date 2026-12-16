@@ -184,8 +184,8 @@ namespace MinorShift.Emuera.GameProc
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCALLNAME", "POWER", "MATCH",
-            "FINDCHARA", "CMATCH", "NOSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
+            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "MATCH",
+            "FINDCHARA", "CMATCH", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
         private IOperandTerm GetNum(J x)
@@ -222,9 +222,9 @@ namespace MinorShift.Emuera.GameProc
                 "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
-                "CSVEXP" or "CSVABL" or "CSVBASE" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
-                "NOSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
+                "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
                 "MATCH" => args.Length is >= 2 and <= 4 && args.All(a => a.IsInteger)
                            && args[0] is VariableTerm { Identifier: { IsPrivate: true, IsArray1D: true, IsCharacterData: false },
                                isAllConst: true, getEl1forArg: 0 },

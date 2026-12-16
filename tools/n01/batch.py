@@ -206,17 +206,16 @@ class Build:
                     word = '私有字符串' if decl.text else '私有'
                     lines.append(f'{word} REF {decl.name}')
                     continue
-                mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
+                if isinstance(decl, PrivateMatrix):
+                    lines.append(f'私有 STATIC {decl.name}, {decl.size}, {decl.second}')
+                    continue
+                if decl.dynamic and (decl.initial or decl.const):
+                    raise ValueError('dynamic private initializer')
+                mode = 'CONST' if decl.const else 'DYNAMIC' if decl.dynamic else 'STATIC'
                 if isinstance(decl, PrivateText):
-                    if decl.const:
-                        mode = 'CONST'
                     suffix = ' = ' + ', '.join(f'"{v}"' for v in decl.initial) if decl.initial else ''
                     lines.append(f'私有字符串 {mode} {decl.name}, {decl.size}{suffix}')
-                elif isinstance(decl, PrivateMatrix):
-                    lines.append(f'私有 STATIC {decl.name}, {decl.size}, {decl.second}')
                 else:
-                    if decl.dynamic and decl.initial:
-                        raise ValueError('dynamic private initializer')
                     suffix = ' = ' + ', '.join(map(str, decl.initial)) if decl.initial else ''
                     lines.append(f'私有 {mode} {decl.name}, {decl.size}{suffix}')
             for i, op in enumerate(unit.ops):
@@ -486,10 +485,7 @@ def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
                 or type(arg) is not slot or arg.indices != (0,)):
             return False
         decl = owned.get(arg.bank)
-        if ref.text:
-            if not isinstance(decl, PrivateText) or decl.const:
-                return False
-        elif not isinstance(decl, Private):
+        if not isinstance(decl, PrivateText if ref.text else Private) or decl.const:
             return False
     return True
 

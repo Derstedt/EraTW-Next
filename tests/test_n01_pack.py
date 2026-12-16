@@ -53,6 +53,40 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0142_private_constants_and_masks(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'shore.erb'
+        (source / 'limits.erh').write_bytes(b'#DIM CONST HighMask = 8192')
+        table = '\n@HueWord(ARG)\n#FUNCTIONS\n#DIMS CONST HueWord = "", "blue"\nRETURNF HueWord:ARG'
+        entry.write_bytes(('@SYSTEM_TITLE\n#DIM CONST Steps = 8, 9\nGETCOLOR\nSELECTCASE RESULT\n'
+                           'CASE IS > Steps:1 - 1, IS == ARG\nCFLAG:ARG:2 |= HighMask\nTEQUIP:ARG:0 |= 4\n'
+                           'ENDSELECT\nPRINTS HueWord(1)' + table + '\n@Other\n#DIM Steps\nSteps = 1').encode())
+        units = json.loads(compile_pack(source, profile=profile))['units']
+        self.assertTrue(units[0]['private'][0]['const'])
+        self.assertFalse(units[2]['private'][0]['const'])
+        ops = units[0]['ops']
+        self.assertEqual(ops[0]['value'], dict(type='Store', dest=dict(type='Slot', bank='RESULT', indices=[0]),
+                                                value=dict(type='StyleRead', name='GETCOLOR'), operator='='))
+        self.assertEqual([test['value']['type'] for test in ops[2]['value']], ['Expr', 'Slot'])
+        self.assertEqual([(o['kind'], o['value']['operator'], o['value']['value']) for o in ops[3:5]],
+                         [('character-update', '|=', 8192), ('character-update', '|=', 4)])
+        story = Session().build(source, profile).draft(entry.name)
+        (draft / 'shore.story').write_text(story, encoding='utf-8')
+        rebound = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        for a, b in zip(units, rebound, strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        for bad in ('steps = 1', 'VARSET Steps, 2', 'FOR Steps, 0, 2\nNEXT', 'SETBIT Steps, 1',
+                    'ARRAYCOPY "FLAG", "Steps"', 'CFLAG:ARG:2 &= 4', 'TEQUIP:(RAND:2):1 |= 1', 'GETCOLOR 1',
+                    'SELECTCASE ARG\nCASE IS > FLAG:(RAND:2)\nWAIT\nENDSELECT',
+                    'RETURN 0\n@Other(Steps)\n#DIM CONST Steps = 1\nWAIT', '#DIM CONST Half, 2 = 1\nWAIT',
+                    'CALLF ReadSteps(Steps)\n@ReadSteps(Vector)\n#FUNCTIONS\n#DIM REF Vector\nDEBUGPRINTFORM {Vector}'):
+            entry.write_bytes(('@SYSTEM_TITLE\n#DIM CONST Steps = 8\n' + bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0141_read_only_debug_refs(self):
         from tools.n01.compiler import lower
 
@@ -329,7 +363,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.41', 30))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.42', 31))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -562,7 +596,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.41', 30))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.42', 31))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -686,7 +720,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.41', 30))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.42', 31))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -730,7 +764,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.41', 30))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.42', 31))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1258,7 +1292,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.41', 30))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.42', 31))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

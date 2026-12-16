@@ -404,6 +404,16 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(revised.draft('nested.erb').count('循环若 1'), 2)
         self.assertEqual(revised.draft('arms.erb').count('循环若 1'), 2)
 
+        menu = '$Again\nFOR LOCAL, 1, 5\nPRINTBUTTON @"item {LOCAL}", LOCAL\nNEXT\n'
+        self.write('menu.erb', '@menu\n' + menu + 'INPUT\nSIF RESULT > 4\nGOTO Again\nRETURN RESULT')
+        self.write('escape.erb', '@escape\n$Again\nFOR LOCAL, 1, 5\nGOTO Again\nNEXT')
+        self.write('enter.erb', '@enter\nFOR LOCAL, 1, 5\n$Again\nNEXT\nGOTO Again')
+        native = self.session.build(self.root, Profile.native_rules())
+        self.assertEqual([op.kind for op in native.files['menu.erb'][0].ops],
+                         ['do', 'for', 'button', 'next', 'input-int', 'if', 'continue', 'end', 'break', 'loop', 'return'])
+        for name in ('escape.erb', 'enter.erb'):
+            self.assertFalse(native.files[name][0].ops)
+
     def test_unsafe_local_edges_do_not_bind(self):
         bodies = ('$One\nGOTO one', '$One\n$ONE\nGOTO ONE', 'GOTO One\n$One', '$One',
                   'SIF ARG\n$One\nGOTO One', 'IF ARG\n$One\nELSE\nGOTO One\nENDIF',

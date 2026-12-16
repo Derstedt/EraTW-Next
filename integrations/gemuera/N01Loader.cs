@@ -118,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir30", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir31", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -235,8 +235,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.41"
-                        && root.GetProperty("ir").GetInt32() == 30, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.42"
+                        && root.GetProperty("ir").GetInt32() == 31, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -431,15 +431,14 @@ namespace MinorShift.Emuera.GameProc
                 }
                 bool text = d.GetProperty("type").ValueEquals("PrivateText");
                 bool matrix = d.GetProperty("type").ValueEquals("PrivateMatrix");
-                if (text) Typed(d, "PrivateText", "name", "size", "dynamic", "at", "initial", "const");
-                else if (matrix) Typed(d, "PrivateMatrix", "name", "size", "dynamic", "at", "second", "initial");
-                else Typed(d, "Private", "name", "size", "dynamic", "at", "initial");
+                if (matrix) Typed(d, "PrivateMatrix", "name", "size", "dynamic", "at", "second", "initial");
+                else Typed(d, text ? "PrivateText" : "Private", "name", "size", "dynamic", "at", "initial", "const");
                 int size = Number(d.GetProperty("size"), text ? 65536 : 1_000_000, 1);
                 // Bound the second axis before multiplying so neither the product nor the budget can wrap.
                 int second = matrix ? Number(d.GetProperty("second"), 1_000_000 / size, 1) : 1;
                 Require((cells += size * second) <= 8_000_000, "private limits");
                 bool isStatic = !d.GetProperty("dynamic").GetBoolean();
-                bool constant = text && d.GetProperty("const").GetBoolean();
+                bool constant = !matrix && d.GetProperty("const").GetBoolean();
                 Require(!constant || isStatic, "dynamic constant");
                 Require(!matrix || isStatic, "dynamic private matrix");
                 var initial = Items(d.GetProperty("initial"), isStatic && !matrix ? size : 0, constant ? size : 0);
@@ -453,7 +452,8 @@ namespace MinorShift.Emuera.GameProc
                     DefaultInt = !text && initial.Length > 0 ? initial.Select(n => n.GetInt64()).ToArray() : null
                 }), "private declaration");
                 if (constant) Require(label.GetPrivateVariable(Config.ICVariable ? name.ToUpper() : name)
-                    is { IsString: true, IsStatic: true, IsConst: true }, "private constant");
+                    is { IsStatic: true, IsConst: true, IsArray1D: true } token
+                    && (text ? token.IsString : token.IsInteger), "private constant");
             }
             privateNames.UnionWith(textScalar);
             var parameters = Items(unit.GetProperty("params"), 256);

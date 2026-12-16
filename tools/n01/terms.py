@@ -243,7 +243,8 @@ _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPP
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
     'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
-    'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
+    'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
+    'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
@@ -278,7 +279,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot)
                  and args[0].bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
-    elif name in ('GROUPMATCH', 'NOSAMES'):
+    elif name in ('GROUPMATCH', 'NOSAMES', 'ALLSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
     elif name == 'MATCH':
         # MatchMethod reads the array identity and range, not a scalar value.

@@ -78,6 +78,23 @@ class NativeFormatTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             expression('Cursor', Symbols(private={'CURSOR': None}))
 
+    def test_native_csvflag_and_allsames(self):
+        from tools.n01.symbols import builtin_conflicts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp) / 'pond.erb'
+            entry.write_bytes(b'@SYSTEM_TITLE\nIF ALLSAMES(ARGS, "reed")\nRETURN CSVCFLAG(ARG, 1)\n'
+                              b'ENDIF\nRETURN ALLSAMES(CSVCFLAG(ARG, 2, 0), 1, 2)')
+            build = Session().build(entry.parent, Profile.native_rules())
+            draft = build.draft(entry.name)
+            self.assertIn('ALLSAMES(CSVCFLAG(ARG:0, 2, 0), 1, 2)', draft)
+            self.assertTrue(Session().build(entry.parent).files[entry.name][0].issues)
+            self.assertEqual(builtin_conflicts(b'@AllSames\n#DIM CsvCflag'), {'ALLSAMES', 'CSVCFLAG'})
+            for bad in ('CSVCFLAG(1)', 'CSVCFLAG(1, ARGS)', 'CSVCFLAG(1, 2, ARGS)', 'CSVCFLAG(1, 2, 0, 1)',
+                        'ALLSAMES(1)', 'ALLSAMES(1, ARGS)', 'ALLSAMES(1,, 1)'):
+                with self.assertRaises((Invalid, Unsupported), msg=bad):
+                    expression(bad, build.symbols)
+
     def test_native_cmatch_and_strlen_guards(self):
         from tools.n01.symbols import builtin_conflicts
 
@@ -250,7 +267,8 @@ class NativeFormatTests(unittest.TestCase):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 formatted(bad, symbols)
         self.assertEqual(str(case_values('0 TO TideMark', False, symbols)[0]), '0 TO TideMark:0')
-        for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark', '0 TO ARGS'):
+        self.assertEqual(str(case_values('IS > TideMark', False, symbols)[0]), 'IS > TideMark:0')
+        for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark:2', '0 TO ARGS'):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 case_values(bad, False, symbols)
 

@@ -206,8 +206,8 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA CMATCH NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL CSVBASE CSVCALLNAME '
-                          'ESCAPE MONEYSTR TOFULL'.split())
+                          'FINDCHARA CMATCH NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH '
+                          'CSVABL CSVBASE CSVCFLAG CSVCALLNAME ESCAPE MONEYSTR TOFULL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -413,6 +413,7 @@ class Symbols:
     private: dict[str, int | tuple[int, int] | None] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
     const_text: set[str] = field(default_factory=set)
+    const_int: set[str] = field(default_factory=set)
     private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.
     builtins: frozenset[str] = frozenset()  # Empty without whole-manifest evidence.
     names: dict[tuple[str, str], Definition] = field(default_factory=dict)
