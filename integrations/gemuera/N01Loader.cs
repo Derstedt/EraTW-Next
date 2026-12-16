@@ -292,7 +292,8 @@ namespace MinorShift.Emuera.GameProc
                 long[] defaults = null;
                 if (initialized)
                 {
-                    Require(!save && size == 1 && initial.ValueKind == JsonValueKind.Number, "shared initializer");
+                    // Ordinary binary SAVEDATA overlays this default after SetDefaultLocalValue.
+                    Require(!globalSave && size == 1 && initial.ValueKind == JsonValueKind.Number, "shared initializer");
                     long value = initial.GetInt64();
                     Require(value >= 0, "shared initializer range");
                     defaults = new[] { value };
@@ -335,8 +336,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.51"
-                        && root.GetProperty("ir").GetInt32() == 40, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.52"
+                        && root.GetProperty("ir").GetInt32() == 41, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -367,6 +368,7 @@ namespace MinorShift.Emuera.GameProc
                 DeclareShared(root.GetProperty("shared"), sources, builtins, ref cells);
                 packageMethods = new Dictionary<string, FunctionLabelLine>(StringComparer.Ordinal);
                 var headers = new HashSet<(int, int)>();
+                var cellBanks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < units.Length; ++i)
                 {
                     J u = units[i];
@@ -402,9 +404,11 @@ namespace MinorShift.Emuera.GameProc
                     CheckOrigins(u, label, executable, headers);
                     label.ParentLabelLine = label;
                     parentProcess.scaningLine = label;
-                    Declare(u, label, src, ref cells);
+                    Declare(u, label, src, ref cells, cellBanks);
                     labelDic.AddLabel(label);
                 }
+                // A later method must not shadow any bank in a fixed-cell signature.
+                Require(!cellBanks.Overlaps(packageMethods.Keys) && !cellBanks.Overlaps(builtins), "parameter conflict");
                 Require(names.Contains("SYSTEM_TITLE"), "missing title");
                 labelDic.SortLabels();
                 Require(labelDic.GetNonEventLabel("SYSTEM_TITLE") != null, "title spelling");
@@ -506,7 +510,7 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
-        private void Declare(J unit, FunctionLabelLine label, int source, ref int cells)
+        private void Declare(J unit, FunctionLabelLine label, int source, ref int cells, HashSet<string> cellBanks)
         {
             int LocalSize(string field, string bank)
             {
@@ -520,11 +524,8 @@ namespace MinorShift.Emuera.GameProc
             label.LocalsLength = LocalSize("localsSize", "LOCALS");
             Require((cells += label.LocalLength + label.LocalsLength) <= 8000000, "local limits");
             var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // A vector signature binds distinct cells of one uninitialized static integer array.
             var parameters = Items(unit.GetProperty("params"), 256);
-            string vector = parameters.Length is >= 2 and <= 17
-                ? Id(parameters[0].GetProperty("dest").GetProperty("bank")) : null;
-            int vectorSize = 0;
+            var vectors = new Dictionary<string, int>(StringComparer.Ordinal);
             privateNames = new HashSet<string>(StringComparer.Ordinal);
             var textScalar = new HashSet<string>(StringComparer.Ordinal);
             var references = new HashSet<string>(StringComparer.Ordinal);
@@ -561,11 +562,12 @@ namespace MinorShift.Emuera.GameProc
                 bool constant = !matrix && d.GetProperty("const").GetBoolean();
                 Require(!constant || isStatic, "dynamic constant");
                 Require(!matrix || isStatic, "dynamic private matrix");
-                var initial = Items(d.GetProperty("initial"), isStatic && !matrix ? size : 0, constant ? size : 0);
+                // PrivateInt1DVariableToken.In copies DefaultInt into each new frame.
+                var initial = Items(d.GetProperty("initial"), !matrix && (isStatic || !text) ? size : 0, constant ? size : 0);
                 if (!text && !matrix && isStatic && !constant && initial.Length == 0)
                 {
                     if (size == 1) privateNames.Add(name);
-                    else if (name == vector) vectorSize = size;
+                    else vectors.Add(name, size);
                 }
                 if (text && !constant && size == 1 && initial.Length == 0) textScalar.Add(name);
                 Require(label.AddPrivateVariable(new UserDefinedVariableData {
@@ -579,13 +581,19 @@ namespace MinorShift.Emuera.GameProc
                     is { IsStatic: true, IsConst: true, IsArray1D: true } token
                     && (text ? token.IsString : token.IsInteger), "private constant");
             }
-            privateNames.UnionWith(textScalar);
-            if (vectorSize > 0)
+            if (vectors.Count != 0 && parameters.Any(p => vectors.ContainsKey(Id(p.GetProperty("dest").GetProperty("bank")))))
             {
-                Require(references.Count == 0 && parameters.All(p => p.GetProperty("dest").GetProperty("bank").ValueEquals(vector)),
-                        "mixed vector signature");
-                privateNames.Add(vector);
+                Require(references.Count == 0 && parameters.Length is >= 2 and <= 17, "fixed cell arity");
+                // Before adding text scalars, privateNames contains only eligible integer scalars.
+                foreach (J p in parameters)
+                {
+                    string bank = Id(p.GetProperty("dest").GetProperty("bank"));
+                    Require(privateNames.Contains(bank) || vectors.ContainsKey(bank), "fixed cell declaration");
+                    privateNames.Add(bank);
+                    cellBanks.Add(bank);
+                }
             }
+            privateNames.UnionWith(textScalar);
             bool mixed = references.Count != 0 && label.MethodType == EraType.Integer;
             if (mixed)
                 Require(parameters.Length is 2 or 3 && references.Count == parameters.Length - 1, "mixed reference arity");
@@ -635,7 +643,7 @@ namespace MinorShift.Emuera.GameProc
                 if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
                 else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);
                 else Require(!label.IsSystem && parameters.Length <= 17 && privateNames.Contains(bank)
-                             && (vectorSize > 0 ? idx < vectorSize : idx == 0), "private parameter");
+                             && (vectors.TryGetValue(bank, out int size) ? idx < size : idx == 0), "private parameter");
                 // Bind to the actual private token, not a snapshot. The host calls In before
                 // assigning parameters and Out on return, including recursive dynamic strings.
                 var arg = label.Arg[i] = Slot(dest, !text, parameter: true);

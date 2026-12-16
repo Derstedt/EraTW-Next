@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 40
-COMPILER = 'n01.51'
+IR_VERSION = 41
+COMPILER = 'n01.52'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -230,6 +230,9 @@ def fixed_target(arg: str) -> tuple[str, str] | None:
 
 LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
+# Each admitted body emits exactly one non-partial host instruction.
+_DEBUG_SIF_BODY = frozenset({'store', 'string-store', 'text-store', 'append-text', 'call', 'call-method',
+                             'text', 'format', 'sif-line', 'print-string', 'print-string-line'})
 CATCH_OPS = frozenset({'try-catch-form', 'try-catch-form-args', 'try-catch-jump-form', 'try-catch-jump-form-args'})
 CATCH_FLOW = {'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
 FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
@@ -1316,13 +1319,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 return
             declared = {d.name: d for d in private}
             refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
-            # Delay nonzero private axes until the complete declaration is known. Only
-            # distinct fixed cells of one exact integer bank may share a signature.
-            indexed = any(index and bank not in ('ARG', 'ARGS') for bank, index, _, _ in specs)
-            first = specs[0][0]
-            if indexed and (refs or len(specs) < 2 or any(bank != first for bank, *_ in specs)
-                            or first.upper() in HOST_FUNCTIONS or len(first) > 512
-                            or not isinstance(declared.get(first), Private)):
+            # A vector's cell zero also needs the fixed-cell gate. The host binds
+            # each destination independently; _native_header deduplicates (bank, index).
+            indexed = any(isinstance(d := declared.get(bank), Private) and d.size > 1 for bank in names)
+            if indexed and (refs or not 2 <= len(specs) <= 17 or len(names) != len(specs)
+                            or any(not isinstance(declared.get(bank), Private) or bank.upper() in HOST_FUNCTIONS
+                                   or len(bank) > 512 for bank in names)):
                 reject('signature', header, State.BLOCKED if author else State.LEGACY)
                 return
             if refs:
@@ -1385,6 +1387,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     def finish() -> None:
         nonlocal single, transfer, data_block
+        if (transfer or any(op.kind in RESTART_WORDS for op in ops)) and (
+                guard := next((op for op in ops if op.kind == 'debug-sif'), None)):
+            reject('debug-sif-transfer', guard.at)
         if data_block:
             reject('unclosed-print-data', data_block.start)
             data_block = None
@@ -1395,17 +1400,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('skip-boundary', skip)
         if blocks:
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
-        # Check the entire unit before lowering local jumps: even a later
-        # transfer or a completed loop makes the new restart forms ineligible.
-        if returns != 'int' and (restart := next((o for o in ops if o.kind in RESTART_WORDS), None)):
-            if transfer or any(o.kind in LOOPS or o.kind.startswith(('try', 'debug-')) for o in ops):
-                reject('restart-context', restart.at)
+        # RESTART jumps to the parent label in the current frame. The site check
+        # excludes live loops; closed loops re-enter through their own headers.
+        restart = next((o for o in ops if o.kind in RESTART_WORDS), None) if returns != 'int' else None
+        if restart and any(o.kind.startswith(('try', 'debug-')) for o in ops):
+            reject('restart-context', restart.at)
         if transfer:
             structured = None
             if not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
                 if symbols.native:
                     structured = _forward_ops(ops)
-                if structured is None and not author:
+                # Only verified native forward edges may coexist with RESTART.
+                # Never surround it with a synthesized retry or exit loop.
+                if structured is None and not author and not restart:
                     structured = _structure_retries(ops, native=symbols.native)
                     if structured is None and symbols.native:
                         structured = _structure_exit(ops)
@@ -1570,7 +1577,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 return
             numbers: list[int] = []
             if sep:
-                if (dynamic or bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
+                if (bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
                         or dim[2].casefold() in symbols.methods or len(spelling) > 512):
                     raise Invalid('private-declaration')
                 items = arguments(',' + initial)
@@ -2113,7 +2120,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif symbols.native and key == 'RESTART':
             kind = ('restart-method' if returns == 'int' else
                     'restart-text-method' if returns == 'str' else 'restart-procedure')
-            if (arg.strip() or transfer or any(b.kind != 'if' for b in blocks)
+            # SELECT evaluates its selector on entry; an active arm holds no
+            # loop counter or catch state. Keep the integer method gate intact.
+            if (arg.strip() or (transfer and method)
+                    or any(b.kind != 'if' and not (returns != 'int' and b.kind == 'select' and b.has_case)
+                           for b in blocks)
                     or author and token != RESTART_WORDS[kind]
                     or returns != 'int' and (not name or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)
                                              or any(isinstance(d, PrivateRef) for d in private))):
@@ -2281,6 +2292,30 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif line.rstrip(' \t') == '{':
                 opening = at
                 continue
+        # Only SIF itself is conditional on debug mode. The next physical statement
+        # remains present in both modes; never consume a second line as a comment.
+        if symbols.native and (line.startswith('调试单若') if author else line.startswith(';#;')):
+            guard = re.fullmatch(r'调试单若[ \t]+(.+)' if author else r';#;[ \t]*(?ai:SIF)[ \t]+([^;]+)', line)
+            if guard:
+                pure_body = False
+                if (not name or single or skip or transfer or data_block or opening or not symbols.headers_known
+                        or any(b.kind != 'if' and not (b.kind == 'select' and b.has_case) for b in blocks)):
+                    reject('debug-sif-boundary', at)
+                    continue
+                bind_parameter()
+                try:
+                    cond = expression(guard[1].strip(' \t'), symbols)
+                    if (not isinstance(cond, Expr) or cond.op != '==' or len(cond.args) != 2
+                            or not all(type(v) is Slot and not is_text(v) and v.bank != 'NO'
+                                       and len(v.indices) == 1 and type(v.indices[0]) is int
+                                       and symbols.private.get(v.bank.upper(), 0) is not None for v in cond.args)):
+                        raise Invalid('debug-sif-condition')
+                    if not errors:
+                        ops.append(Op('debug-sif', cond, at))
+                        single = at
+                except (Invalid, Unsupported) as exc:
+                    reject(str(exc), at)
+                continue
         if not author:
             # A complete debug-only CALLF is a guarded statement, not a comment.
             # Reuse the existing block checks and keep the original byte span.
@@ -2349,6 +2384,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if marker:
                     reject('complex-skip', at)
                 continue
+        if author and symbols.native and re.match(r';#;[ \t]*(?ai:SIF)\b', line):
+            reject('debug-sif-author', at)
+            continue
         if not line or line.startswith(';'):
             continue
         if (line.startswith('场景 ') if author else line.startswith('@')):
@@ -2408,12 +2446,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             continue
         pure_body = False
         closing = single
+        guarded = closing and ops and ops[-1].kind == 'debug-sif'
+        before = len(ops)
         try:
             statement(line, at)
         except (Invalid, Unsupported) as exc:
             reject(str(exc), at)
         if closing:
-            if not errors:
+            if guarded and not errors:
+                # PRINT[L]/PRINTFORM[L] normally split the newline off. Native SIF
+                # skips just one instruction, so keep the L form atomic here.
+                if (len(ops) == before + 2 and ops[-2].kind in ('text', 'format')
+                        and ops[-1].kind == 'newline'):
+                    ops[before:] = [Op('sif-line', ops[-2].value, at)]
+                if (at.line != closing.line + 1 or number != at.line or len(ops) != before + 1
+                        or ops[-1].kind not in _DEBUG_SIF_BODY):
+                    reject('debug-sif-body', closing)
+            elif not errors:
                 ops.append(Op('end', None, closing))
             single = None
     if opening is not None:

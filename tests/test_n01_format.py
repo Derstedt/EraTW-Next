@@ -198,6 +198,7 @@ class NativeFormatTests(unittest.TestCase):
 
         raw = (b'@PetalLabel(ARG)\n#FUNCTIONS\n#DIM Scores, 4\n#DIMS Petals, 4\n'
                b'LOCAL = MAX(0, FINDELEMENT(Scores, ARG, 1))\n'
+               b'LOCAL = FINDELEMENT(EXPNAME, ARGS)\n'
                b'LOCAL = FINDELEMENT(Petals, ARGS, 0,, 1) + MATCH(Petals, ARGS, 0, 4)\n'
                b'LOCAL = STRFINDU(ARGS, "[" + LOCALS + "]") + STRFINDU(ARGS, LOCALS, ARG)\n'
                b'LOCAL = SPRITEHEIGHT(RESULTS) + SPRITEWIDTH(RESULTS)\nRETURNF UNICODE(LOCAL) * ARG')
@@ -205,11 +206,13 @@ class NativeFormatTests(unittest.TestCase):
                           builtins=BUILTINS - builtin_conflicts(raw, erb=True))
         units = lower(raw, author=False, aliases={}, symbols=symbols)
         draft = Build((), Profile.native_rules(), {'petals.erb': units}, 0, symbols).draft('petals.erb')
+        self.assertIn('FINDELEMENT(EXPNAME:0, ARGS:0)', draft)
         self.assertIn('MATCH(Petals:0, ARGS:0, 0, 4)', draft)
         self.assertIn('UNICODE(LOCAL:0) * ARG:0', draft)
         symbols.private = {'SCORES': 4, 'PETALS': 4, 'BORROWED': None, 'GRID': (2, 2)}
         symbols.private_text = {'PETALS': 'Petals'}
         for bad in ('FINDELEMENT(Scores, ARGS)', 'FINDELEMENT(Scores, ARG, 5)', 'MATCH(Petals, 1)',
+                    'FINDELEMENT(EXPNAME:1, ARGS)', 'MATCH(EXPNAME, ARGS)', 'FINDELEMENT(EXPNAME, 1)',
                     'MATCH(Petals, ARGS, -1)', 'MATCH(Petals, ARGS, 0, 5)', 'MATCH(Borrowed, 0)',
                     'FINDELEMENT(Grid:0:0, 1)', 'STRFINDU(ARGS, ARGS, ARGS)', 'SPRITEHEIGHT(1)',
                     'SPRITEWIDTH(ARGS, 1)', 'UNICODE(ARGS)', 'UNICODE(-1)', 'UNICODE(65536)'):
@@ -394,10 +397,12 @@ class NativeFormatTests(unittest.TestCase):
                 ('ELSEIF STRCOUNT(CSTR:[[Seed]]:1, "x;y") ; note', 'ELSEIF STRCOUNT(CSTR:2:1, "x;y") ; note'),
                 ('SIF !RAND:(1+Score([[S\u200be\u200bed]]))', 'SIF !RAND:(1+Score(9))'),
                 ('RESULT:0 = [[Seed]]; [[other]]', 'RESULT:0 = 2; [[other]]'),
+                ('SETBIT CFLAG:[[Seed]]:1, 3', 'SETBIT CFLAG:2:1, 3'),
                 ('SELECTCASE Score([[Seed]], [[Seed]])', 'SELECTCASE Score(2, 2)'),
                 ('CALLF Emit(ARGS, Score([[Seed]], "x,y"))', 'CALLF Emit(ARGS, Score(2, "x,y"))')):
             self.assertEqual(resolve_conditional_renames(line, symbols), expected)
         for bad in ('IF [[Seed]] + [[Missing]]', 'IF x[[Seed]]', 'SIF [[Seed]]2', 'IF [[Seed]] ;#; WAIT',
+                    'SETBIT CFLAG:[[Seed]], 3', 'INVERTBIT CFLAG:[[Seed]]:1, [[Seed]]',
                     'RESULT:[[Seed]] = 1', 'LOCALS = [[Seed]]', 'PRINTL [[Seed]]', '@[[Seed]]',
                     'CALLF Emit("[[Seed]]")', 'CALLF Emit(TOSTR([[Seed]]))', 'CALLF Emit[[Seed]]()'):
             self.assertEqual(resolve_conditional_renames(bad, symbols), bad)

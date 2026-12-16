@@ -154,6 +154,11 @@ class Slot(NamedTuple):
         return ':'.join((self.bank, *map(str, self.indices)))
 
 
+class _PriceSlot(Slot):
+    # Format-only evidence; encoded as Slot, never added to writable ARRAYS.
+    __slots__ = ()
+
+
 class SharedTextSlot(Slot):
     # Type evidence only. Encoded as Slot; the packet declaration supplies the type.
     __slots__ = ()
@@ -287,7 +292,15 @@ _SIGNATURES = {
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
 # Verified non-character 1D heads only (VariableData and VariableCode).
-_SEARCH_ARRAYS = (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
+# ff3ce7e VariableData: other registered Str1DConstantToken arrays. Search
+# heads only: do not add new banks to general operand or assignment syntax.
+_SEARCH_NAMES = frozenset((
+    'TALENTNAME EXPNAME MARKNAME PALAMNAME ITEMNAME TRAINNAME SOURCENAME EXNAME EQUIPNAME '
+    'TEQUIPNAME FLAGNAME TFLAGNAME CFLAGNAME TCVARNAME CSTRNAME STAINNAME CDFLAGNAME1 '
+    'CDFLAGNAME2 STRNAME TSTRNAME SAVESTRNAME GLOBALNAME GLOBALSNAME DAYNAME TIMENAME '
+    'MONEYNAME'
+).split())
+_SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
                           'SOURCE EX STAIN CSTR ITEM'.split())
 
@@ -478,7 +491,14 @@ def stable_index(value) -> bool:
     return False
 
 
-def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool) -> Slot:
+def _price_cell(cell, symbols: Symbols) -> bool:
+    return (type(cell) is Slot and not is_text(cell) and len(cell.indices) == 1
+            and type(cell.indices[0]) is int and 0 <= cell.indices[0] <= 2147483647
+            and symbols.private.get(cell.bank.upper(), 0) is not None and cell.bank.upper() not in symbols.reserved)
+
+
+def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool,
+                  *, price_field: bool = False) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
     if bank in ('EQUIPNAME', 'BASENAME') and not (
             symbols and symbols.native and symbols.headers_known and bank not in symbols.reserved):
@@ -540,6 +560,17 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             indices.append(symbols.names[table, part].number)
         else:
             raise Unsupported('index')
+    if bank == 'ITEMPRICE' and price_field:
+        if (not symbols or not symbols.native or not symbols.headers_known or string or len(indices) != 1
+                or bank in symbols.reserved or bank in symbols.private or token in symbols.shared
+                or bank in symbols.macros or bank in symbols.constants):
+            raise Unsupported('symbol')
+        axis, = indices
+        if not (isinstance(axis, Index) and _price_cell(axis.value, symbols)
+                or isinstance(axis, int) and 0 <= axis <= 2147483647
+                or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved):
+            raise Unsupported('index')
+        return _PriceSlot(bank, (axis,))
     if symbols and bank.upper() in symbols.private_text:
         if not indices:
             indices.append(0)
@@ -596,7 +627,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False,
-               author_condition: bool = False, percent_field: bool = False) -> Operand:
+               author_condition: bool = False, percent_field: bool = False, price_field: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
@@ -641,7 +672,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             for i, part in enumerate(parts):
                 if isinstance(part, str):
                     part = Literal(part)
-                elif isinstance(part, (PaddedLiteral, PaddedInteger, PaddedText)):
+                elif isinstance(part, (PaddedLiteral, PaddedInteger, PaddedText)) or _contains_node(part, _PriceSlot):
                     raise Unsupported('string-form')
                 elif not is_text(part):
                     if 'TOSTR' not in symbols.builtins or 'TOSTR' in symbols.reserved or 'TOSTR' in symbols.private:
@@ -680,7 +711,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     subs.append(tokens[pos])
                 pos += 1
             if subs and key != 'RAND':
-                left = _resolve_slot(token, subs, symbols, string)
+                left = _resolve_slot(token, subs, symbols, string, price_field=price_field)
             elif key == 'RAND' and symbols and symbols.native and (not subs and tokens[pos] == '(' or
                     len(subs) == 1 and (isinstance(subs[0], Index) or NAME.fullmatch(subs[0]))):
                 if symbols.compati_rand is not False or key in symbols.reserved:
@@ -787,6 +818,17 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                                 raise Invalid('builtin-arguments')
                         elif tokens[pos] == ',' and symbols.native and not pure:
                             actual.append(None)
+                        elif pure and token == 'FINDELEMENT' and not actual and tokens[pos] in _SEARCH_NAMES:
+                            table = tokens[pos]
+                            if (not symbols.headers_known or table in symbols.reserved or table in symbols.private
+                                    or table in symbols.shared or table in symbols.macros or table in symbols.constants):
+                                raise Unsupported('symbol')
+                            pos += 1
+                            if tokens[pos:pos + 2] == [':', '0']:
+                                pos += 2
+                            if tokens[pos] != ',':
+                                raise Invalid('builtin-arguments')
+                            actual.append(SharedTextSlot(table, (0,)))
                         else:
                             start = pos
                             arg = parse(1)
@@ -1160,7 +1202,7 @@ def dynamic_name(form: Format | str) -> bool:
     # A second dynamic fragment must not admit padding or a string ternary,
     # even inside a nested arm, index or argument.
     return (isinstance(form, Format) and any(map(runtime, form.fragments))
-            and not _contains_node(form, (PaddedInteger, PaddedText, TextChoice))
+            and not _contains_node(form, (PaddedInteger, PaddedText, TextChoice, _PriceSlot))
             and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
 
 
@@ -1343,6 +1385,14 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
         code = strip_comment(line)
         if '[[' not in code:
             return line
+        # A bit operation may address an explicit character by numeric alias.
+        # Do not substitute into a bank name, column, bit list or implicit TARGET.
+        if head := re.match(r'(?ai:SETBIT|CLEARBIT|INVERTBIT)[ \t]+CFLAG:', code):
+            axis = _CONDITIONAL_NUMBER.match(code, head.end())
+            if (not axis or not code.startswith(':', axis.end()) or '[[' in code[axis.end():]
+                    or ']]' in code[axis.end():] or axis[1] not in symbols.numeric_renames):
+                return line
+            return line[:axis.start()] + symbols.numeric_renames[axis[1]] + line[axis.end():]
         call = _NUMERIC_CALL.match(code)
         if call:
             start = call.end()
@@ -1383,7 +1433,16 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
 def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedInteger:
     # Split only outer commas: a nested method's arguments belong to the value.
     args = arguments(',' + body) if symbols and symbols.native and ',' in body else (body,)
-    value = expression(args[0], symbols)
+    price = len(args) == 1 and 'ITEMPRICE' in body.upper()
+    value = expression(args[0], symbols, price_field=price)
+    if price and _contains_node(value, _PriceSlot):
+        # Only a direct read or price * integer cell / positive literal.
+        match value:
+            case _PriceSlot():
+                return value
+            case Expr('/', (Expr('*', (_PriceSlot(), scale)), int(divisor))) if divisor > 0 and _price_cell(scale, symbols):
+                return value
+        raise Unsupported('format-mode')
     if len(args) == 1:
         return value
     if (isinstance(value, Builtin) and value.name == 'LIMIT' and args[1:] == ('3',)

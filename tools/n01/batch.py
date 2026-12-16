@@ -234,7 +234,7 @@ class Build:
                 if isinstance(decl, PrivateMatrix):
                     lines.append(f'私有 STATIC {decl.name}, {decl.size}, {decl.second}')
                     continue
-                if decl.dynamic and (decl.initial or decl.const):
+                if decl.dynamic and (decl.const or (isinstance(decl, PrivateText) and decl.initial)):
                     raise ValueError('dynamic private initializer')
                 mode = 'CONST' if decl.const else 'DYNAMIC' if decl.dynamic else 'STATIC'
                 if isinstance(decl, PrivateText):
@@ -245,7 +245,11 @@ class Build:
                     lines.append(f'私有 {mode} {decl.name}, {decl.size}{suffix}')
             for i, op in enumerate(unit.ops):
                 value = op.value
-                if op.kind in value_words:
+                if op.kind == 'debug-sif':
+                    lines.append('调试单若 ' + render(value))
+                elif op.kind == 'sif-line':
+                    lines.append('插值说 ' + value.render() if isinstance(value, Format) else '说 ' + value)
+                elif op.kind in value_words:
                     # Preserve operand boundaries, order and repeated calls in one instruction.
                     lines.append(value_words[op.kind] + ' ' + ', '.join(map(render, value)))
                 elif op.kind in DEFAULT_OUTPUT:
@@ -560,7 +564,7 @@ def _format_method(root: Unit, files, names, package: PackageNames) -> bool:
                 if op.value.dest.bank not in local or not stable_index(op.value.dest):
                     return False
             elif op.kind not in ('if', 'if-flag', 'elseif', 'else', 'end', 'select', 'case', 'default',
-                                 'end-select', 'call-method', 'return-method', 'return-text-method'):
+                                 'end-select', 'call-method', 'return-method', 'return-text-method', 'throw'):
                 return False
             for edge in calls(op.value):
                 targets = names.get(edge.name, ())
@@ -839,6 +843,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if not candidates and (method or required):
             fail(loc, Issue('unresolved-call', op.at))
             return
+        # A rejected site has no usable dispatch graph. Publishing a prefix
+        # would make reverse reachability depend on the first bad spelling.
+        resolved = []
         for name in candidates:
             targets = names.get(name, ())
             if (package.labels[name] != 1 and name not in equivalent) or len(targets) != 1:
@@ -861,7 +868,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 except Invalid as exc:
                     fail(loc, Issue(str(exc), op.at, via=(dest, i)))
                     return
-            callers[dest, i].append((loc, op.at))
+            resolved.append((dest, i))
+        for target_loc in resolved:
+            callers[target_loc].append((loc, op.at))
 
     for path, group in files.items():
         for slot, unit in enumerate(group):

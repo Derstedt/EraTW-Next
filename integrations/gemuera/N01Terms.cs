@@ -140,7 +140,7 @@ namespace MinorShift.Emuera.GameProc
         }
 
         private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false,
-                                  bool expUpdate = false)
+                                  bool expUpdate = false, bool priceField = false)
         {
             Typed(value, "Slot", "bank", "indices");
             string bank = Id(value.GetProperty("bank"));
@@ -179,6 +179,18 @@ namespace MinorShift.Emuera.GameProc
                 Typed(i, "Index", "value");
                 return Integer(expr);
             }).ToArray();
+            if (priceField)
+            {
+                Require(bank == "ITEMPRICE" && !write && !parameter && !textDestination && !shared
+                        && !privateNames.Contains(bank) && args.Length == 1, "price field");
+                var price = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                Require(price is { Code: VariableCode.ITEMPRICE, IsInteger: true, IsArray1D: true, IsConst: true,
+                    IsForbid: false, IsCharacterData: false, IsReference: false }, "price table");
+                if (args[0] is SingleTerm fixedIndex)
+                    Require(fixedIndex.Int >= 0 && fixedIndex.Int < price.GetLength(), "price index");
+                else Require(PriceCell(args[0]), "price axis");
+                return new VariableTerm(price, args);
+            }
             var term = Variable(bank, args, write, parameter, shared);
             if (!write && term.Identifier is { IsPrivate: true, IsArray2D: true })
                 Require(AllowedIndex(value), "effectful private matrix index");
@@ -266,6 +278,27 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
+        private static readonly HashSet<string> SearchNames = new HashSet<string>((
+            "TALENTNAME EXPNAME MARKNAME PALAMNAME ITEMNAME TRAINNAME SOURCENAME EXNAME EQUIPNAME " +
+            "TEQUIPNAME FLAGNAME TFLAGNAME CFLAGNAME TCVARNAME CSTRNAME STAINNAME CDFLAGNAME1 " +
+            "CDFLAGNAME2 STRNAME TSTRNAME SAVESTRNAME GLOBALNAME GLOBALSNAME DAYNAME TIMENAME " +
+            "MONEYNAME"
+        ).Split(' '));
+
+        private IOperandTerm SearchHead(J x)
+        {
+            if (x.ValueKind != JsonValueKind.Object || !x.GetProperty("type").ValueEquals("Slot")) return Operand(x);
+            string bank = Id(x.GetProperty("bank"));
+            if (!SearchNames.Contains(bank)) return Operand(x);
+            Typed(x, "Slot", "bank", "indices");
+            Number(Items(x.GetProperty("indices"), 1, 1)[0], 0);
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            Require(!sharedNames.Contains(bank) && !privateNames.Contains(bank) && token is {
+                IsConst: true, IsString: true, IsArray1D: true, IsForbid: false, IsCharacterData: false
+            }, "search name table");
+            return new VariableTerm(token, new IOperandTerm[] { new SingleTerm(0) });
+        }
+
         private IOperandTerm Builtin(J x)
         {
             Typed(x, "Builtin", "name", "args");
@@ -276,7 +309,7 @@ namespace MinorShift.Emuera.GameProc
             // Only FINDELEMENT(array, match, start, , exact) may omit an operand. The
             // native method reads the current array length for the null end at execution.
             var args = raw.Select((arg, i) => name == "FINDELEMENT" && raw.Length == 5 && i == 3 && Nil(arg)
-                ? null : Operand(arg)).ToArray();
+                ? null : name == "FINDELEMENT" && i == 0 ? SearchHead(arg) : Operand(arg)).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
@@ -297,6 +330,7 @@ namespace MinorShift.Emuera.GameProc
                     && (array.Identifier.IsPrivate || name == "FINDELEMENT" && (
                         array.IsInteger && array.Identifier is UserDefinedVariableToken { IsStatic: true }
                             && sharedNames.Contains(Id(raw[0].GetProperty("bank")))
+                        || SearchNames.Contains(Id(raw[0].GetProperty("bank")))
                         || Id(raw[0].GetProperty("bank")) is
                         ("ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
                         or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")))
@@ -447,16 +481,16 @@ namespace MinorShift.Emuera.GameProc
 
         // CALLFORM with arguments binds its suffix through Integer, not Form.
         // Reject a hidden text choice even in a nested argument or slot index.
-        private static bool HasTextChoice(J x) => x.ValueKind switch {
-            JsonValueKind.Array => x.EnumerateArray().Any(HasTextChoice),
-            JsonValueKind.Object => x.GetProperty("type").ValueEquals("TextChoice")
-                || x.EnumerateObject().Any(field => HasTextChoice(field.Value)),
+        private static bool RestrictedTerm(J x, bool dynamicName = false) => x.ValueKind switch {
+            JsonValueKind.Array => x.EnumerateArray().Any(v => RestrictedTerm(v, dynamicName)),
+            JsonValueKind.Object => x.GetProperty("type").ValueEquals("TextChoice") || dynamicName && PriceSlot(x)
+                || x.EnumerateObject().Any(field => RestrictedTerm(field.Value, dynamicName)),
             _ => false
         };
 
         private IOperandTerm Integer(J x)
         {
-            Require(!HasTextChoice(x), "text choice in integer context");
+            Require(!RestrictedTerm(x), "text choice in integer context");
             var term = Operand(x);
             Require(term.IsInteger, "integer required");
             return term;
@@ -514,7 +548,7 @@ namespace MinorShift.Emuera.GameProc
                         Require(Text(value.GetProperty("type")) is "Method" or "TextMethod", "format static method");
                     }
                     else Require(kind is "if" or "if-flag" or "elseif" or "else" or "end" or "select" or "case"
-                                 or "default" or "end-select" or "return-method" or "return-text-method", "format effect");
+                                 or "default" or "end-select" or "return-method" or "return-text-method" or "throw", "format effect");
                     CheckReferenceCalls(value, pending);
                 }
             }
@@ -602,6 +636,12 @@ namespace MinorShift.Emuera.GameProc
             return StrForm.NativePart(value, new FormatWidth(width), left ? new SingleTerm(1) : null);
         }
 
+        private static bool PriceCell(IOperandTerm term) => term is VariableTerm { IsInteger: true, isAllConst: true,
+            Identifier: { IsArray1D: true, IsCharacterData: false, IsReference: false, IsForbid: false } };
+
+        private static bool PriceSlot(J part) => part.ValueKind == JsonValueKind.Object
+            && part.GetProperty("type").ValueEquals("Slot") && part.GetProperty("bank").ValueEquals("ITEMPRICE");
+
         private IOperandTerm FormPart(J part)
         {
             string kind = part.ValueKind == JsonValueKind.Object ? Text(part.GetProperty("type")) : null;
@@ -632,6 +672,29 @@ namespace MinorShift.Emuera.GameProc
                 var slot = Slot(raw);
                 Require(slot.IsInteger, "padded integer slot");
                 return PaddedPart(part, slot);
+            }
+            // Only unpadded format reads; no grant in Banks, destinations or general operands.
+            if (PriceSlot(part)) return StrForm.NativePart(Slot(part, priceField: true));
+            if (kind == "Expr" && part.GetProperty("op").ValueEquals("/"))
+            {
+                var quotient = Items(part.GetProperty("args"), 2, 2);
+                J product = quotient[0];
+                if (product.ValueKind == JsonValueKind.Object && product.GetProperty("type").ValueEquals("Expr")
+                        && product.GetProperty("op").ValueEquals("*"))
+                {
+                    var pair = Items(product.GetProperty("args"), 2, 2);
+                    if (PriceSlot(pair[0]))
+                    {
+                        Typed(part, "Expr", "op", "args");
+                        Typed(product, "Expr", "op", "args");
+                        var price = Slot(pair[0], priceField: true);
+                        var scale = Slot(pair[1]);
+                        long divisor = quotient[1].GetInt64();
+                        Require(PriceCell(scale) && divisor > 0, "price scaling");
+                        var scaled = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Mult, price, scale);
+                        return StrForm.NativePart(OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Div, scaled, new SingleTerm(divisor)));
+                    }
+                }
             }
             if (kind != "PaddedLiteral") return StrForm.NativePart(Operand(part));
             Typed(part, "PaddedLiteral", "text", "width", "align");
@@ -664,7 +727,7 @@ namespace MinorShift.Emuera.GameProc
         // Only DynamicName supplies an explicit procedure-mode flag (including false).
         private IOperandTerm Form(J x, bool compoundProcedure)
         {
-            Require(!HasTextChoice(x), "text choice in dynamic name");
+            Require(!RestrictedTerm(x, dynamicName: true), "restricted term in dynamic name");
             return BindForm(x, compoundProcedure);
         }
 

@@ -614,7 +614,7 @@ internal sealed partial class ErbLoader
         if (ReferenceMethod(label) && label.MethodType == EraType.String) CheckReferenceBody(unit, ops);
         Dictionary<int, int?> pending = null;
         bool forbidForward = false, hasFor = false, legacyExit = false;
-        bool extendedRestart = false;
+        bool extendedRestart = false, hasDebugSif = false;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -723,6 +723,50 @@ internal sealed partial class ErbLoader
                 case "redraw": Emit("REDRAW", new ExpressionArgument(Integer(v))); break;
                 case "debug-format": case "debug-format-line":
                     Emit(kind == "debug-format" ? "DEBUGPRINTFORM" : "DEBUGPRINTFORML", new ExpressionArgument(Form(v))); break;
+                case "debug-sif":
+                {
+                    // A real SIF skips one instruction, not an IR expansion or a branch boundary.
+                    Require(!ReferenceMethod(label) && blocks.All(b => b.Kind == "if" || b is { Kind: "select", HasCase: true })
+                            && index + 1 < ops.Length, "debug SIF scope");
+                    J body = ops[index + 1];
+                    Require(Position(src, body.GetProperty("at")).LineNo == pos.LineNo + 1
+                            && Text(body.GetProperty("kind")) is "store" or "string-store" or "text-store" or "append-text"
+                                or "call" or "call-method" or "text" or "format" or "sif-line" or "print-string" or "print-string-line",
+                            "debug SIF body");
+                    // A split PRINTL or a row of stores cannot be skipped as one instruction.
+                    if (index + 2 < ops.Length)
+                    {
+                        J after = ops[index + 2];
+                        string following = Text(after.GetProperty("kind"));
+                        Require(following != "newline" && (Position(src, after.GetProperty("at")).LineNo > pos.LineNo + 1
+                                || following is "return-method" or "return-text-method"), "debug SIF expansion");
+                    }
+                    if (!hasDebugSif)
+                        Require(!ops.Any(o => Text(o.GetProperty("kind")) is "restart-method" or "restart-text-method"
+                                or "restart-procedure" or "forward"), "debug SIF transfer");
+                    hasDebugSif = true;
+                    Typed(v, "Expr", "op", "args");
+                    Require(v.GetProperty("op").ValueEquals("=="), "debug SIF comparison");
+                    J[] cells = Items(v.GetProperty("args"), 2, 2);
+                    VariableTerm Cell(J raw)
+                    {
+                        Number(Items(raw.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+                        var cell = Slot(raw);
+                        Require(cell.IsInteger && cell.Identifier is { IsArray1D: true, IsCharacterData: false, IsReference: false },
+                                "debug SIF cell");
+                        return cell;
+                    }
+                    // Validate both cells in every mode. Never read them on the release path.
+                    var left = Cell(cells[0]);
+                    var right = Cell(cells[1]);
+                    Emit("SIF", new ExpressionArgument(Program.DebugMode
+                        ? OperatorMethodManager.ReduceBinaryTerm(Binary("=="), left, right) : new SingleTerm(1)));
+                    break;
+                }
+                case "sif-line":
+                    Require(index > 0 && ops[index - 1].GetProperty("kind").ValueEquals("debug-sif"), "unguarded SIF line");
+                    Emit(v.ValueKind == JsonValueKind.String ? "PRINTL" : "PRINTFORML", new ExpressionArgument(Form(v)));
+                    break;
                 case "debug-if":
                     // A guard may live inside an active CASE, never between arms or under a lowered SIF.
                     Require(Nil(v) && (top == null || blocks.Count == 1 && top is { Kind: "select", HasCase: true }), "debug boundary");
@@ -814,7 +858,7 @@ internal sealed partial class ErbLoader
                     Require(!label.IsEvent && !label.IsSystem && !ReferenceMethod(label)
                             && (kind == "restart-procedure" ? !label.IsMethod
                                 : label.IsMethod && label.MethodType == EraType.String)
-                            && blocks.All(b => b.Kind == "if"), "restart context");
+                            && blocks.All(b => b.Kind == "if" || b is { Kind: "select", HasCase: true }), "restart context");
                     extendedRestart = true;
                     Emit("RESTART"); break;
                 case "restart-method":
@@ -921,11 +965,13 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
-        // Check both sides of the restart, even completed blocks and later jumps.
+        // RESTART cannot leave an active loop. Completed loops re-enter through
+        // their headers; all local edges must still pass the forward proof below.
         if (extendedRestart)
-            Require(pending == null && !hasFor && !forbidForward && !ops.Any(op =>
-                Text(op.GetProperty("kind")) is "trycall" or "tryjump" or "try-form" or "try-form-args"
-                    or "debug-format" or "debug-format-line"), "restart scope");
+            Require(!ops.Any(op => Text(op.GetProperty("kind")) is
+                "trycall" or "tryjump" or "try-form" or "try-form-args" or "try-catch-form" or "try-catch-form-args"
+                or "try-catch-jump-form" or "try-catch-jump-form-args" or "debug-if" or "debug-format" or "debug-format-line"),
+                "restart scope");
         Require(pending == null || (!forbidForward && pending.Count == 0 && !(hasFor && legacyExit)), "forward scope");
         Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);

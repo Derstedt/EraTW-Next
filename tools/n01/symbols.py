@@ -581,7 +581,8 @@ class Symbols:
                 chara_int = decl[1] == 'DIM' and 'CHARADATA' in modifiers and second is None
                 limit = 1_000_000 if chara_int else 65536
                 if (name.upper() not in _MODIFIERS
-                        and (initial is None or (decl[1] == 'DIM' and not modifiers and not decl[4] and initial < 2**63))
+                        and (initial is None or (decl[1] == 'DIM' and modifiers in ([], ['SAVEDATA'])
+                                                 and not decl[4] and initial < 2**63))
                         and (not global_save or (decl[1] == 'DIM' and second is None))
                         and (second is None or (decl[1] == 'DIM' and not modifiers and second <= 65536
                                                 and size * second <= 8_000_000))
