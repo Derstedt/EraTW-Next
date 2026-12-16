@@ -55,26 +55,39 @@ class NativePackTests(unittest.TestCase):
 
     def test_n0143_gate_prefixes(self):
         from tools.n01.compiler import lower
-        from tools.n01.gates import gate_prefixes
+        from tools.n01.gates import gate_prefixes, gate_targets
         from tools.n01.symbols import PackageNames, Symbols, builtin_conflicts
 
         script = ('@Entry(ARGS)\nTRYCCALLFORM Open%ARGS%Gate\nCALLF Relay(ARGS)\nCATCH\nRETURN 0\nENDCATCH\n'
                   '@Relay(ARGS)\n#FUNCTION\nRETURNF 0\n@Open海Gate\nRETURN 1\n@OPEN川GATE\nRETURN 2')
 
-        def prove(text):
+        def prove(text, suffix=None):
             package = PackageNames()
             builtin_conflicts(text.encode(), package, erb=True)
             units = {u.name: u for u in lower(text.encode(), author=False, aliases={},
                                               symbols=Symbols(native=True, methods=('relay',)))}
             caller = units['entry']
             index = next(i for i, op in enumerate(caller.ops) if op.kind == 'call-method')
-            return gate_prefixes(caller, index, caller.params[0].dest, units, package)
+            args = caller, index, caller.params[0].dest, units, package
+            return gate_prefixes(*args) if suffix is None else gate_targets(*args, suffix)
 
         self.assertEqual(prove(script), frozenset({'海', '川'}))
         for bad in (script + '\n@Open海Gate\nRETURN 3', script + '\n@OpenBlueGate\nRETURN 3',
                     script.replace('RETURN 2', 'CALL Entry, "new"'), script.replace('\nCALLF ', '\nARGS = new\nCALLF '),
                     script.replace('CALLF Relay(ARGS)\nCATCH', 'CATCH\nCALLF Relay(ARGS)')):
             self.assertIsNone(prove(bad))
+
+        # An ordinal hit is not a proof of the original argument spelling.
+        # Include the dotless-I alternative even though its body cannot bind.
+        paired = (script + '\n@OpenIGate\n@IEnd(ARG)\nRETURN 0\n@ıEnd(ARGS)\nUNKNOWN'
+                  '\n@海End\nRETURN 1\n@川End\nRETURN 2\n@OtherEnd\nRETURN 3')
+        self.assertIsNone(prove(paired))
+        self.assertEqual(prove(paired, 'End'), frozenset({'IEnd', 'ıEnd', '海End', '川End'}))
+        for bad in (paired.replace('@IEnd', '@iEnd'), paired.replace('@IEnd', '@Iend'),
+                    paired + '\n@IEnd\nRETURN 1', paired + '\n@OpenIGate\nRETURN 0',
+                    paired.replace('@OpenIGate', '@OpenIGate\nFLAG:1 = 1'),
+                    paired.replace('@OpenIGate', '@OpenIGate\nCALL OtherEnd')):
+            self.assertIsNone(prove(bad, 'End'))
 
     def test_n0143_padded_button(self):
         profile = Profile.native_rules()
@@ -399,7 +412,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.43', 32))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.44', 33))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -632,7 +645,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.43', 32))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.44', 33))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -756,7 +769,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.43', 32))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.44', 33))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -800,7 +813,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.43', 32))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.44', 33))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1328,7 +1341,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.43', 32))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.44', 33))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

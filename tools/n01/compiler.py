@@ -15,8 +15,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 32
-COMPILER = 'n01.43'
+IR_VERSION = 33
+COMPILER = 'n01.44'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1738,7 +1738,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif symbols.native and key in ('SETFONT', 'PRINTS', 'PRINTSL', 'PRINTSW'):
             if method and key == 'PRINTSW':
                 raise Invalid('unsafe-method')
-            operand = call_value(arg, symbols)
+            # SETFONT alone resets the configured font via an empty string.
+            operand = Literal('') if key == 'SETFONT' and not arg.strip(' \t') else call_value(arg, symbols)
             if not is_text(operand):
                 raise Invalid('expected-string')
             kind = {'SETFONT': 'set-font', 'PRINTS': 'print-string', 'PRINTSL': 'print-string-line',

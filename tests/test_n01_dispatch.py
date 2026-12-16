@@ -306,3 +306,43 @@ class DispatchTests(unittest.TestCase):
             main.write_bytes(script.replace(b'RETURNF 1\n@BadTone', b'UNKNOWN\n@BadTone'))
             failed = build().files[main.name]
             self.assertEqual((failed[5].issues[0].code, failed[5].issues[0].via), ('callee', (main.name, 7)))
+
+    def test_suffix_dispatch_projects_rejected_and_nested_calls(self):
+        from tools.n01.domains import method_domains
+
+        raw = (b'@Route(ARGS)\nTRYCCALLFORM Open%ARGS%Now\nCALLF RelayTap(, "gate", ARGS)\n'
+               b'CATCH\nRETURN 0\nENDCATCH\n@OpenPineNow\nRETURN 1\n'
+               b'@WrapTap\n#FUNCTION\nCALLF SinkPair(8, RelayTap(ARG, "draw", "Blue", "x"))\n'
+               b'LOCAL = RelayTap(, "draw", ShadeKey(ARGS), ARGS)\nRETURNF LOCAL\n'
+               b'@SinkPair(ARG, ARG:1)\n#FUNCTION\nRETURNF ARG\n'
+               b'@ShadeKey(ARGS)\n#FUNCTIONS\nSELECTCASE ARGS\nCASE "sun"\nRETURNF "Amber"\nENDSELECT\nTHROW missing\n'
+               b'@Refused\nUNKNOWN\nLOCAL = RelayTap(ARG, "draw", "Rose", ARGS)\n'
+               b'@RelayTap(ARG, BranchKey, StemKey, ExtraKey)\n#FUNCTION\n#DIMS BranchKey\n#DIMS StemKey\n#DIMS ExtraKey\n'
+               b'#DIM NestLevel\n#DIMS ScratchRows, 6\n#DIMS SummaryRow\nSELECTCASE BranchKey\n'
+               b'CASE "gate"\nCALLFORMF %StemKey%Tap(ARG, BranchKey)\nCASE "draw"\nNestLevel += 1\n'
+               b'ScratchRows:NestLevel = %StemKey%{NestLevel}:%BranchKey%\n'
+               b'CALLFORMF %StemKey%Tap(ARG, ExtraKey, ScratchRows:NestLevel)\n'
+               b'SummaryRow = %ScratchRows:NestLevel%\nScratchRows:NestLevel =\nNestLevel -= 1\n'
+               b'RETURNF FinishRow(SummaryRow)\nENDSELECT\nRETURNF 0\n@FinishRow(ARGS)\n#FUNCTION\nRETURNF 1\n'
+               b'@PineTap(ARG, ARGS)\n#FUNCTION\nRETURNF 0\n@BlueTap(ARG, ARGS, ARGS:1)\n#FUNCTION\nRETURNF 0\n'
+               b'@AmberTap(ARG, ARGS, ARGS:1)\n#FUNCTION\nRETURNF 1\n@RoseTap(ARG, ARGS, ARGS:1)\n#FUNCTION\nUNKNOWN\n'
+               b'@BadTap(ARGS)\n#FUNCTION\nRETURNF 0')
+        package = PackageNames()
+        builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()), text_methods=frozenset(package.strings))
+
+        def parse(data):
+            return {'tap.erb': lower(data, author=False, aliases={}, symbols=symbols)}
+
+        files, sources = parse(raw), {'tap.erb': raw}
+        self.assertEqual(method_domains(files, sources, package), {
+            ('relaytap', 2): {'PineTap'}, ('relaytap', 6): {'AmberTap', 'BlueTap', 'RoseTap'}})
+        linked = bind(files, package=package, sources=sources)['tap.erb']
+        self.assertEqual(linked[5].issues, files['tap.erb'][5].issues)
+        self.assertEqual((linked[6].issues[0].code, linked[6].issues[0].via), ('callee', ('tap.erb', 11)))
+        self.assertEqual(linked[2].issues[0].via, ('tap.erb', 6))
+        for old, new in ((b'"Rose", ARGS', b'ARGS, ARGS'), (b'"Rose", ARGS', b'"Relay", ARGS'),
+                         (b'NestLevel += 1', b'StemKey = Blue'), (b'NestLevel += 1', b'NestLevel += FinishRow(ARGS)'),
+                         (b'8, RelayTap', b'RelayTap(1, "draw", "Blue", "x"), RelayTap')):
+            changed = raw.replace(old, new)
+            self.assertFalse(method_domains(parse(changed), {'tap.erb': changed}, package), new)

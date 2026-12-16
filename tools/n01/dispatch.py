@@ -1,9 +1,68 @@
 """Conservative CALLFORMF filtering against original package spellings."""
 from __future__ import annotations
 
-from .compiler import Unit
-from .terms import (Builtin, Choice, ConditionalText, Draw, Expr, Format, GetNum, Literal,
-                    Method, RandomIndex, Slot, StyleRead, is_text)
+import re
+
+from .compiler import ASSIGN, Unit
+from .terms import (NAME, QUOTED, Builtin, Choice, ConditionalText, Draw, Expr, Format,
+                    GetNum, Invalid, Literal, Method, RandomIndex, Slot, StyleRead,
+                    Unsupported, arguments, is_text, strip_comment)
+
+
+def rejected_literal_entries(raw: bytes, unit: Unit, stop: int, key: str, selector: int,
+                             prefix: int, arity: int) -> tuple[tuple[int, Method], ...] | None:
+    """Recover only literal routing evidence from otherwise rejected ERB units.
+
+    This is not a call to link or emit. Non-routing arguments remain unknown,
+    and the original rejection is untouched. The caller must reconcile all
+    occurrences against the independent whole-snapshot inventory.
+    """
+    if (not unit.issues or not 0 <= unit.header.start <= unit.header.stop <= stop <= len(raw)
+            or not key or not 0 <= selector < arity <= 256 or not 0 <= prefix < arity or selector == prefix):
+        return None
+    try:
+        body = raw[unit.header.start:stop].decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    if key not in body.casefold():
+        return ()
+    token = re.compile(r'(?<!\w)' + re.escape(key) + r'(?!\w)')
+    entries = []
+    joined = False
+    for line, physical in enumerate(body.split('\n'), unit.header.line):
+        row = physical.removesuffix('\r').strip(' \t')
+        if row in ('{', '}'):
+            joined = row == '{'
+            continue
+        if not token.search(row.casefold()):
+            continue
+        if not joined and row.startswith(';') and not row.startswith((';#;', ';!;')):
+            continue
+        if joined or any(mark in row for mark in ('[[', ';#;', ';!;', '\x00', '\r')):
+            return None
+        assignment = ASSIGN.fullmatch(strip_comment(row).rstrip(' \t'))
+        if not assignment or assignment[2] != '=':
+            return None
+        rhs = assignment[3].lstrip(' \t')
+        name = NAME.match(rhs)
+        if not name or name[0].casefold() != key:
+            return None
+        tail = rhs[name.end():].lstrip(' \t')
+        if not tail.startswith('('):
+            return None
+        try:
+            fields = arguments(tail)
+        except (Invalid, Unsupported):
+            return None
+        if len(fields) != arity:
+            return None
+        projected = [None] * arity
+        for index in (selector, prefix):
+            if not QUOTED.fullmatch(fields[index]):
+                return None
+            projected[index] = Literal(fields[index][1:-1])
+        entries.append((line, Method(key, tuple(projected))))
+    return tuple(entries)
 
 
 def normal_text_outputs(unit: Unit) -> frozenset[str] | None:

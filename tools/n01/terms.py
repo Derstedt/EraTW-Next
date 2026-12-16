@@ -692,6 +692,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if tokens[pos] != ',':
                             break
                         pos += 1
+                        # ReduceArguments checks ')' before parsing another term.
+                        # A single trailing separator is not another omitted value.
+                        if (symbols.native and tokens[pos] == ')' and actual[-1] is not None
+                                and (not pure or token == 'GROUPMATCH')):
+                            break
                 if tokens[pos] != ')':
                     raise Invalid('method-arguments')
                 pos += 1
