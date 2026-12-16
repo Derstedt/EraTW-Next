@@ -5,7 +5,7 @@ from tools.n01.batch import Build, Profile, bind
 from tools.n01.compiler import _form_method, lower
 from tools.n01.dispatch import may_name
 from tools.n01.symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
-from tools.n01.terms import Format, Slot
+from tools.n01.terms import Format, Slot, calls
 
 
 class DispatchTests(unittest.TestCase):
@@ -149,3 +149,62 @@ class DispatchTests(unittest.TestCase):
         # The only use of PickOwner is the destination of an AddConst update.
         failed = bind({'notes.erb': units[:2] + units[3:]}, package=package)['notes.erb']
         self.assertEqual([u.issues[0].code for u in failed[:2]], ['callee', 'unresolved-call'])
+
+    def test_print_values_in_debug_case_round_trip(self):
+        raw = (b'@Entry\nCALL Rhythm\n@Rhythm\nSELECTCASE ARG\nCASE 2\n;#; CALLF CueText()\n'
+               b'PRINTV "cue," + CueText(), 1 + BeatTick() * 2, BeatTick(3)\n'
+               b'PRINTVL ARGS + "!", ARG + 2\nPRINTVW "done"\nENDSELECT\n'
+               b'@CueText(ARGS = "go")\n#FUNCTIONS\nRETURNF ARGS\n'
+               b'@BeatTick(ARG = 4)\n#FUNCTION\nFLAG:3 += 1\nRETURNF ARG')
+        package = PackageNames()
+        builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()), text_methods=frozenset(package.strings))
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse([u.issues for u in units if u.issues])
+        linked = bind({'beat.erb': units}, package=package)
+        ops = linked['beat.erb'][1].ops
+        self.assertEqual([op.kind for op in ops], ['select', 'case', 'debug-if', 'call-method', 'debug-end',
+                                                   'print-values', 'print-values-line', 'print-values-wait', 'end-select'])
+        self.assertEqual([c.name for c in calls(ops[5].value)], ['cuetext', 'beattick', 'beattick'])
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('beat.erb')
+        self.assertIn('取值 2\n调试开始\n执行方法 cuetext("go")\n调试结束\n'
+                      '逐项输出 ("cue," + cuetext("go")), (1 + (beattick(4) * 2)), beattick(3)\n'
+                      '逐项输出行 (ARGS:0 + "!"), (ARG:0 + 2)\n逐项输出等待 "done"\n结束选择\n', draft)
+
+        # A failed method used only by PRINTV still blocks both callers.
+        broken = lower(b'@BeatTick(ARG = 4)\n#FUNCTION\nUNKNOWN', author=False, aliases={}, symbols=symbols)
+        failed = bind({'beat.erb': units[:-1] + broken}, package=package)['beat.erb']
+        self.assertEqual([(u.issues[0].code, u.issues[0].via) for u in failed[:2]],
+                         [('callee', ('beat.erb', 1)), ('callee', ('beat.erb', 3))])
+
+    def test_required_callform_guards_and_edges(self):
+        raw = (b'@Entry\nCALL Route\n@Route\nCALLFORM Pier{MarkId()}(MarkId(7))\n'
+               b'@Pier1(ARG)\nWAIT\n@MarkId(ARG = 1)\n#FUNCTION\nRETURNF ARG\n')
+        package = PackageNames()
+        builtin_conflicts(raw, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()))
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        linked = bind({'pier.erb': units}, package=package)
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('pier.erb')
+        self.assertIn('插值调用 Pier{markid(1)}(markid(7))', draft)
+        # A second possible target must be checked even with one valid target.
+        builtin_conflicts(b'@Pier2(ARG)\nWAIT', package, erb=True)
+        partial = bind({'pier.erb': units}, package=package)['pier.erb']
+        self.assertEqual(partial[1].issues[0].code, 'dynamic-coverage')
+        broken = lower(b'@Pier2(ARG)\nUNKNOWN', author=False, aliases={}, symbols=symbols)
+        failed = bind({'pier.erb': units + broken}, package=package)['pier.erb']
+        self.assertEqual([u.issues[0].code for u in failed[:2]], ['callee', 'callee'])
+        builtin_conflicts(b'@pier2(ARG)\nRETURN 0', package, erb=True)
+        clash = lower(b'@Pier2(ARG)\nWAIT\n@pier2(ARG)\nRETURN 0', author=False, aliases={}, symbols=symbols)
+        ambiguous = bind({'pier.erb': units + clash}, package=package)['pier.erb']
+        self.assertEqual(ambiguous[1].issues[0].code, 'dynamic-coverage')
+
+        for prefix in ('COM', 'COM_ABLE', 'ABLUP'):
+            raw = (f'@Required\nCALLFORM {prefix}{{ARG}}(1)\n@Optional\nTRYCALLFORM {prefix}{{ARG}}(1)\n'
+                   f'TRYCALLFORM Absent{{ARG}}(1)\n@{prefix}1(ARG)\nWAIT').encode()
+            package = PackageNames()
+            builtin_conflicts(raw, package, erb=True)
+            units = lower(raw, author=False, aliases={}, symbols=Symbols(native=True))
+            required, optional, target = bind({'system.erb': units}, package=package)['system.erb']
+            self.assertEqual(required.issues[0].code, 'dispatch', prefix)
+            self.assertFalse(optional.issues or target.issues, prefix)

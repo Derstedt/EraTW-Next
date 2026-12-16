@@ -10,13 +10,13 @@ from typing import NamedTuple
 from .symbols import BUILTINS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end,
+                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end, _unquote,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 28
-COMPILER = 'n01.39'
+IR_VERSION = 29
+COMPILER = 'n01.40'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -100,7 +100,7 @@ CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
 
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | tuple[Slot, str] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | tuple[Slot, str] | tuple[Operand, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -139,6 +139,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '占位': 'PLACEHOLDER', '前跳': 'FORWARD', '执行方法': 'CALLF', '清空整列': 'CLEAR_TEXT', '恢复字色': 'RESETCOLOR',
           '局部容量': '#LOCALSIZE', '局部字符串容量': '#LOCALSSIZE', '设置字体': 'SETFONT',
           '输出字符串': 'PRINTS', '输出字符串行': 'PRINTSL', '输出字符串等待': 'PRINTSW',
+          '逐项输出': 'PRINTV', '逐项输出行': 'PRINTVL', '逐项输出等待': 'PRINTVW',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
           '当': 'WHILE', '结束当': 'WEND', '执行': 'DO', '循环若': 'LOOP',
           '跳出': 'BREAK', '继续循环': 'CONTINUE', '转入': 'JUMP', '自然结束': 'FALLTHROUGH',
@@ -167,9 +168,10 @@ FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
 FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
 DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
+VALUE_OUTPUT = {'PRINTV': 'print-values', 'PRINTVL': 'print-values-line', 'PRINTVW': 'print-values-wait'}
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
-PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys()
+PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
                     | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
 OUTPUT_WORDS.update({'debug-format-line': '调试插值行', 'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
@@ -179,7 +181,7 @@ AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘'
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
-AUTHOR.update({'插值执行方法': 'CALLFORMF', '移除数组段': 'ARRAYREMOVE', '抛错': 'THROW',
+AUTHOR.update({'插值调用': 'CALLFORM', '插值执行方法': 'CALLFORMF', '移除数组段': 'ARRAYREMOVE', '抛错': 'THROW',
                '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
                '捕获插值调用': 'TRYCCALLFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
 # Only a literal identifier with optional constant, unpadded interpolation.
@@ -414,6 +416,57 @@ def call_value(item: str, symbols: Symbols) -> Operand:
             formatted(body, symbols)  # Reuse the triple-symbol policy; QUOTED already excludes escapes.
             return Literal(body)
     return expression(item, symbols, actual=True)
+
+
+def _print_values(arg: str, symbols: Symbols) -> tuple[Operand, ...]:
+    # AnalyzePrintV: an apostrophe starts a string ending at the next unescaped
+    # comma or EOL. In particular, semicolons and trailing spaces are data.
+    values: list[Operand] = []
+    pos = 0
+    while pos < len(arg):
+        if arg[pos] in ' \t\u3000':
+            pos += 1
+            continue
+        if arg[pos] == ';':
+            if arg.startswith((';#;', ';!;'), pos):
+                raise Unsupported('conditional-comment')
+            break
+        if len(values) >= 256:
+            raise Invalid('arity')
+        start = pos
+        if arg[pos] == "'":
+            pos += 1
+            while pos < len(arg) and arg[pos] != ',':
+                pos += 2 if arg[pos] == '\\' else 1
+            if pos > len(arg):
+                raise Invalid('trailing-escape')
+            # Supply the missing closing delimiter only for ReadString decoding.
+            values.append(Literal(_unquote(arg[start:pos] + "'")))
+        else:
+            depth = 0
+            while pos < len(arg):
+                if arg.startswith(('"', '@"', r'\@'), pos):
+                    pos = _quoted_end(arg, pos)
+                    continue
+                ch = arg[pos]
+                if ch == ';' or (not depth and ch == ','):
+                    break
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    depth -= 1
+                    if depth < 0:
+                        raise Invalid('parentheses')
+                pos += 1
+            if depth or pos == start:
+                raise Invalid('argument-boundary')
+            values.append(call_value(arg[start:pos].rstrip(' \t\u3000'), symbols))
+        # ReduceArguments consumes one final separator, never an interior hole.
+        if pos < len(arg) and arg[pos] == ',':
+            pos += 1
+    if not values:
+        raise Invalid('arity')
+    return tuple(values)
 
 
 def _form_parts(arg: str, symbols: Symbols) -> tuple[Format, str]:
@@ -1079,7 +1132,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         ops.clear()
         errors.clear()
 
-    def statement(line: str, at: Span) -> None:
+    def statement(line: str, at: Span, *, debug_call: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
@@ -1199,7 +1252,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if single or arg.strip() or transfer:
                 raise Invalid('debug-boundary')
             if key == '[IF_DEBUG]':
-                if blocks:
+                # Only the guarded CALLF shorthand and its editable draft may
+                # open a guard directly in an active, top-level SELECT arm.
+                if blocks and not ((debug_call or author) and len(blocks) == 1
+                                   and top.kind == 'select' and top.has_case):
                     raise Invalid('debug-boundary')
                 blocks.append(Block('debug', at))
                 kind = 'debug-if'
@@ -1210,6 +1266,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 kind = 'debug-end'
             if not errors:
                 ops.append(Op(kind, None, at))
+            return
+        if symbols.native and key in VALUE_OUTPUT:
+            if method and key == 'PRINTVW':
+                raise Invalid('unsafe-method')
+            if not errors:
+                ops.append(Op(VALUE_OUTPUT[key], _print_values(arg, symbols), at))
             return
         if symbols.native and key in DATA_OUTPUT:
             if method or single:
@@ -1299,13 +1361,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if key in FORM_TRANSFERS or catching:
             fixed = None if author or catching else fixed_target(arg)
             if not fixed:
-                if symbols.native and (key == 'TRYCALLFORM' or catching) and arg:
+                if symbols.native and (key in ('CALLFORM', 'TRYCALLFORM') or catching) and arg:
                     try:
                         form, tail = _form_parts(arg, symbols)
                     except Unsupported:
                         form = None
                     if form is not None:
                         kind = 'try-catch-form' if catching else 'try-form'
+                        if key == 'CALLFORM':
+                            # Ordinary calls must resolve. Only a literal name prefix
+                            # and one dynamic integer suffix enter the candidate check.
+                            parts = form.fragments
+                            if (not tail or len(parts) != 2 or not isinstance(parts[0], str)
+                                    or not NAME.fullmatch(parts[0]) or not arg.startswith(parts[0] + '{')
+                                    or is_text(parts[1])):
+                                raise Unsupported('dynamic')
+                            kind = 'call-form'
                         value = form
                         if tail:
                             items = arguments(tail)
@@ -1691,13 +1762,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not author:
             # A complete debug-only CALLF is a guarded statement, not a comment.
             # Reuse the existing block checks and keep the original byte span.
-            if (symbols.native and name and not skip and not data_block and not blocks and not single
+            if (symbols.native and name and not skip and not data_block and not single
                     and not transfer and line.startswith(';#;')
                     and re.match(r';#;[ \t]*CALLF[ \t]+', line, re.I | re.ASCII)
                     and ';' not in line[3:] and '[[' not in line):
                 pure_body = False
                 try:
-                    statement('[IF_DEBUG]', at)
+                    statement('[IF_DEBUG]', at, debug_call=True)
                     try:
                         statement(line[3:].strip(' \t'), at)
                     finally:
@@ -1715,7 +1786,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
             if (command not in TEXT and command != 'DRAWLINEFORM'
-                    and not (symbols.native and (command == 'THROW' or command in FORM_OUTPUT))
+                    and not (symbols.native and (command == 'THROW' or command in FORM_OUTPUT or command in VALUE_OUTPUT))
                     and not (data_block and command in ('DATA', 'DATAFORM'))
                     and not (text_set and text_set[3] == '=')):
                 if ';' in command and command.partition(';')[0] in PRINT_SEPARATORS:

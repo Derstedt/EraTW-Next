@@ -184,6 +184,8 @@ class Build:
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
+        value_words = {'print-values': '逐项输出', 'print-values-line': '逐项输出行',
+                       'print-values-wait': '逐项输出等待'}
         terms = {'redraw': '重绘', 'skip-display': '跳过显示', 'set-font': '设置字体',
                  'print-string': '输出字符串', 'print-string-line': '输出字符串行',
                  'print-string-wait': '输出字符串等待', 'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
@@ -215,7 +217,10 @@ class Build:
                     lines.append(f'私有 {mode} {decl.name}, {decl.size}{suffix}')
             for i, op in enumerate(unit.ops):
                 value = op.value
-                if op.kind in DEFAULT_OUTPUT:
+                if op.kind in value_words:
+                    # Preserve operand boundaries, order and repeated calls in one instruction.
+                    lines.append(value_words[op.kind] + ' ' + ', '.join(map(render, value)))
+                elif op.kind in DEFAULT_OUTPUT:
                     plain, formatted = DEFAULT_OUTPUT[op.kind]
                     if isinstance(value, Format):
                         lines.append(f'{formatted} {value.render()}')
@@ -242,8 +247,8 @@ class Build:
                     word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
                     lines.append(word + ' ' + value.render())
                 elif isinstance(value, (FormMethod, FormCall)):
-                    word = {'call-form-method': '插值执行方法', 'try-form-args': '尝试插值调用',
-                            'try-catch-form-args': '捕获插值调用'}[op.kind]
+                    word = {'call-form-method': '插值执行方法', 'call-form-args': '插值调用',
+                            'try-form-args': '尝试插值调用', 'try-catch-form-args': '捕获插值调用'}[op.kind]
                     args = ', '.join(map(render, value.args))
                     lines.append(f'{word} {value.form.render()}({args})')
                 elif isinstance(value, RemoveArray):
@@ -568,9 +573,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # and ordinal spelling checks. The form's value domain is site-local.
             candidates = tuple(name for name, spelling in exact_templates[exact]
                                if may_name(form, spelling))
-            if not candidates:
-                fail(loc, Issue('unresolved-call', op.at))
-                return
+        elif op.kind == 'call-form-args':
+            # Procedure lookup folds case; only the integer suffix is site-specific.
+            # A digit run such as 01 is not evidence that the call can resolve.
+            folded = Format((template[0], form.fragments[1]))
+            candidates = tuple(name for name in candidates if may_name(folded, name.upper()))
+        # Only TRY forms allow a genuinely empty, fully scanned candidate set.
+        if not candidates and (method or op.kind == 'call-form-args'):
+            fail(loc, Issue('unresolved-call', op.at))
+            return
         for name in candidates:
             targets = names.get(name, ())
             if (package.labels[name] != 1 and name not in equivalent) or len(targets) != 1:
@@ -578,7 +589,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 return
             dest, i = targets[0]
             target = files[dest][i]
-            if name in EVENTS or bool(target.method) != method:
+            if (name in EVENTS or bool(target.method) != method
+                    or (op.kind == 'call-form-args' and (name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)))):
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
                 return
             # All accepted parameters are fixed by-value and have defaults.
@@ -604,7 +616,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             tails = {}
             for op in unit.ops:
                 if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
-                               'call-form-method'):
+                               'call-form-args', 'call-form-method'):
                     link_form(loc, op)
                 # A character update binds its cell before its RHS. Visit each
                 # operand once, including methods nested in destination indices.

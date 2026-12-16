@@ -59,8 +59,8 @@ def _header_code(line: str) -> str:
 _ALIAS = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*([^\W\d]\w*)')
 
 
-# Only native decimal literals may extend the normal spelling with non-ASCII
-# punctuation or math symbols. No normalization, aliases or expression parsing.
+# Only native decimal literals may extend the normal spelling with the
+# approved symbol classes below. No normalization, aliases or expressions.
 _SYMBOL_DECIMAL = re.compile(r'#DIM[ \t]+CONST[ \t]+(' + _IDENTIFIER.pattern + r')[ \t]*=[ \t]*(0|[1-9][0-9]{0,18})')
 
 
@@ -68,8 +68,14 @@ def _symbol_name(name: str) -> bool:
     if len(name) > 512 or name[0].isdigit() or name.startswith('_'):
         return False
     symbol = False
-    for ch in name:
-        if not ch.isascii() and unicodedata.category(ch) in ('Po', 'Sm'):
+    for i, ch in enumerate(name):
+        # ff3ce7e ReadSingleIdentifier: U+200B is part of the exact token, not
+        # whitespace. Accept it only inside a word; never strip it or allow all Cf.
+        if ch == '\u200b':
+            if not (0 < i < len(name) - 1 and name[i-1].isalnum() and name[i+1].isalnum()):
+                return False
+            symbol = True
+        elif not ch.isascii() and unicodedata.category(ch) in ('Po', 'Sm'):
             symbol = True
         elif not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]', ch) or not ch.isalnum() and ch != '_':
             return False

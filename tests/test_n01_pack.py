@@ -18,6 +18,69 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0140_print_values_and_debug_cases(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'harbor.erb'
+        probe = '\n@HarborProbe(ARG, ARG:1=2)\n#FUNCTION\nRETURNF ARG + ARG:1'
+        script = ('@SYSTEM_TITLE\nSELECTCASE ARGS\nCASE "east"\n ;#; CALLF HarborProbe(1)\n'
+                  "SIF ARG\nPRINTVW ' tide\\,;, ABL:1, ' / , ABL:PLAYER:2 * 3, 'end  \n"
+                  'CASE "west"\n\t;#; CALLF HarborProbe(2)\nPRINTV CFLAG:0:2\n'
+                  'PRINTVL "x,;\\t", HarborProbe(3, 4), "", ; tail\nENDSELECT')
+        entry.write_bytes((script + probe).encode())
+        ops = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+        guard = ['debug-if', 'call-method', 'debug-end']
+        self.assertEqual([o['kind'] for o in ops], ['select', 'case', *guard, 'if', 'print-values-wait', 'end',
+                         'case', *guard, 'print-values', 'print-values-line', 'end-select'])
+        values = ops[6]['value']
+        self.assertEqual([v['text'] for v in values[::2]], [' tide,;', ' / ', 'end  '])
+        self.assertEqual((values[1]['indices'], values[3]['op']), (['TARGET', 1], '*'))
+        self.assertEqual([v.get('text', v.get('args')) for v in ops[13]['value']], ['x,;\t', [3, 4], ''])
+        story = Session().build(source, profile).draft(entry.name)
+        (draft / 'harbor.story').write_text(story, encoding='utf-8')
+        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual([(o['kind'], o['value']) for o in ops], [(o['kind'], o['value']) for o in other])
+        debug = ';#; CALLF HarborProbe(1)'
+        for bad in ('PRINTV', 'PRINTV ,1', 'PRINTVL 1,,2', 'PRINTV 1,,', "PRINTV 'tail\\", 'PRINTV "open',
+                    'PRINTV ' + '1,' * 257, 'PRINTV 1 ;#; ,2', 'SELECTCASE ARG\n' + debug + '\nENDSELECT',
+                    'SELECTCASE ARG\nCASE 1\nSIF ARG\n' + debug + '\nWAIT\nENDSELECT',
+                    'SELECTCASE ARG\nCASE 1\nIF ARG\n' + debug + '\nENDIF\nENDSELECT'):
+            entry.write_bytes(('@SYSTEM_TITLE\n' + bad + probe).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
+    def test_n0140_required_call_form(self):
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        profile = Profile.native_rules()
+        entry = source / 'ferry.erb'
+        call = '@SYSTEM_TITLE\nCALLFORM Ferry{ARG}, LOCAL, "x,y"\n'
+        targets = '@Ferry1(ARG,ARGS)\nWAIT\n@Ferry2(ARG,ARGS)\nRETURN 1'
+        entry.write_bytes((call + targets).encode())
+        op, = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+        self.assertEqual((op['kind'], op['value']['type']), ('call-form-args', 'FormCall'))
+        self.assertEqual(op['value']['args'], [dict(type='Slot', bank='LOCAL', indices=[0]),
+                                              dict(type='Literal', text='x,y')])
+        story = Session().build(source, profile).draft(entry.name)
+        self.assertIn('插值调用 Ferry{ARG:0}', story)
+        (draft / 'ferry.story').write_text(story, encoding='utf-8')
+        other, = json.loads(compile_pack(draft, drafts=True, profile=profile))['units'][0]['ops']
+        self.assertEqual((other['kind'], other['value']), (op['kind'], op['value']))
+        for body, error in (('', 'unresolved-call'), ('@Ferry01(ARG,ARGS)\nWAIT', 'unresolved-call'),
+                            ('@Ferry9223372036854775808(ARG,ARGS)\nWAIT', 'unresolved-call'),
+                            (targets.replace('Ferry2(ARG,ARGS)', 'Ferry2(ARG)'), 'arity'),
+                            (targets.replace('Ferry2(ARG,ARGS)', 'Ferry2(ARG,ARG:1)'), 'argument-type')):
+            entry.write_bytes((call + body).encode())
+            with self.assertRaisesRegex(ValueError, error):
+                compile_pack(source, profile=profile)
+        for bad in ('Ferry{ARG}', 'Ferry{ARG}()', 'Ferry%ARGS%,1', '{ARG},1', 'Ferry{ARG}{LOCAL},1'):
+            entry.write_bytes(('@SYSTEM_TITLE\nCALLFORM ' + bad + '\n' + targets).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(source, profile=profile)
+
     def test_n0139_bound_character_axes(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -189,7 +252,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.39', 28))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.40', 29))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -422,7 +485,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.39', 28))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.40', 29))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -546,7 +609,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.39', 28))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.40', 29))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -590,7 +653,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.39', 28))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.40', 29))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1118,7 +1181,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.39', 28))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.40', 29))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

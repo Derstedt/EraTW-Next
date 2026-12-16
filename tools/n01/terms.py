@@ -665,8 +665,17 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 actual = []
                 if tokens[pos] != ')':
                     while True:
-                        if (tokens[pos] == ',' and symbols.native
-                                and (not pure or (token == 'FINDELEMENT' and len(actual) == 3))):
+                        if tokens[pos] == ',' and pure and token == 'FINDELEMENT':
+                            # ff3ce7e FindElementMethod: missing start is exactly zero;
+                            # missing end reads the live length. Only accept the pair
+                            # of omissions or the existing end hole before arg five.
+                            if len(actual) == 2 and tokens[pos + 1] == ',':
+                                actual.append(0)
+                            elif len(actual) == 3:
+                                actual.append(None)
+                            else:
+                                raise Invalid('builtin-arguments')
+                        elif tokens[pos] == ',' and symbols.native and not pure:
                             actual.append(None)
                         else:
                             actual.append(parse(1))

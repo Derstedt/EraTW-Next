@@ -54,13 +54,16 @@ class IdentifierTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             header = root / 'flags.erh'
-            raw = '#DIM CONST 岸・北 = 7\n#DIM CONST 岸×南 = 9'
+            raw = ('#DIM CONST 岸・北 = 7\n#DIM CONST 岸×南 = 9\n'
+                   '#DIM CONST 海\u200b岸\u200b线 = 3\n#DIM CONST 海岸线 = 5')
             header.write_bytes(raw.encode())
-            (root / 'probe.erb').write_bytes('@Probe\nSELECTCASE ARG\nCASE 岸・北, 岸×南\nRETURN 1\nENDSELECT'.encode())
+            (root / 'probe.erb').write_bytes(('@Probe\nSELECTCASE ARG\nCASE 岸・北, 岸×南\nRETURN 1\n'
+                                              'CASE 海\u200b岸\u200b线\nRETURN GROUPMATCH(ARG, 海岸线, 海\u200b岸\u200b线)\nENDSELECT').encode())
             session = Session()
             profile = Profile.native_rules()
             build = session.build(root, profile=profile, native=True)
             self.assertIn('取值 7, 9', build.draft('probe.erb'))
+            self.assertIn('取值 3\n返回 GROUPMATCH(ARG:0, 5, 3)', build.draft('probe.erb'))
             self.assertEqual(build.symbols.constants['岸×南'], ('flags.erh', 2, 9))
             for word in ('岸', '南', '岸·北', '岸×南端'):
                 self.assertIsNone(build.symbols.constant(word))

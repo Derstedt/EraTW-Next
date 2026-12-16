@@ -107,6 +107,9 @@ class NativeFormatTests(unittest.TestCase):
                               builtins=build.symbols.builtins)
             explicit = expression('FINDELEMENT(Petals, ARGS, 1, 0, 1)', symbols)
             self.assertEqual(expression(render(explicit), symbols).args[3], 0)
+            omitted = expression('FINDELEMENT(Petals, ESCAPE(ARGS),,,1)', symbols)
+            self.assertEqual(omitted.args[2:], (0, None, 1))
+            self.assertEqual(expression(render(omitted), symbols), omitted)
             for bad in ('FINDELEMENT(Petals:1, ARGS)', 'FINDELEMENT(Petals, 1)',
                         'FINDELEMENT(Petals, ARGS,, 3, 1)', 'FINDELEMENT(Petals, ARGS, 1,,)',
                         'FINDELEMENT(Petals, ARGS, 1,, ARGS)', 'FINDELEMENT(Petals, ARGS, 1,, 1, 0)',
