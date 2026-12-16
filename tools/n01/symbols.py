@@ -207,7 +207,7 @@ PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TO
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
                           'FINDCHARA CMATCH NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH '
-                          'CSVABL CSVBASE CSVCFLAG CSVCALLNAME ESCAPE MONEYSTR TOFULL'.split())
+                          'CSVABL CSVBASE CSVCFLAG CSVCALLNAME EXISTCSV ESCAPE MONEYSTR TOFULL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
@@ -273,14 +273,25 @@ class PackageNames:
                          and k.upper() not in HOST_FUNCTIONS and k.upper() not in reserved)
 
 
-def _without_disabled(lines: list[str]) -> list[str]:
+def _without_disabled(lines: list[str], numeric_renames: dict[str, str] | None = None) -> list[str]:
     """Only erase balanced, unconditional ERB skip blocks from the declaration scan."""
     active = []
     skip = joined = False
     conditional = 0
     for raw in lines:
         line = raw.strip(' \t')
-        if line.startswith(('[[', ';!;', ';#;')) or (line != line.lstrip() and line.lstrip().startswith(('[', '{', '}'))):
+        if line.startswith('[['):
+            # Rename precedes joining. A proven nonempty decimal prefix cannot
+            # open a directive, a label or a brace-only line. This is a scan
+            # view only: preserve the original bytes and lower() diagnostics.
+            if not numeric_renames or skip or conditional or ';!;' in line or ';#;' in line:
+                return lines
+            line = re.sub(r'\[\[([^\[\]]+)\]\]', lambda m: numeric_renames.get(m[1], m[0]), line)
+            if '[[' in line or ']]' in line or not re.match(r'[0-9]', line):
+                return lines
+            # A continuation stays inside its current join, even for a bare key.
+            raw = line
+        if line.startswith((';!;', ';#;')) or (line != line.lstrip() and line.lstrip().startswith(('[', '{', '}'))):
             return lines
         if line.startswith('['):
             marker = _header_code(line).rstrip(' \t')
@@ -311,7 +322,8 @@ def _without_disabled(lines: list[str]) -> list[str]:
     return lines if skip or joined or conditional else active
 
 
-def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: bool = False) -> set[str] | frozenset[str]:
+def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: bool = False,
+                      numeric_renames: dict[str, str] | None = None) -> set[str] | frozenset[str]:
     """Detect shadows before lowering, including declarations in rejected units."""
     def unknown():
         if package is not None:
@@ -331,7 +343,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
     # brace-only block joins physical lines with spaces, not identifier splices.
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
     if package is not None and erb and '[SKIPSTART]' in text:
-        lines = _without_disabled(lines)
+        lines = _without_disabled(lines, numeric_renames)
     for physical in lines:
         line = physical.strip()
         if not line:

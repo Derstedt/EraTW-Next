@@ -59,8 +59,16 @@ def method_candidates(package: PackageNames, symbols: Symbols, sources):
         if len(sites) != package.labels[key] or len({p.casefold() for p, _, _ in sites}) != len(sites):
             continue
         # No whitespace, comment, trailing-newline or encoding normalization.
-        if len({sources[p][start:stop] for p, start, stop in sites}) == 1:
-            grants[key] = tuple(sites)
+        blocks = {sources[p][start:stop] for p, start, stop in sites}
+        if len(blocks) != 1:
+            continue
+        # Reject obvious stateful declarations before their names can affect
+        # parsing in other sources. Full eligibility is still checked on IR.
+        block, = blocks
+        if re.search(r'^[ \t]*(?:(?:#DIM|私有)[ \t]|(?:#LOCALS?SIZE|局部(?:字符串)?容量)[ \t]+(?!1\b)[0-9])',
+                     block.decode('utf-8'), re.MULTILINE | re.IGNORECASE | re.ASCII):
+            continue
+        grants[key] = tuple(sites)
     return grants
 
 

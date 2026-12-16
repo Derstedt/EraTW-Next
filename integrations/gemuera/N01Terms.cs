@@ -185,7 +185,7 @@ namespace MinorShift.Emuera.GameProc
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "MATCH",
-            "FINDCHARA", "CMATCH", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
+            "FINDCHARA", "CMATCH", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
         private IOperandTerm GetNum(J x)
@@ -209,7 +209,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
-            Require(name != "GETNUM" && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
+            Require(name is not ("GETNUM" or "RAND") && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
             bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY";
             var raw = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1);
             // Only FINDELEMENT(array, match, start, , exact) may omit an operand. The
@@ -222,6 +222,7 @@ namespace MinorShift.Emuera.GameProc
                 "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
+                "EXISTCSV" => args.Length == 1 && args[0].IsInteger,
                 "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
@@ -281,6 +282,21 @@ namespace MinorShift.Emuera.GameProc
                 case "Method": case "TextMethod":
                     var (label, actuals) = Bind(x, x.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
                     return UserDefinedMethodTerm.Create(label, actuals, out _) ?? throw Reject("method binding");
+                case "RandomRange":
+                    Typed(x, "RandomRange", "low", "high");
+                    Require(!Config.CompatiRAND && nativeBuiltins.Contains("RAND"), "random policy");
+                    int low = Number(x.GetProperty("low"), 1);
+                    J highValue = x.GetProperty("high");
+                    var high = Integer(highValue);
+                    Require(high is not SingleTerm fixedHigh || fixedHigh.Int > low, "random interval");
+                    if (highValue.ValueKind == JsonValueKind.Object && highValue.GetProperty("type").ValueEquals("Expr"))
+                        Require(!highValue.GetProperty("op").ValueEquals("-") || highValue.GetProperty("args").GetArrayLength() != 1,
+                                "random bound");
+                    // RandMethod evaluates high once, checks the live interval, then draws once.
+                    var range = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "RAND",
+                        new IOperandTerm[] { new SingleTerm(low), high }, false);
+                    Require(range is FunctionMethodTerm && range.IsInteger, "random builtin");
+                    return range;
                 case "RandomIndex":
                     Typed(x, "RandomIndex", "bound");
                     var upper = Integer(x.GetProperty("bound"));

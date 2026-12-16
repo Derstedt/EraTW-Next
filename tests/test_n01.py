@@ -159,6 +159,55 @@ class NarrativeTests(unittest.TestCase):
         for units in self.session.build(self.root / 'bad', native).files.values():
             self.assertFalse(units[0].ops)
 
+    def test_verified_numeric_head_and_skip_inventory(self):
+        from collections import Counter
+        from tools.n01 import batch
+        from tools.n01.symbols import PackageNames, builtin_conflicts
+
+        profile = Profile.native_rules()
+        raw = ('@Before\n{\nSIF ARG ==\n[[Dawn]]\n}\nWAIT\n[SKIPSTART]\n@Ghost1\n@Ghost2\n'
+               '@ExistCsv\n[SKIPEND]\n@After\n[[Dawn]] + 1\n').encode()
+        self.write('A.erb', raw)  # sorted before CSV
+        table = self.write('CSV/_Rename.csv', '0,Dawn\n')
+        self.write('Retry.erb', '@RetryNote(ARG)\n#FUNCTION\nIF !EXISTCSV(ARG)\nARG += 1\nRESTART\nENDIF\nRETURNF ARG')
+        with patch.object(batch, 'bind', wraps=batch.bind) as link:
+            build = self.session.build(self.root, profile)
+        package = link.call_args.kwargs['package']
+        self.assertFalse(package.opaque)
+        self.assertEqual(package.labels, Counter({'before': 1, 'after': 1, 'retrynote': 1}))
+        self.assertEqual(package.labels, Counter(u.name for group in build.files.values() for u in group if u.name))
+        self.assertIn('重启方法\n', build.draft('Retry.erb'))
+        self.assertEqual(build.files['A.erb'][1].header.line, 12)
+        for changed in (raw.replace(b'Dawn', b'dawn'), raw.replace(b'[SKIPEND]', b'[IF_DEBUG]\n[SKIPEND]'),
+                        raw.replace(b'[SKIPEND]', b''), raw.replace(b'[[Dawn]] + 1', b'[[Dawn]] + [[Missing]]')):
+            scan = PackageNames()
+            builtin_conflicts(changed, scan, erb=True, numeric_renames=build.symbols.numeric_renames)
+            self.assertTrue(scan.opaque or scan.labels['ghost1'])
+        table.write_bytes(b'0,Dawn\n1,Dawn')
+        self.assertFalse(self.session.build(self.root, profile).files['Retry.erb'][0].ops)
+
+    def test_revoked_method_grants_do_not_leak_into_callers(self):
+        from tools.n01 import batch
+
+        profile = Profile.native_rules()
+        self.write('entry.erb', '@Watch\nIF TwinNote() == 1\nWAIT\nENDIF')
+        good = '@TwinNote\n#FUNCTION\nRETURNF 1\n'
+        for body in (good, good.replace('RETURNF 1', '#LOCALSIZE 200\n#DIM SavedCount\nRETURNF 1'),
+                     good.replace('RETURNF 1', 'RETURNF LOCAL'), good):
+            self.write('left.erb', body)
+            self.write('right.erb', body)
+            with patch.object(batch, 'bind', wraps=batch.bind) as link, \
+                    patch.object(Path, 'read_bytes', autospec=True, side_effect=Path.read_bytes) as reads:
+                build = self.session.build(self.root, profile)
+            self.assertEqual((link.call_count, reads.call_count), (1, 3))
+            watch, = build.files['entry.erb']
+            if body == good:
+                self.assertTrue(watch.ops and build.method_groups)
+            else:
+                self.assertNotIn('twinnote', build.symbols.methods)
+                self.assertEqual((watch.state, watch.issues[0].code), (State.LEGACY, 'expression-function'))
+                self.assertFalse(build.method_groups)
+
     def test_manifest_builtins_and_cached_shadows(self):
         from tools.n01.symbols import BUILTINS, builtin_conflicts
 

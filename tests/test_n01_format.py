@@ -311,6 +311,44 @@ class NativeFormatTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             expression('2 * "x"', Symbols(), actual=True)
 
+    def test_range_draw_and_live_csv_terms(self):
+        from tools.n01.symbols import BUILTINS
+        from tools.n01.terms import Builtin, RandomIndex, RandomRange, Slot, calls, render, stable_index
+
+        symbols = Symbols(native=True, compati_rand=False, builtins=BUILTINS, methods={'peak'})
+        draw = expression('RAND(1, Peak(ARG) + 2)', symbols)
+        self.assertIsInstance(draw, RandomRange)
+        self.assertEqual((draw.low, [c.name for c in calls(draw)]), (1, ['peak']))
+        self.assertEqual(expression(render(draw), symbols), draw)
+        self.assertEqual(expression('RAND(0, 4)', symbols), RandomRange(0, 4))
+        self.assertEqual(expression('RAND(4)', symbols), RandomIndex(4))
+        self.assertFalse(stable_index(expression('FLAG:(RAND(0, ARG))', symbols)))
+        self.assertEqual(expression('RAND:CHARANUM', symbols), RandomIndex(Slot('CHARANUM', ())))
+        self.assertEqual(expression('EXISTCSV(ARG)', symbols), Builtin('EXISTCSV', (Slot('ARG', (0,)),)))
+        for bad in ('RAND(1, 1)', 'RAND(2, 7)', 'RAND(ARG, 7)', 'RAND(0, ARGS)', 'RAND(0, 4, 7)',
+                    'EXISTCSV(ARGS)', 'EXISTCSV(0, 1)', 'EXISTCSV()'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                expression(bad, symbols)
+        with self.assertRaises(Unsupported):
+            expression('EXISTCSV(0)', Symbols(native=True, methods={'existcsv'}))
+
+    def test_numeric_operand_rename_scopes(self):
+        from tools.n01.symbols import BUILTINS
+        from tools.n01.terms import resolve_conditional_renames
+
+        symbols = Symbols(native=True, builtins=BUILTINS, methods={'score'})
+        symbols.table('CSV/_Rename.csv', '2,Seed\n9,S\u200be\u200bed\n'.encode())
+        for line, expected in (
+                ('ELSEIF STRCOUNT(CSTR:[[Seed]]:1, "x;y") ; note', 'ELSEIF STRCOUNT(CSTR:2:1, "x;y") ; note'),
+                ('SIF !RAND:(1+Score([[S\u200be\u200bed]]))', 'SIF !RAND:(1+Score(9))'),
+                ('RESULT:0 = [[Seed]]; [[other]]', 'RESULT:0 = 2; [[other]]'),
+                ('CALLF Emit(ARGS, Score([[Seed]], "x,y"))', 'CALLF Emit(ARGS, Score(2, "x,y"))')):
+            self.assertEqual(resolve_conditional_renames(line, symbols), expected)
+        for bad in ('IF [[Seed]] + [[Missing]]', 'IF x[[Seed]]', 'SIF [[Seed]]2', 'IF [[Seed]] ;#; WAIT',
+                    'RESULT:[[Seed]] = 1', 'LOCALS = [[Seed]]', 'PRINTL [[Seed]]', '@[[Seed]]',
+                    'CALLF Emit("[[Seed]]")', 'CALLF Emit(TOSTR([[Seed]]))', 'CALLF Emit[[Seed]]()'):
+            self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
+
     def test_conditional_numeric_rename_boundaries(self):
         from tools.n01.terms import ConditionalText, resolve_conditional_renames
 

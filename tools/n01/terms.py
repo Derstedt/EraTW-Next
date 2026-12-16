@@ -178,6 +178,14 @@ class RandomIndex:
 
 
 @dataclass(frozen=True, slots=True)
+class RandomRange:
+    # Keep both operands, including low == 0. The host evaluates high once
+    # before checking the interval and consuming a single random draw.
+    low: int
+    high: Operand
+
+
+@dataclass(frozen=True, slots=True)
 class Method:
     name: str
     # None is a positional omission only until the package linker runs.
@@ -236,13 +244,13 @@ class ConditionalText:
         return r'\@' + render(self.test) + '?' + arm(self.yes) + '#' + arm(self.no) + r'\@'
 
 
-Operand = int | Slot | Expr | Draw | RandomIndex | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
+Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL'})
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
-    'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
+    'EXISTCSV': ('i',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
@@ -320,6 +328,8 @@ def render(value: Operand) -> str:
         return '"' + text + '"'
     if isinstance(value, ConditionalText):
         return value.render()
+    if isinstance(value, RandomRange):
+        return f'RAND({value.low}, {render(value.high)})'
     if isinstance(value, RandomIndex):
         return 'RAND:(' + render(value.bound) + ')'
     if isinstance(value, Draw):
@@ -618,22 +628,33 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     len(subs) == 1 and (isinstance(subs[0], Index) or NAME.fullmatch(subs[0]))):
                 if symbols.compati_rand is not False or key in symbols.reserved:
                     raise Unsupported('random-policy')
+                low = None
                 if not subs:
                     pos += 1
                     limit = parse(1)
+                    if tokens[pos] == ',':
+                        if type(limit) is not int or limit not in (0, 1):
+                            raise Invalid('random-bound')
+                        low = limit
+                        pos += 1
+                        limit = parse(1)
                     if tokens[pos] != ')':
                         raise Invalid('random-bound')
                     pos += 1
                 elif isinstance(subs[0], Index):
                     limit = subs[0].value
+                elif subs[0].upper() == 'CHARANUM':
+                    if not symbols.headers_known or 'CHARANUM' in symbols.reserved or 'CHARANUM' in symbols.private:
+                        raise Unsupported('scalar-binding')
+                    limit = Slot('CHARANUM', ())
                 else:
                     limit = symbols.constant(subs[0])
                     if limit is None:
                         limit = _resolve_slot(subs[0], [], symbols, False)
-                if is_text(limit) or (isinstance(limit, int) and limit <= 0) or (
+                if is_text(limit) or (isinstance(limit, int) and limit <= (low or 0)) or (
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')
-                left = RandomIndex(limit)
+                left = RandomIndex(limit) if low is None else RandomRange(low, limit)
             elif not subs and tokens[pos] == '(' and token == 'GETNUM':
                 # Variable identity, not an ordinary evaluated argument. Keep
                 # the key as an operand: missing names yield -1 at runtime.
@@ -1008,7 +1029,7 @@ def dynamic_name(form: Format | str) -> bool:
             return any(map(runtime, (value.test, value.yes, value.no)))
         if isinstance(value, (Expr, Builtin)):
             return any(map(runtime, value.args))
-        return isinstance(value, (Slot, Method, Draw, RandomIndex, StyleRead, CsvText))
+        return isinstance(value, (Slot, Method, Draw, RandomIndex, RandomRange, StyleRead, CsvText))
 
     # A second dynamic fragment must not admit padding, even in a nested arm.
     def padded(value):
@@ -1040,6 +1061,8 @@ def calls(value):
         yield from calls(value.key)
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)
+    elif isinstance(value, RandomRange):
+        yield from calls(value.high)
     elif isinstance(value, Button):
         yield from calls(value.text)
         yield from calls(value.value)
@@ -1136,39 +1159,84 @@ def _conditional_parts(text: str, start: int, level: int = 0) -> tuple[list[str]
 
 
 _CONDITIONAL_STORE = re.compile(r'([^\W\d]\w*)(?::\w+)*[ \t]*=(?!=)[ \t]*(%?)\\@')
-_CONDITIONAL_NUMBER = re.compile(r'(?<![^ \t(,=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
+_CONDITIONAL_NUMBER = re.compile(
+    r'(?<![^ \t(,=<>!&|+*/%:-])\[\[([^\[\]";\\\r\n]+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
+_NUMERIC_CONDITION = re.compile(r'(?ai:IF|ELSEIF|SIF|CASE)[ \t]+')
+_NUMERIC_STORE = re.compile(r'([^\W\d]\w*(?::\w+)*)[ \t]*[+\-*/%]?=(?!=)[ \t]*')
+_NUMERIC_CALL = re.compile(r'(?ai:CALLF)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
+
+
+def _rename_operands(text: str, symbols: Symbols) -> str:
+    # Scan only expressions. Keys are opaque, including any zero-width code
+    # points. Neither a quoted operand nor a replacement is searched again.
+    pieces = []
+    start = pos = 0
+    while pos < len(text):
+        if text[pos] == '"' or text.startswith(_FORM_START, pos):
+            end = _quoted_end(text, pos)
+            if '[[' in text[pos:end] or ']]' in text[pos:end]:
+                raise Unsupported('rename')
+            pos = end
+        elif text[pos] in '[]':
+            match = _CONDITIONAL_NUMBER.match(text, pos)
+            if not match or match[1] not in symbols.numeric_renames:
+                raise Unsupported('rename')
+            pieces.extend((text[start:pos], symbols.numeric_renames[match[1]]))
+            start = pos = match.end()
+        else:
+            pos += 1
+    return ''.join(pieces) + text[start:]
 
 
 def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
-    """Substitute proven decimal operands in a single conditional store, at import only.
-
-    Return the entire original line on uncertainty. The compiler's unresolved
-    marker guard must still reject it, never treating it as plain display text.
-    """
-    if not (symbols.native and symbols.headers_known and symbols.numeric_renames and '[[' in line):
+    """Resolve known decimal operands only; leave uncertain lines intact for rejection."""
+    if (not symbols.native or not symbols.headers_known or not symbols.numeric_renames
+            or '[[' not in line or ';!;' in line or ';#;' in line):
         return line
-    match = _CONDITIONAL_STORE.match(line)
-    if not match:
-        return line
-    name, wrapper = match.groups()
-    if not (name.upper() in TEXT_BANKS or name in symbols.private_text.values()
-            or name in symbols.shared and symbols.shared[name].kind == 'str'):
-        return line
-    start = match.end()
     try:
-        parts, end = _conditional_parts(line, start)
+        if match := _CONDITIONAL_STORE.match(line):
+            name, wrapper = match.groups()
+            if not (name.upper() in TEXT_BANKS or name in symbols.private_text.values()
+                    or name in symbols.shared and symbols.shared[name].kind == 'str'):
+                return line
+            start = match.end()
+            parts, end = _conditional_parts(line, start)
+            if (line[end:].rstrip(' \t') != wrapper or any('[[' in arm or ']]' in arm for arm in parts[1:])):
+                return line
+            return line[:start] + _rename_operands(parts[0], symbols) + line[start + len(parts[0]):]
+
+        # A semicolon is ordinary commentary only in the statement contexts
+        # below. Preserve the suffix verbatim for the compiler's comment policy.
+        code = strip_comment(line)
+        if '[[' not in code:
+            return line
+        call = _NUMERIC_CALL.match(code)
+        if call:
+            start = call.end()
+        elif condition := _NUMERIC_CONDITION.match(code):
+            start = condition.end()
+        elif store := _NUMERIC_STORE.match(code):
+            dest = slot(store[1], symbols)
+            if is_text(dest) or dest.bank in READONLY:
+                return line
+            start = store.end()
+        else:
+            return line
+        original = code[start:]
+        resolved = _rename_operands(original, symbols)
+        if call:
+            # A string-returning method may take numeric arguments. Check only
+            # the affected arguments, not the type of the enclosing call.
+            before = arguments(original, holes=True)
+            after = arguments(resolved, holes=True)
+            if len(before) != len(after):
+                return line
+            for old, new in zip(before, after):
+                if old != new and is_text(expression(new, symbols, actual=True)):
+                    return line
+        return line[:start] + resolved + line[len(code):]
     except (Invalid, Unsupported):
         return line
-    test = parts[0]
-    if (line[end:].rstrip(' \t') != wrapper or any(ch in test for ch in ('"', ';', '\\'))
-            or any('[[' in arm or ']]' in arm for arm in parts[1:])):
-        return line
-    # _rename_table admits only unique, canonical nonnegative decimal values.
-    # Never search a replacement again or alter the separator, arms or suffix.
-    resolved = _CONDITIONAL_NUMBER.sub(lambda m: symbols.numeric_renames.get(m[1], m[0]), test)
-    if '[' in resolved or ']' in resolved:
-        return line
-    return line[:start] + resolved + line[start + len(test):]
 
 
 def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:

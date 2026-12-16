@@ -118,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir34", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir35", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -306,8 +306,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.45"
-                        && root.GetProperty("ir").GetInt32() == 34, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.46"
+                        && root.GetProperty("ir").GetInt32() == 35, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -381,6 +381,7 @@ namespace MinorShift.Emuera.GameProc
                 stage = "instructions";
                 // Check conflicts across the whole package, including later declarations.
                 nativeBuiltins = new HashSet<string>(PureBuiltins.Where(name => !names.Contains(name)), StringComparer.Ordinal);
+                if (!names.Contains("RAND")) nativeBuiltins.Add("RAND"); // Only through the effectful RandomRange operand.
                 for (int i = 0; i < units.Length; ++i)
                 {
                     var label = labels[i];

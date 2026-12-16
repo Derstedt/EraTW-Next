@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols
+from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     PaddedInteger, QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _builtin, _quoted_end, _unquote,
@@ -15,8 +15,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 34
-COMPILER = 'n01.45'
+IR_VERSION = 35
+COMPILER = 'n01.46'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -187,6 +187,7 @@ OUTPUT_WORDS.update({'debug-format': '调试插值', 'debug-format-line': '调�
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
 AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
+AUTHOR['重启方法'] = 'RESTART'
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
@@ -940,19 +941,6 @@ def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
     return name, kind
 
 
-# A verified CSV substitution is an explicit native rule, not a guess about
-# UseRenameFile. Never splice names or rewrite headers, text or comments.
-_NUMERIC_REF = re.compile(r'(?<=[ \t(,=<>!&|+*/%:-])\[\[(\w+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
-
-
-def _numeric_condition(line: str, symbols: Symbols) -> str:
-    if (not symbols.native or not symbols.numeric_renames or not symbols.headers_known
-            or not re.match(r'(?:IF|ELSEIF|SIF|CASE)[ \t]', line, re.ASCII | re.I)
-            or any(c in line for c in (';', '"', '\\'))):
-        return line
-    return _NUMERIC_REF.sub(lambda m: symbols.numeric_renames.get(m[1], m[0]), line)
-
-
 def _returns_on_all_branches(ops: list[Op]) -> bool:
     """Prove a terminal IF tree, without treating a loop body or SIF as exhaustive."""
     branches = []
@@ -1194,7 +1182,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
         if transfer:
             structured = None
-            if not errors and not any(op.kind == 'debug-if' for op in ops):
+            if not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
                 if symbols.native:
                     structured = _forward_ops(ops)
                 if structured is None and not author:
@@ -1253,6 +1241,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         key = AUTHOR.get(token, '') if author else token.upper()
+        if blocks and blocks[-1].kind == 'empty-debug':
+            if key != '[ENDIF]' or arg.strip():
+                raise Invalid('debug-boundary')
+            blocks.pop()
+            return
         if data_block:
             completed = data_block.consume(key, arg, symbols, author)
             if completed is not None:
@@ -1393,6 +1386,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if single or arg.strip() or transfer:
                 raise Invalid('debug-boundary')
             if key == '[IF_DEBUG]':
+                # A comment-only section in an IF arm emits no operations in
+                # either mode. Reject any statement before the closing marker.
+                if not author and returns == 'int' and blocks and all(b.kind == 'if' for b in blocks):
+                    blocks.append(Block('empty-debug', at))
+                    return
                 # Only the guarded CALLF shorthand and its editable draft may
                 # open a guard directly in an active, top-level SELECT arm.
                 if blocks and not ((debug_call or author) and len(blocks) == 1
@@ -1816,6 +1814,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if bank.upper() in symbols.private_text or (bank not in ARRAYS and bank.upper() not in symbols.private):
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
+        elif symbols.native and key == 'RESTART':
+            if arg.strip() or returns != 'int' or transfer or any(b.kind != 'if' for b in blocks):
+                raise Invalid('restart-context')
+            op = Op('restart-method', None, at)
         elif key == 'RETURNF':
             if not method:
                 raise Invalid('not-method')
@@ -1925,7 +1927,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             continue
         if symbols.native and not author and not skip:
             if opening is not None:
-                if line.startswith('@'):
+                if line.startswith('@') and not line.startswith('@"'):
                     reject('join-boundary', opening)
                     opening = None
                     joined.clear()
@@ -1934,10 +1936,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     opening = None
                     line = ''.join(joined).lstrip(' \t')
                     joined.clear()
-                    if not re.match(r'(?:SIF|PRINTFORML)[ \t]', line, re.ASCII | re.I):
+                    if not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I):
                         reject('unsupported-join', at)
                         continue
-                    if line[:3].upper() == 'SIF' and ';' in line:
+                    # Only complete parenthesized calls; pass the joined line
+                    # through the same argument parser as a physical statement.
+                    joined_call = line[:4].upper() == 'CALL'
+                    if ((line[:3].upper() == 'SIF' or joined_call) and ';' in line
+                            or joined_call and ('\\' in line or not re.fullmatch(
+                                r'(?ai:CALLF?)[ \t]+[^\W\d]\w*[ \t]*\(.*\)[ \t]*', line))):
                         reject('join-boundary', at)
                         continue
                 else:
@@ -1967,7 +1974,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 continue
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
-                line = resolve_conditional_renames(_numeric_condition(line, symbols), symbols)
+                if (symbols.native and line.startswith(';') and ';!;' not in line and ';#;' not in line
+                        and not skip and not data_block):
+                    continue
+                line = resolve_conditional_renames(line, symbols)
                 if '[[' in line or ']]' in line:
                     reject('rename', at)
                     continue
@@ -1991,7 +2001,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
             if marker == '[SKIPSTART]':
-                if any(block.kind == 'debug' for block in blocks):
+                if any(block.kind in ('debug', 'empty-debug') for block in blocks):
                     reject('debug-boundary', at)
                 pure_body = False
                 if skip:
@@ -2014,7 +2024,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not line or line.startswith(';'):
             continue
         if (line.startswith('场景 ') if author else line.startswith('@')):
-            crossed_debug = any(block.kind == 'debug' for block in blocks)
+            crossed_debug = any(block.kind in ('debug', 'empty-debug') for block in blocks)
             if name or errors:
                 finish()
             if crossed_debug:
@@ -2028,6 +2038,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             label = (line[3:] if author else line[1:]).strip(' \t')
             match = NAME.match(label)
             source_name = match[0] if match else ''
+            # Keep rejected declarations visible to package-wide name proofs.
+            # Do not admit these wider host tokens into expression syntax.
+            if symbols.native and not author and (full := _PACKAGE_HEAD.match(line)) and full[1] != source_name:
+                source_name = full[1]
+                match = None
             name = source_name.casefold()
             if not match:
                 reject('header', at)

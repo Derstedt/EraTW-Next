@@ -62,7 +62,7 @@ internal sealed partial class ErbLoader
         // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
         {
-            "Slot" or "Method" or "TextMethod" or "Draw" or "RandomIndex" or "StyleRead" or "CsvText" => true,
+            "Slot" or "Method" or "TextMethod" or "Draw" or "RandomIndex" or "RandomRange" or "StyleRead" or "CsvText" => true,
             "Expr" or "Builtin" => part.GetProperty("args").EnumerateArray().Any(Dynamic),
             "Choice" => Dynamic(part.GetProperty("test")) || Dynamic(part.GetProperty("yes")) || Dynamic(part.GetProperty("no")),
             _ => false
@@ -589,6 +589,11 @@ internal sealed partial class ErbLoader
                     Require(returned.Length <= GlobalStatic.VariableData.DataIntegerArray[
                         (int)(VariableCode.RESULT & VariableCode.__LOWERCASE__)].Length, "RESULT capacity");
                     Emit("RETURN", new ExpressionArrayArgument(returned.Select(Integer).ToList())); break;
+                case "restart-method":
+                    Require(label.IsMethod && label.MethodType == EraType.Integer && blocks.All(b => b.Kind == "if"),
+                            "restart context");
+                    // Native RESTART jumps to the parent label without pushing a frame or resetting the line budget.
+                    Emit("RESTART"); break;
                 case "return-method": case "return-text-method":
                     var result = Operand(v);
                     Require(label.IsMethod && label.MethodType == (kind == "return-method" ? EraType.Integer : EraType.String)

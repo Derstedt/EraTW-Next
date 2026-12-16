@@ -185,7 +185,7 @@ class Build:
                   'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
-                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
+                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行', 'restart-method': '重启方法',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
         value_words = {'print-values': '逐项输出', 'print-values-line': '逐项输出行',
                        'print-values-wait': '逐项输出等待', 'return-values': '返回'}
@@ -829,11 +829,19 @@ class Session:
         # Keep the effective script/header view (including rejected units) only
         # until this bind. Header bytes are otherwise released after parsing.
         sources = {s.path: raw for s, raw in snapshot.items() if s.kind != 'csv'} if package else None
+        # Validate the entire rename table before any ERB declaration scan,
+        # independent of manifest order. Do not read or parse the table twice.
+        if package:
+            for src, raw in snapshot.items():
+                if raw is not None and src.path.upper() == 'CSV/_RENAME.CSV':
+                    symbols.table(src.path, raw, strict=native)
+                    snapshot[src] = None
         for ordinal, (src, raw) in enumerate(snapshot.items()):
             if raw is None or src.path in inert:
                 continue
             if src.kind != 'csv':
-                conflicts.update(builtin_conflicts(raw, package, erb=src.kind == 'erb'))
+                conflicts.update(builtin_conflicts(raw, package, erb=src.kind == 'erb',
+                                                   numeric_renames=symbols.numeric_renames))
             if src.kind == 'erh':
                 symbols.header(src.path, raw, strict=native, source=ordinal)
             elif src.kind == 'csv':
@@ -900,8 +908,23 @@ class Session:
             fresh[src] = units
         files = {s.path: units for s, units in fresh.items()}
         groups = certify_methods(grants, files, sources)
-        if grants:
-            symbols.methods -= frozenset(grants.keys() - groups.keys())
+        # A failed grant can change both expression parsing and declaration
+        # conflicts, even in units whose errors erased all their operations.
+        # Keep the cache paired with its original parse context; repair only
+        # this build's view, before the single bind. Each pass drops a name.
+        while revoked := grants.keys() - groups.keys():
+            symbols.methods -= revoked
+            for src, units in fresh.items():
+                raw = snapshot[src]
+                if not units or raw is None:
+                    continue
+                # A conservative substring check also catches nested calls,
+                # rejected units and declaration shadowing, not just linked IR.
+                text = raw.decode('utf-8-sig').casefold()
+                if any(name in text for name in revoked):
+                    files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols)
+            grants = {name: grants[name] for name in groups}
+            groups = certify_methods(grants, files, sources)
         linked = bind(files, package=package, sources=sources, method_groups=groups)
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
