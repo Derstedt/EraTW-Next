@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 38
-COMPILER = 'n01.49'
+IR_VERSION = 39
+COMPILER = 'n01.50'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1699,6 +1699,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     kind = 'text-store'
                 else:
                     text = rhs.strip(' \t')
+                    # SET array evaluates the RHS before copying only the supplied
+                    # cells. Expansion is equivalent only for independent literals
+                    # and a fixed, in-bounds private destination (no live indices).
+                    if (operator == "'=" and text.startswith('"') and ',' in text
+                            and bank.upper() in symbols.private_text and len(target.indices) == 1
+                            and type(target.indices[0]) is int and not author):
+                        items = arguments(',' + text)
+                        if len(items) > 1:
+                            start = target.indices[0]
+                            size = symbols.private[bank.upper()]
+                            if (type(size) is not int or start + len(items) > size
+                                    or not all(QUOTED.fullmatch(item) for item in items)):
+                                raise Unsupported('text-list')
+                            if not errors:
+                                for i, item in enumerate(items, start):
+                                    dest = SharedTextSlot(target.bank, (i,))
+                                    ops.append(Op('string-store', TextStore(dest, Literal(item[1:-1])), at))
+                            return
                     try:
                         value = call_value(text, symbols)
                     except Unsupported as exc:

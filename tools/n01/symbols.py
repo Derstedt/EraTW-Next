@@ -212,12 +212,13 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 
 
 # Only Session may grant these names, after inspecting *all* frozen inputs.
-PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
+PURE_BUILTINS = frozenset('STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
                           'FINDCHARA CMATCH NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER SQRT MATCH '
+                          'UNICODE SPRITEHEIGHT SPRITEWIDTH '
                           'CSVABL CSVBASE CSVCFLAG CSVCALLNAME EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL'.split())
-BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
+BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
 _PACKAGE_HEAD = re.compile(r'(?:@|场景[ \t])[ \t]*(' + _IDENTIFIER.pattern + ')')
@@ -493,22 +494,43 @@ class Symbols:
             self.headers_known = False
             return
         if self.macro_names is not None:
+            pending: list[str] | None = None
             for raw_line in lines:
-                line = raw_line.strip(' \t\u3000\r')
+                line = raw_line.removesuffix('\r')
+                # A lone CR can introduce a second declaration, even after a comment.
+                if '\x00' in line or '\r' in line:
+                    self.macro_names = None
+                    break
+                line = line.strip(' \t\u3000')
+                if pending is not None:
+                    if line == '}':
+                        line = ' '.join(pending).strip(' \t\u3000')
+                        pending = None
+                    elif line.lstrip().startswith(('{', '}')) or '[[' in line:
+                        self.macro_names = None
+                        break
+                    else:
+                        pending.append(line)
+                        continue
+                elif line == '{':
+                    pending = []
+                    continue
                 if not line or line.startswith(';') and not line.startswith((';!;', ';#;', ';[[', ';![[', ';#[[')):
                     continue
                 # HeaderFileLoader registers even empty and parameterized macros.
                 # Never use the numeric substitution table as the macro inventory.
-                if (not line.startswith('#') or '[[' in line or ';#;' in line or ';!;' in line
-                        or '\x00' in line or '\r' in raw_line.removesuffix('\r')):
+                line = _header_code(line)
+                if not line.startswith('#') or '[[' in line or ';#;' in line or ';!;' in line:
                     self.macro_names = None
                     break
                 if line[:7].upper() == '#DEFINE':
-                    key = _declared(_header_code(line))
+                    key = _declared(line)
                     if not key:
                         self.macro_names = None
                         break
                     self.macro_names.add(key.upper())
+            if pending is not None:
+                self.macro_names = None
         literals = _constant_rows(lines, native=self.native)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)

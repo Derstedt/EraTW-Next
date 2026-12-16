@@ -222,7 +222,8 @@ namespace MinorShift.Emuera.GameProc
         };
 
         private static readonly string[] PureBuiltins = {
-            "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
+            "STRLENS", "STRFIND", "STRFINDU", "UNICODE", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
+            "SPRITEHEIGHT", "SPRITEWIDTH",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
@@ -246,6 +247,25 @@ namespace MinorShift.Emuera.GameProc
             return result;
         }
 
+        // Inspect only signed integer literals. A live endpoint (or omitted end) stays on the native call.
+        private static void CheckBuiltinBound(J raw, long maximum)
+        {
+            bool negative = false;
+            while (raw.ValueKind == JsonValueKind.Object && raw.GetProperty("type").ValueEquals("Expr")
+                    && raw.GetProperty("args").GetArrayLength() == 1)
+            {
+                string op = Text(raw.GetProperty("op"));
+                if (op is not ("+" or "-")) return;
+                negative ^= op == "-";
+                raw = raw.GetProperty("args")[0];
+            }
+            if (raw.ValueKind == JsonValueKind.Number)
+            {
+                long n = raw.GetInt64();
+                Require(negative ? n <= 0 && n >= -maximum : n >= 0 && n <= maximum, "builtin bound");
+            }
+        }
+
         private IOperandTerm Builtin(J x)
         {
             Typed(x, "Builtin", "name", "args");
@@ -261,21 +281,24 @@ namespace MinorShift.Emuera.GameProc
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
                 "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
-                "CHKFONT" or "SPRITECREATED" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
+                "CHKFONT" or "SPRITECREATED" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "ESCAPE" or "TOFULL" or "STRLENS"
+                    => args.Length == 1 && args[0].IsString,
+                "STRFINDU" => args.Length is 2 or 3 && args[0].IsString && args[1].IsString
+                           && (args.Length == 2 || args[2].IsInteger),
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
-                "EXISTCSV" or "SQRT" => args.Length == 1 && args[0].IsInteger,
+                "EXISTCSV" or "SQRT" or "UNICODE" => args.Length == 1 && args[0].IsInteger,
                 "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
-                "MATCH" => args.Length is >= 2 and <= 4 && args.All(a => a.IsInteger)
-                           && args[0] is VariableTerm { Identifier: { IsPrivate: true, IsArray1D: true, IsCharacterData: false },
-                               isAllConst: true, getEl1forArg: 0 },
-                "FINDELEMENT" => args.Length is >= 2 and <= 5 && args[0] is VariableTerm {
-                                    Identifier: { IsArray1D: true, IsCharacterData: false }, isAllConst: true, getEl1forArg: 0 } array
-                               && (array.Identifier.IsPrivate ? array.IsString : Id(raw[0].GetProperty("bank")) is
-                                    "ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
-                                    or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
-                               && array.GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a == null || a.IsInteger),
+                // Pass the live head, not its first value. Only FINDELEMENT admits named system banks.
+                "MATCH" or "FINDELEMENT" => args.Length >= 2 && args.Length <= (name == "MATCH" ? 4 : 5)
+                    && args[0] is VariableTerm { Identifier: { IsArray1D: true, IsCharacterData: false, IsReference: false },
+                        isAllConst: true, getEl1forArg: 0 } array
+                    && (array.Identifier.IsPrivate || name == "FINDELEMENT" && Id(raw[0].GetProperty("bank")) is
+                        ("ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
+                        or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET"))
+                    && (array.IsInteger || array.IsString) && array.GetEraType() == args[1].GetEraType()
+                    && args.Skip(2).All(a => a == null || a.IsInteger),
                 "FINDCHARA" or "CMATCH" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
                                && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
@@ -283,9 +306,22 @@ namespace MinorShift.Emuera.GameProc
                 "REPLACE" => args.Length == 3 && args.All(a => a.GetEraType() == EraType.String),
                 _ => true
             }, "builtin arguments");
+            if (name == "UNICODE") CheckBuiltinBound(raw[0], 0xffff);
+            if (name is "MATCH" or "FINDELEMENT")
+            {
+                Require(raw[0].GetProperty("type").ValueEquals("Slot"), "array head");
+                Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], 0);
+                var head = ((VariableTerm)args[0]).Identifier;
+                if (head.IsPrivate)
+                    for (int i = 2; i < raw.Length && i < 4; ++i) CheckBuiltinBound(raw[i], head.GetLength());
+            }
             // The active registry also checks arity, types and array arguments. Do not fold or evaluate here.
             var term = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, args, false);
-            Require(term is FunctionMethodTerm && term.GetEraType() is EraType.Integer or EraType.String, "builtin contract");
+            Require(term is FunctionMethodTerm && (name switch {
+                "UNICODE" => term.IsString,
+                "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" => term.IsInteger,
+                _ => term.GetEraType() is EraType.Integer or EraType.String
+            }), "builtin contract");
             return term;
         }
 
@@ -447,6 +483,12 @@ namespace MinorShift.Emuera.GameProc
                         Require(AllowedIndex(dest) && (bank is "LOCAL" or "LOCALS" or "ARG" or "ARGS"
                                 || unit.GetProperty("private").EnumerateArray().Any(d => d.GetProperty("name").ValueEquals(bank))),
                                 "format destination");
+                    }
+                    else if (kind == "call-method")
+                    {
+                        // Bind checks the static CALLF target, spelling and signature in its own
+                        // scope. Visit the whole call below, including methods nested in actuals.
+                        Require(Text(value.GetProperty("type")) is "Method" or "TextMethod", "format static method");
                     }
                     else Require(kind is "if" or "if-flag" or "elseif" or "else" or "end" or "select" or "case"
                                  or "default" or "end-select" or "return-method" or "return-text-method", "format effect");

@@ -264,9 +264,10 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL'})
+                           'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE'})
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
+    'STRFINDU': ('ss', 'ssi'), 'UNICODE': ('i',), 'SPRITEHEIGHT': ('s',), 'SPRITEWIDTH': ('s',),
     'EXISTCSV': ('i',), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'SQRT': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
@@ -293,6 +294,17 @@ def is_text(value: Operand) -> bool:
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
 
+def _check_builtin_bound(value: Operand | None, maximum: int) -> None:
+    # Only validate literal endpoints. Keep live values and omitted ends on the host.
+    sign = 1
+    while isinstance(value, Expr) and len(value.args) == 1 and value.op in ('+', '-'):
+        if value.op == '-':
+            sign = -sign
+        value = value.args[0]
+    if isinstance(value, int) and not 0 <= sign * value <= maximum:
+        raise Invalid('builtin-arguments')
+
+
 def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
@@ -306,21 +318,30 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
     elif name in ('GROUPMATCH', 'NOSAMES', 'ALLSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
-    elif name == 'MATCH':
-        # MatchMethod reads the array identity and range, not a scalar value.
-        # The private declaration establishes a one-dimensional integer bank.
-        valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot) and args[0].indices == (0,)
-                 and args[0].bank.upper() in symbols.private and 's' not in kinds)
-    elif name == 'FINDELEMENT':
-        valid = (2 <= len(args) <= 5 and isinstance(args[0], Slot) and args[0].indices == (0,)
-                 and (args[0].bank in _SEARCH_ARRAYS
-                      or isinstance(args[0], SharedTextSlot)
-                      and symbols.private_text.get(args[0].bank.upper()) == args[0].bank)
-                 and kinds[0] == kinds[1] and 's' not in kinds[2:])
+    elif name in ('MATCH', 'FINDELEMENT'):
+        # Both methods use the array identity. A bare head renders as its canonical :0.
+        if (not 2 <= len(args) <= (4 if name == 'MATCH' else 5) or not isinstance(args[0], Slot)
+                or args[0].indices != (0,) or kinds[0] != kinds[1] or 's' in kinds[2:]):
+            raise Invalid('builtin-arguments')
+        head = args[0]
+        key = head.bank.upper()
+        if key in symbols.private:
+            size = symbols.private[key]  # None is REF, a tuple is a matrix.
+            valid = (type(size) is int and size > 0 and
+                     (type(head) is SharedTextSlot and symbols.private_text[key] == head.bank
+                      if key in symbols.private_text else type(head) is Slot and not is_text(head)))
+            if valid:
+                # UserDefinedVariableToken checks each endpoint independently, including length.
+                for bound in args[2:4]:
+                    _check_builtin_bound(bound, size)
+        else:
+            valid = name == 'FINDELEMENT' and head.bank in _SEARCH_ARRAYS
     else:
         valid = kinds in _SIGNATURES.get(name, ())
     if not valid:
         raise Invalid('builtin-arguments')
+    if name == 'UNICODE':
+        _check_builtin_bound(args[0], 0xffff)
     if name == 'GETBIT' and isinstance(args[1], int) and not 0 <= args[1] <= 63:
         raise Invalid('bit-position')
     return Builtin(name, args)

@@ -537,7 +537,7 @@ def _format_method(root: Unit, files, names, package: PackageNames) -> bool:
                 if op.value.dest.bank not in local or not stable_index(op.value.dest):
                     return False
             elif op.kind not in ('if', 'if-flag', 'elseif', 'else', 'end', 'select', 'case', 'default',
-                                 'end-select', 'return-method', 'return-text-method'):
+                                 'end-select', 'call-method', 'return-method', 'return-text-method'):
                 return False
             for edge in calls(op.value):
                 targets = names.get(edge.name, ())

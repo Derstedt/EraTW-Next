@@ -166,6 +166,31 @@ class NativeFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_pack(root, profile=Profile.native_rules())
 
+    def test_native_search_text_and_sprite_signatures(self):
+        from tools.n01.batch import Build
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, builtin_conflicts
+
+        raw = (b'@PetalLabel(ARG)\n#FUNCTIONS\n#DIM Scores, 4\n#DIMS Petals, 4\n'
+               b'LOCAL = MAX(0, FINDELEMENT(Scores, ARG, 1))\n'
+               b'LOCAL = FINDELEMENT(Petals, ARGS, 0,, 1) + MATCH(Petals, ARGS, 0, 4)\n'
+               b'LOCAL = STRFINDU(ARGS, "[" + LOCALS + "]") + STRFINDU(ARGS, LOCALS, ARG)\n'
+               b'LOCAL = SPRITEHEIGHT(RESULTS) + SPRITEWIDTH(RESULTS)\nRETURNF UNICODE(LOCAL) * ARG')
+        symbols = Symbols(native=True, methods={'petallabel'}, text_methods={'petallabel'},
+                          builtins=BUILTINS - builtin_conflicts(raw, erb=True))
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        draft = Build((), Profile.native_rules(), {'petals.erb': units}, 0, symbols).draft('petals.erb')
+        self.assertIn('MATCH(Petals:0, ARGS:0, 0, 4)', draft)
+        self.assertIn('UNICODE(LOCAL:0) * ARG:0', draft)
+        symbols.private = {'SCORES': 4, 'PETALS': 4, 'BORROWED': None, 'GRID': (2, 2)}
+        symbols.private_text = {'PETALS': 'Petals'}
+        for bad in ('FINDELEMENT(Scores, ARGS)', 'FINDELEMENT(Scores, ARG, 5)', 'MATCH(Petals, 1)',
+                    'MATCH(Petals, ARGS, -1)', 'MATCH(Petals, ARGS, 0, 5)', 'MATCH(Borrowed, 0)',
+                    'FINDELEMENT(Grid:0:0, 1)', 'STRFINDU(ARGS, ARGS, ARGS)', 'SPRITEHEIGHT(1)',
+                    'SPRITEWIDTH(ARGS, 1)', 'UNICODE(ARGS)', 'UNICODE(-1)', 'UNICODE(65536)'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                expression(bad, symbols, actual=True)
+
     def test_private_search_end_hole_and_native_text(self):
         from tools.n01.terms import render
 
