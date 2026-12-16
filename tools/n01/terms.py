@@ -159,6 +159,24 @@ class SharedTextSlot(Slot):
     __slots__ = ()
 
 
+class BareFirst(tuple):
+    # Lexical evidence on the unlinked argument list only. The first operand
+    # is still an ordinary SharedTextSlot until a REF signature is proved.
+    __slots__ = ()
+
+
+class BareSlot(Slot):
+    # A verified reference renders without :0; no extra wire field.
+    __slots__ = ()
+
+    def render(self) -> str:
+        return self.bank
+
+
+class BareTextSlot(BareSlot, SharedTextSlot):
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Expr:
     op: str
@@ -493,6 +511,9 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         if (not string or symbols.private_text[bank.upper()] != token
                 or not _declared_index(indices, symbols.private[bank.upper()], symbols, text=True)):
             raise Invalid('private-text-index')
+        if (not parts and symbols.private[bank.upper()] is None
+                and any(symbols.private[n.upper()] is not None for n in symbols.private_parameters)):
+            return BareTextSlot(token, (0,))  # Mixed REF: never an implicit scalar read.
         return SharedTextSlot(token, tuple(indices))
     if symbols and token in symbols.shared:
         shared = symbols.shared[token]
@@ -694,6 +715,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Unsupported('function')
                 pos += 1
                 actual = []
+                bare_first = False
                 if tokens[pos] != ')':
                     while True:
                         if tokens[pos] == ',' and pure and token == 'FINDELEMENT':
@@ -709,7 +731,20 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         elif tokens[pos] == ',' and symbols.native and not pure:
                             actual.append(None)
                         else:
-                            actual.append(parse(1))
+                            start = pos
+                            arg = parse(1)
+                            if (not pure and symbols.native and token.casefold() not in symbols.text_methods
+                                    and isinstance(arg, Slot) and arg.bank.upper() in symbols.private):
+                                bare = pos == start + 1 and NAME.fullmatch(tokens[start])
+                                if isinstance(arg, BareTextSlot):
+                                    if actual or not bare:
+                                        raise Invalid('ref-argument')
+                                elif not actual and bare and type(arg) is SharedTextSlot:
+                                    bare_first = arg.bank not in symbols.const_text
+                                elif (len(actual) == 2 and bare and type(arg) is Slot
+                                      and isinstance(actual[0], BareTextSlot)):
+                                    arg = BareSlot(arg.bank, arg.indices)
+                            actual.append(arg)
                         if tokens[pos] != ',':
                             break
                         pos += 1
@@ -722,7 +757,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     raise Invalid('method-arguments')
                 pos += 1
                 method = TextMethod if token.casefold() in symbols.text_methods else Method
-                left = _builtin(token, tuple(actual), symbols) if pure else method(token.casefold(), tuple(actual))
+                args = BareFirst(actual) if bare_first else tuple(actual)
+                left = _builtin(token, args, symbols) if pure else method(token.casefold(), args)
             elif key in READONLY:
                 if symbols and (not symbols.headers_known or key in symbols.reserved):
                     raise Unsupported('scalar-binding')

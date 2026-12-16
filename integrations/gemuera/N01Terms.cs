@@ -43,6 +43,46 @@ namespace MinorShift.Emuera.GameProc
             return new SingleTerm(Text(x.GetProperty("text")));
         }
 
+        // Also visit calls inside indexed slots, formats and short-circuited operands.
+        // Without a worklist (transporting a by-value argument), reject any callback.
+        private void CheckReferenceCalls(J term, Stack<int> pending = null)
+        {
+            if (term.ValueKind == JsonValueKind.Array)
+                foreach (J part in term.EnumerateArray()) CheckReferenceCalls(part, pending);
+            else if (term.ValueKind == JsonValueKind.Object)
+            {
+                if (Text(term.GetProperty("type")) is "Method" or "TextMethod" or "Call")
+                {
+                    Require(pending != null, "reference callback");
+                    pending.Push(Number(term.GetProperty("target"), nativeLabels.Length - 1));
+                }
+                foreach (var field in term.EnumerateObject()) CheckReferenceCalls(field.Value, pending);
+            }
+        }
+
+        private VariableTerm ReferenceActual(J raw, FunctionLabelLine target, int position)
+        {
+            // ConvertArg needs the actual token. SetTransporter takes GetArray() from both
+            // owned and forwarded vectors; no array element is read at binding time.
+            var head = Slot(raw);
+            var token = head.Identifier;
+            Require(token is UserDefinedVariableToken { IsPrivate: true, IsArray1D: true, IsCharacterData: false, IsConst: false }
+                    && raw.GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first && first.GetInt32() == 0,
+                    "reference actual");
+            if (target.MethodType == EraType.String)
+                Require(!token.IsReference, "debug reference actual");
+            else if (target.Arg.Length == 2)
+                Require(!token.IsReference && token.IsString && token.GetLength() >= referenceExtents[target], "reference vector");
+            else
+            {
+                // The reader forwards the very same vector and lends its own by-value scalar.
+                var owner = parentProcess.scaningLine as FunctionLabelLine;
+                Require(owner != null && owner.MethodType == EraType.Integer && owner.Arg.Length == 2 && ReferenceMethod(owner)
+                        && token == owner.Arg[position == 0 ? 0 : 1].Identifier, "reference forwarding");
+            }
+            return head;
+        }
+
         private VariableTerm Variable(string bank, IOperandTerm[] indices, bool write, bool parameter = false, bool shared = false)
         {
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, !shared);

@@ -15,7 +15,7 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
-    // Declare permits only all-REF or all-value signatures.
+    // Declare requires a leading REF for both all-REF debug methods and mixed integer methods.
     private static bool ReferenceMethod(FunctionLabelLine label) => label.Arg.Length != 0 && label.Arg[0].Identifier.IsReference;
 
     private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default, bool directCallF = false)
@@ -30,21 +30,18 @@ internal sealed partial class ErbLoader
         var raw = Items(value.GetProperty("args"), label.Arg.Length);
         Require(!method || raw.Length == label.Arg.Length, "method arity");
         bool byRef = ReferenceMethod(label);
-        Require(!byRef || directCallF && result == EraType.String, "reference dispatch");
+        bool mixed = byRef && result == EraType.Integer;
+        Require(!byRef || mixed || directCallF && result == EraType.String, "reference dispatch");
         var args = new IOperandTerm[raw.Length];
         for (int i = 0; i < args.Length; ++i)
         {
-            if (byRef)
+            if (label.Arg[i].Identifier.IsReference)
+                args[i] = ReferenceActual(raw[i], label, i);
+            else
             {
-                // Leave the VariableTerm on RowArgs: native ConvertArg transports the array itself.
-                var head = Slot(raw[i]);
-                Require(head.Identifier is UserDefinedVariableToken { IsPrivate: true, IsArray1D: true,
-                        IsReference: false, IsCharacterData: false, IsConst: false }
-                        && raw[i].GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first
-                        && first.GetInt32() == 0, "reference actual");
-                args[i] = head;
+                if (mixed) CheckReferenceCalls(raw[i]);
+                args[i] = Operand(raw[i]);
             }
-            else args[i] = Operand(raw[i]);
             Require(args[i].GetEraType() == label.Arg[i].GetEraType(), "argument type");
         }
         return (label, args);
@@ -218,7 +215,8 @@ internal sealed partial class ErbLoader
         var indices = matrix ? new IOperandTerm[] { new SingleTerm(0), new SingleTerm(0) } : new IOperandTerm[] { new SingleTerm(0) };
         var head = Variable(name, indices, false, shared: shared);
         var token = head.Identifier;
-        Require((token.IsArray1D || matrix) && !token.IsCharacterData && !token.IsCalc && (!write || !token.IsConst), "array capability");
+        Require((token.IsArray1D || matrix) && !token.IsCharacterData && !token.IsCalc && !token.IsReference
+                && (!write || !token.IsConst), "array capability");
         if (!shared && !token.IsPrivate)
             Require(!declaredOnly && (token.IsInteger || name is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"),
                     "array bank");
@@ -387,6 +385,153 @@ internal sealed partial class ErbLoader
         }
     }
 
+    // Inspect even nested/short-circuited arguments. Dynamic targets cannot prove that
+    // a predicate will not re-enter a borrower and overwrite its private state.
+    private void CheckReferencePredicate(int target)
+    {
+        var predicate = nativeLabels[target];
+        Require(predicate.IsMethod && predicate.MethodType == EraType.Integer && predicate.Arg.Length == 1
+                && predicate.Arg[0].IsInteger && nativeUnits[target].GetProperty("origins").GetArrayLength() == 0,
+                "reference predicate");
+        var pending = new Stack<int>();
+        var seen = new HashSet<int>();
+        pending.Push(target);
+        while (pending.Count != 0)
+        {
+            int index = pending.Pop();
+            if (!seen.Add(index)) continue;
+            var label = nativeLabels[index];
+            Require(label.IsMethod && !ReferenceMethod(label), "reference callback");
+            foreach (J op in nativeUnits[index].GetProperty("ops").EnumerateArray())
+            {
+                Require(Text(op.GetProperty("kind")) is not ("call-form-method" or "call-form-args" or "try-form"
+                        or "try-form-args" or "try-catch-form" or "try-catch-form-args"), "dynamic reference callback");
+                CheckReferenceCalls(op.GetProperty("value"), pending);
+            }
+        }
+    }
+
+    // Each reader has exactly two conditions targeting the same remover and counter.
+    private int CheckMixedBody(J unit, bool leaf)
+    {
+        Require(Nil(unit.GetProperty("localSize")) && Nil(unit.GetProperty("localsSize")), "reference locals");
+        var parameters = unit.GetProperty("params");
+        string Bank(int i) => Id(parameters[i].GetProperty("dest").GetProperty("bank"));
+        string vector = Bank(0), scalar = Bank(1);
+        var owned = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (J d in unit.GetProperty("private").EnumerateArray())
+        {
+            if (d.GetProperty("type").ValueEquals("PrivateRef")) continue;
+            Require(d.GetProperty("type").ValueEquals("Private") && !d.GetProperty("dynamic").GetBoolean()
+                    && !d.GetProperty("const").GetBoolean() && (!leaf || d.GetProperty("initial").GetArrayLength() == 0), "mixed private");
+            owned.Add(Id(d.GetProperty("name")), d.GetProperty("size").GetInt32());
+        }
+        static bool Head(J slot, string bank)
+        {
+            Typed(slot, "Slot", "bank", "indices");
+            return Id(slot.GetProperty("bank")) == bank && Items(slot.GetProperty("indices"), 1, 1)[0].GetInt32() == 0;
+        }
+        int extent = 2, calls = 0, removals = 0, traces = 0, helper = -1;
+        bool Read(J x, bool condition = false)
+        {
+            if (x.ValueKind == JsonValueKind.Number) return true;
+            if (x.ValueKind != JsonValueKind.Object) return false;
+            switch (Text(x.GetProperty("type")))
+            {
+                case "Slot":
+                    string name = Id(x.GetProperty("bank"));
+                    if (leaf && name == Bank(2)) return Head(x, name);
+                    return owned.ContainsKey(name) && Read(Items(x.GetProperty("indices"), 1, 1)[0]);
+                case "Index": return Read(x.GetProperty("value"));
+                case "Expr": return x.GetProperty("args").EnumerateArray().All(a => Read(a, condition));
+                case "Builtin":
+                    if (Text(x.GetProperty("name")) is not ("TOINT" or "STRLENS")) return false;
+                    J cell = Items(x.GetProperty("args"), 1, 1)[0];
+                    Typed(cell, "Slot", "bank", "indices");
+                    J axis = Items(cell.GetProperty("indices"), 1, 1)[0];
+                    if (axis.ValueKind == JsonValueKind.Object && axis.GetProperty("type").ValueEquals("Index"))
+                        axis = axis.GetProperty("value");
+                    if (axis.ValueKind == JsonValueKind.Number) extent = Math.Max(extent, Number(axis, 65535) + 1);
+                    return Id(cell.GetProperty("bank")) == vector && Read(axis);
+                case "RandomRange": return !leaf && x.GetProperty("low").GetInt32() == 0 && Read(x.GetProperty("high"));
+                case "Method" when !leaf && condition:
+                    int index = Number(x.GetProperty("target"), nativeLabels.Length - 1);
+                    var callee = nativeLabels[index];
+                    if (callee.Arg.Length != 3 || !referenceExtents.TryGetValue(callee, out int minimum)) return false;
+                    var args = Items(x.GetProperty("args"), 3, 3);
+                    if (!Head(args[0], vector) || !Read(args[1]) || !Head(args[2], scalar)) return false;
+                    if (args[1].ValueKind == JsonValueKind.Number) minimum = Math.Max(minimum, Number(args[1], 65535) + 1);
+                    extent = Math.Max(extent, minimum);
+                    if (calls++ == 0) helper = index;
+                    return helper == index;
+                default: return false;
+            }
+        }
+        bool Owned(J slot) => owned.ContainsKey(Id(slot.GetProperty("bank"))) && Read(slot);
+        void Guard(J test)
+        {
+            // Exactly !predicate(TOINT(vector:index)), using the removal index itself.
+            Typed(test, "Expr", "op", "args");
+            Require(test.GetProperty("op").ValueEquals("!"), "reference guard");
+            J call = Items(test.GetProperty("args"), 1, 1)[0];
+            Typed(call, "Method", "name", "target", "args");
+            J convert = Items(call.GetProperty("args"), 1, 1)[0];
+            Typed(convert, "Builtin", "name", "args");
+            Require(convert.GetProperty("name").ValueEquals("TOINT") && Read(convert), "reference guard conversion");
+            J axis = convert.GetProperty("args")[0].GetProperty("indices")[0];
+            Typed(axis, "Index", "value");
+            Require(Head(axis.GetProperty("value"), scalar), "reference guard index");
+            CheckReferencePredicate(Number(call.GetProperty("target"), nativeLabels.Length - 1));
+        }
+        var ops = Items(unit.GetProperty("ops"), 1_000_000, 1);
+        for (int i = 0; i < ops.Length; i++)
+        {
+            J v = ops[i].GetProperty("value");
+            string kind = Text(ops[i].GetProperty("kind"));
+            if (!leaf && kind is "debug-format" or "debug-format-line")
+            {
+                Typed(v, "Format", "fragments");
+                var parts = Items(v.GetProperty("fragments"), 4, 4);
+                Require(++traces == 1 && parts.Count(p => p.ValueKind == JsonValueKind.String) == 2
+                        && parts.All(p => p.ValueKind == JsonValueKind.String || p.GetProperty("type").ValueEquals("Slot")
+                            && Owned(p) && AllowedIndex(p)), "reference trace");
+                continue;
+            }
+            if (leaf && kind == "if" && !Read(v))
+            {
+                Require(i + 1 < ops.Length && ops[i + 1].GetProperty("kind").ValueEquals("remove-array"), "reference guard position");
+                Guard(v);
+                continue;
+            }
+            if (leaf && kind == "remove-array")
+            {
+                Require(++removals == 1 && Id(v.GetProperty("bank")) == vector && Head(v.GetProperty("start"), scalar)
+                        && v.GetProperty("count").GetInt64() == 1 && i + 1 < ops.Length
+                        && ops[i + 1].GetProperty("kind").ValueEquals("store"), "reference remove");
+                J decrement = ops[++i].GetProperty("value");
+                Typed(decrement, "Store", "dest", "value", "operator");
+                Require(Head(decrement.GetProperty("dest"), Bank(2)) && decrement.GetProperty("operator").ValueEquals("-=")
+                        && decrement.GetProperty("value").GetInt64() == 1, "reference decrement");
+                continue;
+            }
+            int before = calls;
+            Require(kind switch {
+                "if" => Read(v, true) && calls <= before + 1,
+                "elseif" or "return-method" => Read(v),
+                "else" or "end" => true,
+                "store" => !leaf && Owned(v.GetProperty("dest")) && Read(v.GetProperty("value")),
+                "for" => !leaf && Owned(v.GetProperty("counter")) && Read(v.GetProperty("start"))
+                         && Read(v.GetProperty("limit")) && Read(v.GetProperty("step")),
+                "next" or "break" or "continue" => !leaf,
+                "clear-array" => !leaf && owned.ContainsKey(Id(v)),
+                "fill" => !leaf && owned.ContainsKey(Id(v.GetProperty("bank"))) && Read(v.GetProperty("value")),
+                _ => false
+            }, "mixed reference body");
+        }
+        Require(leaf ? removals == 1 : calls == 2, "reference closure");
+        return extent;
+    }
+
     private void Assemble(J unit, FunctionLabelLine label)
     {
         int src = unit.GetProperty("source").GetInt32();
@@ -396,9 +541,11 @@ internal sealed partial class ErbLoader
         privateNames = unit.GetProperty("private").EnumerateArray()
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
-        if (ReferenceMethod(label)) CheckReferenceBody(unit, ops);
+        bool removalLeaf = label.Arg.Length == 3 && referenceExtents.ContainsKey(label);
+        if (ReferenceMethod(label) && label.MethodType == EraType.String) CheckReferenceBody(unit, ops);
         Dictionary<int, int?> pending = null;
         bool forbidForward = false, hasFor = false, legacyExit = false;
+        bool extendedRestart = false;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -589,6 +736,13 @@ internal sealed partial class ErbLoader
                     Require(returned.Length <= GlobalStatic.VariableData.DataIntegerArray[
                         (int)(VariableCode.RESULT & VariableCode.__LOWERCASE__)].Length, "RESULT capacity");
                     Emit("RETURN", new ExpressionArrayArgument(returned.Select(Integer).ToList())); break;
+                case "restart-procedure": case "restart-text-method":
+                    Require(!label.IsEvent && !label.IsSystem && !ReferenceMethod(label)
+                            && (kind == "restart-procedure" ? !label.IsMethod
+                                : label.IsMethod && label.MethodType == EraType.String)
+                            && blocks.All(b => b.Kind == "if"), "restart context");
+                    extendedRestart = true;
+                    Emit("RESTART"); break;
                 case "restart-method":
                     Require(label.IsMethod && label.MethodType == EraType.Integer && blocks.All(b => b.Kind == "if"),
                             "restart context");
@@ -610,6 +764,10 @@ internal sealed partial class ErbLoader
                 case "power":
                     var power = Items(v, 3, 3);
                     Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;
+                case "store" when removalLeaf && index > 0 && ops[index - 1].GetProperty("kind").ValueEquals("remove-array"):
+                    // Only the verified adjacent count[0] -= 1 writes through a REF.
+                    // A failed removal never executes this instruction.
+                    Emit("SET", new SpSetArgument(label.Arg[2], null) { IsConst = true, AddConst = true, ConstInt = -1 }); break;
                 case "store": Emit("SET", Store(v)); break;
                 case "character-update":
                     var (updateInstruction, updateArgument) = CharacterUpdate(v);
@@ -630,7 +788,7 @@ internal sealed partial class ErbLoader
                     Emit("VARSET", new SpVarSetArgument(column, new SingleTerm(""), null, null)); break;
                 case "remove-array":
                     Typed(v, "RemoveArray", "bank", "start", "count");
-                    var head = ArrayHead(Id(v.GetProperty("bank")), true);
+                    var head = removalLeaf ? label.Arg[0] : ArrayHead(Id(v.GetProperty("bank")), true);
                     Require(head.Identifier.IsArray1D, "remove dimension");
                     Emit("ARRAYREMOVE", new SpArrayControlArgument(head, Integer(v.GetProperty("start")), Integer(v.GetProperty("count")))); break;
                 case "fill":
@@ -665,6 +823,11 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
+        // Check both sides of the restart, even completed blocks and later jumps.
+        if (extendedRestart)
+            Require(pending == null && !hasFor && !forbidForward && !ops.Any(op =>
+                Text(op.GetProperty("kind")) is "trycall" or "tryjump" or "try-form" or "try-form-args"
+                    or "debug-format" or "debug-format-line"), "restart scope");
         Require(pending == null || (!forbidForward && pending.Count == 0 && !(hasFor && legacyExit)), "forward scope");
         Require(!label.IsMethod || Text(ops[^1].GetProperty("kind")) is "return-method" or "return-text-method", "method return");
         addLine(new NullLine(), last);

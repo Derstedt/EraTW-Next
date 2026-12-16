@@ -1,4 +1,4 @@
-"""Explicit author-side selection of a single pair of ERB method sources."""
+"""Explicit author-side selection of disjoint pairs of ERB method sources."""
 from __future__ import annotations
 
 from codecs import BOM_UTF8
@@ -72,7 +72,7 @@ def _signature(path: str, raw: bytes, block: _Block):
             text = True
     symbols = Symbols(native=True, methods=(name,), text_methods=frozenset({name} if text else ()))
     units = lower(b'\n'.join(lines[:end]), author=False, aliases={}, symbols=symbols)
-    if len(units) != 1 or units[0].issues or not units[0].method or units[0].source_name != block.name:
+    if len(units) != 1 or units[0].issues or units[0].source_name != block.name:
         raise ValueError(error)
     return units[0].returns, units[0].params
 
@@ -94,8 +94,19 @@ def method_path_key(path: str) -> str:
 
 def select_methods(inputs: dict[str, bytes], selected: str) -> dict[str, bytes]:
     """Mask only the other source's conflicting methods, preserving byte coordinates."""
-    if not isinstance(selected, str) or selected not in inputs:
+    return select_method_groups(inputs, (selected,))[0]
+
+
+def select_method_groups(inputs: dict[str, bytes], selected: tuple[str, ...]
+                         ) -> tuple[dict[str, bytes], list[tuple[str, str]]]:
+    """Choose disjoint groups against one original inventory; order never grants priority."""
+    if (not isinstance(selected, tuple) or not selected
+            or any(not isinstance(path, str) or path not in inputs for path in selected)):
         raise ValueError('expected an exact method source path')
+    chosen = set(selected)
+    if len(chosen) != len(selected):
+        raise ValueError('repeated method source')
+    indexed = {}
     owners = defaultdict(list)
     declarations = set()
     paths = set()
@@ -111,9 +122,22 @@ def select_methods(inputs: dict[str, bytes], selected: str) -> dict[str, bytes]:
         if package.opaque:
             raise ValueError(f'{path}:1: uncertain variant declarations')
         declarations.update(package.declarations)
+        indexed[path] = {key.upper() for key in package.labels}
         for key, count in package.labels.items():
             owners[key.upper()].extend([path] * min(count, 2))
 
+    pairs = []
+    masks = {}
+    for path in sorted(selected):
+        peer, masked = _select_pair(inputs, path, owners, indexed, declarations)
+        if peer in chosen or peer in masks:
+            raise ValueError('overlapping method source groups')
+        pairs.append((path, peer))
+        masks[peer] = masked
+    return {**inputs, **masks}, pairs
+
+
+def _select_pair(inputs, selected, owners, indexed, declarations) -> tuple[str, bytes]:
     active = _blocks(selected, inputs[selected])
     peers = set()
     for key in active:
@@ -129,16 +153,28 @@ def select_methods(inputs: dict[str, bytes], selected: str) -> dict[str, bytes]:
     if not shared or not shared.isdisjoint(declarations):
         raise ValueError('missing or shadowed method pair')
     for path, blocks in ((selected, active), (peer, inactive)):
-        indexed = {key for key, group in owners.items() if path in group}
-        if indexed != blocks.keys() or any(len(owners[key]) != 1 for key in indexed - shared):
+        if indexed[path] != blocks.keys() or any(len(owners[key]) != 1 for key in blocks.keys() - shared):
             raise ValueError('ambiguous or overlapping method source groups')
     masked = bytearray(inputs[peer])
+    end = 0
+    has_method = False
     for key, right in inactive.items():
         if key not in shared:
             continue
+        if not end <= right.start < right.stop <= len(masked):
+            raise ValueError('invalid variant mask coordinates')
+        end = right.stop
         left = active[key]
-        if (left.name != right.name or _signature(selected, inputs[selected], left)
-                != _signature(peer, inputs[peer], right)):
+        signature = _signature(selected, inputs[selected], left)
+        if left.name != right.name or signature != _signature(peer, inputs[peer], right):
             raise ValueError(f'{peer}:{right.line}: incompatible method variants')
+        if signature[0] is not None:
+            has_method = True
+        elif inputs[selected][left.start:left.stop] != inputs[peer][right.start:right.stop]:
+            # A companion procedure may own private state. Only an explicit
+            # method selection can determine its owner, never directory order.
+            raise ValueError(f'{peer}:{right.line}: differing companion procedures')
         masked[right.start:right.stop] = re.sub(rb'[^\r\n]', b' ', inputs[peer][right.start:right.stop])
-    return {**inputs, peer: bytes(masked)}
+    if not has_method:
+        raise ValueError('expected at least one shared method')
+    return peer, bytes(masked)

@@ -10,13 +10,14 @@ from typing import NamedTuple
 from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    PaddedInteger, QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _builtin, _quoted_end, _unquote,
+                    BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
+                    _builtin, _quoted_end, _unquote,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 35
-COMPILER = 'n01.46'
+IR_VERSION = 36
+COMPILER = 'n01.47'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -187,7 +188,9 @@ OUTPUT_WORDS.update({'debug-format': '调试插值', 'debug-format-line': '调�
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
 AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
-AUTHOR['重启方法'] = 'RESTART'
+RESTART_WORDS = {'restart-method': '重启方法', 'restart-procedure': '重启过程',
+                 'restart-text-method': '重启字符串方法'}
+AUTHOR.update(dict.fromkeys(RESTART_WORDS.values(), 'RESTART'))
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
@@ -1005,6 +1008,107 @@ def _ref_debug_body(ops: list[Op], private: list[Private | PrivateText | Private
     return True
 
 
+def _ref_guard(op: Op, params: tuple[Parameter, ...]) -> Method | None:
+    """Only IF !predicate(TOINT(vector:index)), using the removal index itself."""
+    test = op.value
+    if (len(params) != 3 or op.kind != 'if' or not isinstance(test, Expr)
+            or test.op != '!' or len(test.args) != 1):
+        return None
+    call = test.args[0]
+    if type(call) is not Method or len(call.args) != 1:
+        return None
+    cell = SharedTextSlot(params[0].dest.bank, (Index(params[1].dest),))
+    return call if call.args[0] == Builtin('TOINT', (cell,)) else None
+
+
+def _ref_integer_body(ops: list[Op], params: tuple[Parameter, ...], private) -> bool:
+    """Close the two integer REF roles locally. bind proves the target of each edge."""
+    helper = len(params) == 3
+    vector = params[0].dest.bank
+    owned = {d.name: d.size for d in private if isinstance(d, Private) and not d.const and not d.dynamic}
+    if (len(owned) + len(params) - 1 != len(private)
+            or helper and any(isinstance(d, Private) and d.initial for d in private)):
+        return False
+    sites = []
+
+    def readable(value, condition=False):
+        if type(value) is int:
+            return True
+        if isinstance(value, Index):
+            return readable(value.value)
+        if type(value) is Slot:
+            if helper and value == params[2].dest:
+                return True
+            if value.bank not in owned or len(value.indices) != 1:
+                return False
+            axis, = value.indices
+            index = axis.value if isinstance(axis, Index) else axis
+            if type(index) is int:
+                return 0 <= index < owned[value.bank]
+            return readable(index)
+        if isinstance(value, Expr):
+            return all(readable(arg, condition) for arg in value.args)
+        if isinstance(value, Builtin) and value.name in ('TOINT', 'STRLENS'):
+            cell, = value.args
+            return (type(cell) is SharedTextSlot and cell.bank == vector and len(cell.indices) == 1
+                    and readable(cell.indices[0]))
+        if not helper and isinstance(value, RandomRange):
+            return value.low == 0 and readable(value.high)
+        if not helper and condition and type(value) is Method and len(value.args) == 3:
+            array, index, counter = value.args
+            # The host assembles every reader, even one with no incoming calls.
+            if type(index) is int and not 0 <= index < 65536:
+                return False
+            if (type(array) is BareTextSlot and array.bank == vector and readable(index)
+                    and type(counter) is BareSlot and counter == params[1].dest):
+                sites.append(value.name)
+                return True
+        return False
+
+    removed = traced = False
+    for i, op in enumerate(ops):
+        value = op.value
+        if not helper and op.kind in ('debug-format', 'debug-format-line'):
+            if (traced or not isinstance(value, Format) or len(value.fragments) != 4
+                    or sum(type(v) is str for v in value.fragments) != 2
+                    or not all(type(v) is str or type(v) is Slot and stable_index(v) and readable(v)
+                               for v in value.fragments)):
+                return False
+            traced = True
+        elif helper and _ref_guard(op, params) is not None:
+            if i + 1 == len(ops) or ops[i + 1].kind != 'remove-array':
+                return False
+        elif op.kind in ('if', 'elseif', 'return-method'):
+            before = len(sites)
+            if not readable(value, op.kind == 'if') or len(sites) > before + 1:
+                return False
+        elif helper and op.kind == 'remove-array':
+            if (removed or value != RemoveArray(vector, params[1].dest, 1)
+                    or i + 1 == len(ops) or ops[i + 1].kind != 'store'
+                    or ops[i + 1].value != Store(params[2].dest, 1, '-=')):
+                return False
+            removed = True
+        elif op.kind == 'store':
+            if helper:
+                # The remove branch above has already checked this exact decrement.
+                if not i or ops[i - 1].kind != 'remove-array':
+                    return False
+            elif value.dest.bank not in owned or not readable(value.dest) or not readable(value.value):
+                return False
+        elif not helper and op.kind == 'for':
+            if not all(map(readable, value)):
+                return False
+        elif not helper and op.kind in ('next', 'break', 'continue'):
+            continue
+        elif not helper and op.kind == 'clear-array' and value in owned:
+            continue
+        elif not helper and op.kind == 'fill' and value.bank in owned and readable(value.value):
+            continue
+        elif op.kind not in ('else', 'end'):
+            return False
+    return removed if helper else len(sites) == 2 and sites[0] == sites[1]
+
+
 # Preserve bare-name evidence until declarations distinguish REF from cell zero.
 _NativeParam = tuple[str, int, int | Literal | None, bool]
 
@@ -1124,16 +1228,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             declared = {d.name: d for d in private}
             refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
             if refs:
-                if (returns != 'str' or len(refs) != len(specs)
-                        or any(not bare or bank not in refs for bank, _, _, bare in specs)):
+                if returns == 'str':
+                    valid = len(refs) == len(specs)
+                else:
+                    # Only (text REF, integer) -> (text REF, integer, integer REF).
+                    valid = (returns == 'int' and len(specs) in (2, 3) and len(refs) == len(specs) - 1
+                             and specs[0][0] in refs and refs[specs[0][0]].text
+                             and isinstance(declared.get(specs[1][0]), Private)
+                             and (len(specs) == 2 or specs[2][0] in refs and not refs[specs[2][0]].text))
+                if not valid or any(not bare for bank, _, _, bare in specs if bank in refs):
                     reject('ref-signature', header)
                     return
-                symbols.private_parameters = names
-                params = tuple(Parameter((SharedTextSlot if refs[bank].text else Slot)(bank, (0,)), None)
-                               for bank in names)
-                return
             bound = []
             for bank, index, default, bare in specs:
+                if bank in refs:
+                    dest = (SharedTextSlot if refs[bank].text else Slot)(bank, (0,))
+                    bound.append(Parameter(dest, None))
+                    continue
                 if bank in ('ARG', 'ARGS'):
                     text = bank == 'ARGS'
                     dest = Slot(bank, (index,))
@@ -1168,6 +1279,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         else:
             reject('signature', header, State.BLOCKED if author else State.LEGACY)
 
+    def ref_helper() -> bool:
+        # bind_parameter already proved the types; finish still has to prove
+        # the ordered remove/decrement pair before either operation can escape.
+        return returns == 'int' and len(params) == 3 and params[0].default is params[2].default is None
+
     def finish() -> None:
         nonlocal single, transfer, data_block
         if data_block:
@@ -1180,6 +1296,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('skip-boundary', skip)
         if blocks:
             reject('unclosed-' + blocks[0].kind, blocks[0].at)
+        # Check the entire unit before lowering local jumps: even a later
+        # transfer or a completed loop makes the new restart forms ineligible.
+        if returns != 'int' and (restart := next((o for o in ops if o.kind in RESTART_WORDS), None)):
+            if transfer or any(o.kind in LOOPS or o.kind.startswith(('try', 'debug-')) for o in ops):
+                reject('restart-context', restart.at)
         if transfer:
             structured = None
             if not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
@@ -1217,8 +1338,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 reject('method-fallthrough', method)
         if not errors and any(isinstance(d, PrivateRef) for d in private):
-            if (not method or returns != 'str' or not params or any(p.default is not None for p in params)
-                    or lengths or not _ref_debug_body(ops, private)):
+            if (not method or not params or lengths or not (
+                    returns == 'str' and all(p.default is None for p in params) and _ref_debug_body(ops, private)
+                    or returns == 'int' and _ref_integer_body(ops, params, private))):
                 reject('ref-body', header)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
@@ -1773,7 +1895,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             items = arguments(',' + arg)
             if len(items) != 3:
                 raise Invalid('remove-arity')
-            bank, _ = _writable_vector(items[0], symbols)
+            if ref_helper() and items[0] == params[0].dest.bank:
+                bank = items[0]
+            else:
+                bank, _ = _writable_vector(items[0], symbols)
             start, count = (expression(v, symbols) for v in items[1:])
             op = Op('remove-array', RemoveArray(bank, start, count), at)
         elif symbols.native and key == 'CALLF':
@@ -1815,9 +1940,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('fill-target')
             op = Op('fill', Fill(bank, expression(rhs, symbols) if sep else 0), at)
         elif symbols.native and key == 'RESTART':
-            if arg.strip() or returns != 'int' or transfer or any(b.kind != 'if' for b in blocks):
+            kind = ('restart-method' if returns == 'int' else
+                    'restart-text-method' if returns == 'str' else 'restart-procedure')
+            if (arg.strip() or transfer or any(b.kind != 'if' for b in blocks)
+                    or author and token != RESTART_WORDS[kind]
+                    or returns != 'int' and (not name or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)
+                                             or any(isinstance(d, PrivateRef) for d in private))):
                 raise Invalid('restart-context')
-            op = Op('restart-method', None, at)
+            op = Op(kind, None, at)
         elif key == 'RETURNF':
             if not method:
                 raise Invalid('not-method')
@@ -1874,7 +2004,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             step = STEP.fullmatch(statement_text)
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
-            if step:
+            if (ref_helper() and (step or assign)[1] in (params[2].dest.bank, params[2].dest.render())
+                    and (step and step[2] == '--' or assign and assign[2] == '-=' and assign[3].strip() == '1')):
+                dest, operator, rhs = params[2].dest, '-=', 1
+            elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
                 operator = assign[2]

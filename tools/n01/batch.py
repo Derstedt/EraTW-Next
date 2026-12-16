@@ -18,9 +18,11 @@ from .domains import method_domains
 from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit, lower)
+                       RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
+                       _ref_guard, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormCall, FormMethod, GetNum, Invalid, Literal, Method,
+from .terms import (BareFirst, BareSlot, BareTextSlot, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
+                    FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
 
@@ -98,10 +100,20 @@ class InactiveSource:
     selected: str
     source: Source
     view_digest: bytes
+    skipped: bool
 
     def identity(self) -> str:
         key = self.selected.encode() + b'\0' + self.source.path.encode() + b'\0' + self.view_digest
         return 'method-source:' + sha256(key).hexdigest()
+
+
+def _selection_id(views: tuple[InactiveSource, ...]) -> str:
+    if len(views) == 1:
+        return views[0].identity()  # Keep existing single-pair receipts stable.
+    digest = sha256()
+    for view in views:
+        digest.update(view.identity().encode() + bytes([view.skipped]))
+    return 'method-source:' + digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -114,19 +126,26 @@ class Build:
     ir_version: int = IR_VERSION
     compiler: str = COMPILER
     inert: dict[str, str] = field(default_factory=dict)
-    inactive: InactiveSource | None = None
+    inactive: tuple[InactiveSource, ...] | None = None
     method_groups: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
+
+    @property
+    def inactive_paths(self) -> frozenset[str]:
+        return frozenset(v.source.path for v in self.inactive or () if v.skipped)
 
     def check_inert(self) -> None:
         empty = {path for path, units in self.files.items() if not units}
         expected = set(self.inert)
-        skipped = self.inactive
-        if skipped is not None:
-            if (not isinstance(skipped, InactiveSource) or skipped.source not in self.manifest
-                    or skipped.source.path in expected or not self.files.get(skipped.selected)
-                    or skipped.identity() != self.profile.variants):
+        views = self.inactive
+        if views is not None:
+            if (not isinstance(views, tuple) or not views
+                    or any(not isinstance(v, InactiveSource) or v.source not in self.manifest
+                           or v.source.path in expected or not self.files.get(v.selected)
+                           or type(v.skipped) is not bool for v in views)
+                    or len({p for v in views for p in (v.selected, v.source.path)}) != 2 * len(views)
+                    or _selection_id(views) != self.profile.variants):
                 raise ValueError('invalid inactive evidence')
-            expected.add(skipped.source.path)
+            expected.update(self.inactive_paths)
         if (empty != expected or any(reason not in INERT_REASONS for reason in self.inert.values())
                 or empty and not self.profile.adapted):
             raise ValueError('invalid inert evidence')
@@ -145,8 +164,9 @@ class Build:
             file_votes = counts(max(u.state for u in group) for group in groups if group)
             if inert_count := sum(s.path in self.inert for s in sources):
                 file_votes['INERT'] = inert_count
-            if self.inactive is not None and self.inactive.source in sources:
-                file_votes['INACTIVE'] = 1
+            inactive = self.inactive_paths
+            if count := sum(s.path in inactive for s in sources):
+                file_votes['INACTIVE'] = count
             # Each code votes once per file. A sole diagnostic family may still
             # hide another failure once its syntax is understood.
             blockers = [{i.code for u in g for i in u.issues if i.state == State.BLOCKED} for g in groups]
@@ -185,7 +205,7 @@ class Build:
                   'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
-                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行', 'restart-method': '重启方法',
+                  'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行', **RESTART_WORDS,
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
         value_words = {'print-values': '逐项输出', 'print-values-line': '逐项输出行',
                        'print-values-wait': '逐项输出等待', 'return-values': '返回'}
@@ -430,9 +450,9 @@ def _explicit_methods(value, tails: dict[int, tuple]):
         if child is not original:
             changes[field.name] = child
     if isinstance(value, Method) and id(value) in tails:
-        text_positions, defaults, holes = tails[id(value)]
+        text_positions, defaults, fixed = tails[id(value)]
         args = changes.get('args', value.args)
-        changes['args'] = tuple(holes[i] if arg is None else Builtin('TOSTR', (arg,)) if i in text_positions else arg
+        changes['args'] = tuple(fixed[i] if i in fixed else Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                 for i, arg in enumerate(args)) + defaults
     return replace(value, **changes) if changes else value
 
@@ -461,6 +481,56 @@ def placeholder_pair(empty: Unit, actual: Unit) -> bool:
                     for u in (empty, actual))
             and len(empty.ops) == 1 and (empty.empty_candidate or empty.ops[0].kind == 'placeholder')
             and bool(actual.ops) and actual.ops[0].kind not in ('fallthrough', 'placeholder'))
+
+
+def _ref_indices(value):
+    """Literal reads and removal positions in a locally certified integer REF body.
+
+    Live axes stay on the original operand for host bounds checks.
+    """
+    if type(value) is SharedTextSlot:
+        axis, = value.indices
+        index = axis.value if isinstance(axis, Index) else axis
+        if type(index) is int:
+            yield index
+    elif isinstance(value, tuple):
+        for item in value:
+            yield from _ref_indices(item)
+    elif is_dataclass(value):
+        if type(value) is Method and len(value.args) == 3 and type(value.args[1]) is int:
+            yield value.args[1]
+        for field in fields(value):
+            yield from _ref_indices(getattr(value, field.name))
+
+
+def _integer_ref_edge(caller: Unit, target: Unit, op: Op, call: Method, extents: dict[str, int]) -> bool:
+    """Strictly descending REF roles: owner -> reader -> remover.
+
+    Check outgoing as well as incoming edges: a by-value lookalike must
+    never receive a borrowed vector as an implicit cell-zero argument.
+    """
+    if (type(call) is not Method or target.returns != 'int' or len(target.params) not in (2, 3)
+            or target.params[0].default is not None or not call.args
+            or not isinstance(call.args[0], SharedTextSlot) or call.args[0].indices != (0,)):
+        return False
+    vector = call.args[0].bank
+    if len(target.params) == 2:
+        # A one-cell declaration cannot be distinguished from a scalar here.
+        return ((isinstance(call.args, BareFirst) or type(call.args[0]) is BareTextSlot)
+                and not any(isinstance(d, PrivateRef) for d in caller.private)
+                and any(isinstance(d, PrivateText) and d.name == vector and not d.const
+                        and d.size > 1 and d.size >= extents[target.name] for d in caller.private)
+                and not any(calls(call.args)))
+    if (type(call.args[0]) is not BareTextSlot or len(call.args) != 3 or op.kind != 'if'
+            or caller.returns != 'int' or len(caller.params) != 2
+            or caller.params[0].default is not None or caller.params[0].dest.bank != vector
+            or target.params[2].default is not None or call.args[1] is None):
+        return False
+    counter = call.args[2]
+    return (type(counter) is BareSlot and counter == caller.params[1].dest and counter.indices == (0,)
+            and type(caller.params[1].default) is int
+            and any(isinstance(d, Private) and d.name == counter.bank and d.size == 1 and not d.const
+                    for d in caller.private))
 
 
 def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
@@ -511,6 +581,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 ref_targets.add((path, slot))
             if unit.issues:
                 pending.append((path, slot))
+    # Both roles share the same vector. Include literal reads in the leaf
+    # even if it follows its caller in the manifest. Ambiguity and missing
+    # edges are still rejected by ordinary linking below.
+    mixed = [files[p][i] for p, i in ref_targets if files[p][i].returns == 'int' and not files[p][i].issues]
+    extents = {u.name: 1 + max(_ref_indices(u.ops), default=0) for u in mixed}
+    for unit in mixed:
+        if len(unit.params) == 2:
+            for call in calls(unit.ops):
+                extents[unit.name] = max(extents[unit.name], extents.get(call.name, 0))
     # Keep every occurrence in files, but resolve references through one
     # representative only after checking the entire possible declaration set.
     # Propagate failures both ways, including failures discovered through cycles.
@@ -558,8 +637,12 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     templates = {}
     exact_templates = {}
     procedure_guards = {}
+    ref_guards = []
+    ref_hazards = ref_targets.copy()
 
     def link_form(loc, op, op_index):
+        # Dynamic dispatch is outside the proof for a live borrowed vector.
+        ref_hazards.add(loc)
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
@@ -678,7 +761,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
                               or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
-                        elif not target.issues and (dest, index) in ref_targets:
+                        elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.
                             if (not package or package.opaque or package.labels[call.name] != 1
@@ -687,6 +770,18 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif not target.issues:
                             try:
+                                if loc in ref_targets or (dest, index) in ref_targets:
+                                    if not package or package.opaque or package.labels[call.name] != 1:
+                                        raise Invalid('ref-argument')
+                                    if (dest, index) not in ref_targets:
+                                        if (unit.returns != 'int' or _ref_guard(op, unit.params) is not call
+                                                or target.returns != 'int' or len(target.params) != 1
+                                                or type(target.params[0].default) is not int
+                                                or is_text(target.params[0].dest)):
+                                            raise Invalid('ref-argument')
+                                        ref_guards.append((loc, op.at, (dest, index)))
+                                    elif not _integer_ref_edge(unit, target, op, call, extents):
+                                        raise Invalid('ref-argument')
                                 method = isinstance(call, Method)
                                 if method and package is None and len(call.args) != len(target.params):
                                     raise Invalid('arity')
@@ -719,15 +814,34 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         args = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                                      for i, arg in enumerate(args))
                                 values = Call(call.name, args).values_for(target.params)
-                                if holes or (method and (text_positions or len(values) > len(args))):
+                                bare = isinstance(call.args, BareFirst)
+                                if bare or holes or (method and (text_positions or len(values) > len(args))):
                                     defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                                      for v in values[len(args):])
-                                    tails[id(call)] = text_positions, defaults, holes
+                                    # Consume source evidence only after signature validation.
+                                    # By-value calls keep their normal cell-zero slot and draft.
+                                    fixed = holes
+                                    if bare and target.params[0].default is None:
+                                        fixed = {**holes, 0: BareTextSlot(*call.args[0])}
+                                    tails[id(call)] = text_positions, defaults, fixed
                             except Invalid as exc:
                                 fail(loc, Issue(str(exc), op.at, via=(dest, index)))
                         callers[targets[0]].append((loc, op.at))
             if tails and not linked[path][slot].issues:
                 linked[path][slot] = replace(unit, ops=_explicit_methods(unit.ops, tails))
+    if ref_guards:
+        # Reverse reachability over the complete graph, including cycles and
+        # nested expressions. Reject only the borrowing edge, not unrelated
+        # uses of an otherwise valid predicate or dynamic method.
+        queue = deque(ref_hazards)
+        while queue:
+            for caller, _ in callers.get(queue.popleft(), ()):
+                if caller not in ref_hazards:
+                    ref_hazards.add(caller)
+                    queue.append(caller)
+        for helper, at, guard in ref_guards:
+            if guard in ref_hazards:
+                fail(helper, Issue('ref-reentry', at, via=guard))
     while pending:
         path, slot = pending.popleft()
         for caller, at in callers.get((path, slot), ()):
@@ -743,9 +857,11 @@ class Session:
         self._cache: dict[Source, tuple[Unit, ...]] = {}
 
     def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False,
-              native: bool = False, method_source: str | None = None) -> Build:
+              native: bool = False, method_source: str | tuple[str, ...] | None = None) -> Build:
         selecting = method_source is not None
-        if selecting and (not profile.adapted or drafts or type(method_source) is not str or not method_source):
+        choices = (method_source,) if type(method_source) is str else method_source
+        if selecting and (not profile.adapted or drafts or type(choices) is not tuple or not choices
+                          or any(type(v) is not str or not v for v in choices)):
             raise ValueError('method source requires native rules and ERB input')
         if profile.variants.startswith('method-source:'):
             raise ValueError('method selection requires an explicit source, not a previous receipt')
@@ -759,7 +875,7 @@ class Session:
         # Freeze the full list and read each selected file once, before parsing any unit.
         paths = enumerate_inputs(root, drafts or native or selecting)
         if selecting:
-            from .variants import method_path_key, select_methods
+            from .variants import method_path_key, select_method_groups
         if native or selecting:
             excluded = '.erb' if drafts else '.story'
             seen = set()
@@ -779,7 +895,8 @@ class Session:
                 seen.add(path_key)
         snapshot: dict[Source, bytes | None] = {}
         inert: dict[str, str] = {}
-        skipped = None
+        views = None
+        skipped = set()
         package = PackageNames() if profile.adapted else None
         symbols = Symbols(native=profile.adapted, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
                           methods=tuple(n.casefold() for n in profile.verified_methods))
@@ -807,25 +924,24 @@ class Session:
             # Selection precedes *all* name discovery. Only the byte view changes;
             # the original manifest, source ordinals and byte offsets never do.
             inputs = {s.path: raw for s, raw in snapshot.items() if s.kind == 'erb' and raw is not None}
-            if method_source not in inputs or profile.variants != 'unknown':
+            if profile.variants != 'unknown':
                 raise ValueError('invalid or conflicting method source')
-            view = select_methods(inputs, method_source)
-            masked = [s for s in snapshot if s.kind == 'erb' and view.get(s.path) != snapshot[s]]
-            if view.keys() != inputs.keys() or len(masked) != 1 or masked[0].path == method_source:
-                raise ValueError('expected one inactive method source')
-            inactive = masked[0]
-            data = view[inactive.path]
-            if len(data) != len(snapshot[inactive]):
-                raise ValueError('method selection changed source offsets')
-            snapshot[inactive] = data
-            # A change in another file may move the masked ranges of an otherwise
-            # unchanged source. Include the effective mask in the cache key too.
-            receipt = InactiveSource(method_source, inactive, sha256(data).digest())
-            profile = replace(profile, variants=receipt.identity())
-            # Only the selector-proved peer may have no labels left. An inert
-            # original or any unexplained active content is not such a peer.
-            if inactive.path not in inert and inert_reason(data) in ('blank', 'comments'):
-                skipped = receipt
+            view, pairs = select_method_groups(inputs, choices)
+            masked = {s.path: s for s in snapshot if s.kind == 'erb' and view.get(s.path) != snapshot[s]}
+            if view.keys() != inputs.keys() or masked.keys() != {peer for _, peer in pairs}:
+                raise ValueError('unexpected masked method sources')
+            receipts = []
+            for selected, peer in pairs:
+                source, data = masked[peer], view[peer]
+                if len(data) != len(snapshot[source]):
+                    raise ValueError('method selection changed source offsets')
+                snapshot[source] = data
+                # Partial masks affect the cache too, but still compile their unique labels.
+                if peer not in inert and inert_reason(data) in ('blank', 'comments'):
+                    skipped.add(peer)
+                receipts.append(InactiveSource(selected, source, sha256(data).digest(), peer in skipped))
+            views = tuple(receipts)
+            profile = replace(profile, variants=_selection_id(views))
         # Keep the effective script/header view (including rejected units) only
         # until this bind. Header bytes are otherwise released after parsing.
         sources = {s.path: raw for s, raw in snapshot.items() if s.kind != 'csv'} if package else None
@@ -894,7 +1010,7 @@ class Session:
         for src, data in snapshot.items():
             if src.kind not in ('erb', 'story'):
                 continue
-            if src.path in inert or (skipped is not None and src == skipped.source):
+            if src.path in inert or src.path in skipped:
                 units = ()
                 hits += int(src in previous)
             elif data is None:
@@ -929,7 +1045,7 @@ class Session:
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
-        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=skipped,
+        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=views,
                        method_groups=groups)
         result.check_inert()
         self._context, self._cache = context, fresh
@@ -940,11 +1056,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--native-rules', action='store_true')
-    parser.add_argument('--method-source', action='append', help='One exact relative ERB path (native import only)')
+    parser.add_argument('--method-source', action='append', help='One exact relative ERB path per independent method pair (native import only)')
     args = parser.parse_args()
     try:
-        # Unpack exactly one choice; never let a later option override the first.
-        method_source, = args.method_source or (None,)
+        method_source = tuple(args.method_source) if args.method_source else None
         profile = Profile.native_rules() if args.native_rules else Profile()
         report = Session().build(args.root, profile, method_source=method_source).summary()
     except (OSError, ValueError):

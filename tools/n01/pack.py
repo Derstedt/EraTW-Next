@@ -54,7 +54,7 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
 
 
 def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile(),
-                 method_source: str | None = None) -> bytes:
+                 method_source: str | tuple[str, ...] | None = None) -> bytes:
     build = Session().build(root, profile, drafts=drafts, native=True, method_source=method_source)
     build.check_inert()
     # Native builds already enforce printable, unique paths. Only direct CSV
@@ -76,8 +76,9 @@ def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile
     targets = {}
     origins = {}
     placeholders = {}
+    inactive = build.inactive_paths
     for index, source in enumerate(build.manifest):
-        if source.path in build.inert or (build.inactive is not None and source == build.inactive.source):
+        if source.path in build.inert or source.path in inactive:
             continue  # Still present in sources, never a callable unit or origin.
         for slot, unit in enumerate(build.files.get(source.path, ())):
             if unit.issues:
@@ -162,11 +163,10 @@ def main() -> int:
     parser.add_argument('output', type=Path)
     parser.add_argument('--drafts', action='store_true')
     parser.add_argument('--native-rules', action='store_true')
-    parser.add_argument('--method-source', action='append', help='One exact relative ERB path (native import only)')
+    parser.add_argument('--method-source', action='append', help='One exact relative ERB path per independent method pair (native import only)')
     args = parser.parse_args()
     try:
-        # Unpack exactly one choice; never let a later option override the first.
-        method_source, = args.method_source or (None,)
+        method_source = tuple(args.method_source) if args.method_source else None
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
         profile = Profile.native_rules() if args.native_rules else Profile()

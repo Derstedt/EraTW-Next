@@ -118,7 +118,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir35", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir36", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -239,6 +239,7 @@ namespace MinorShift.Emuera.GameProc
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
+        private Dictionary<FunctionLabelLine, int> referenceExtents;
         private Dictionary<string, FunctionLabelLine> packageMethods;
         private J[] nativeUnits;
         private HashSet<string> nativeBuiltins;
@@ -306,8 +307,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.46"
-                        && root.GetProperty("ir").GetInt32() == 35, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.47"
+                        && root.GetProperty("ir").GetInt32() == 36, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -382,6 +383,15 @@ namespace MinorShift.Emuera.GameProc
                 // Check conflicts across the whole package, including later declarations.
                 nativeBuiltins = new HashSet<string>(PureBuiltins.Where(name => !names.Contains(name)), StringComparer.Ordinal);
                 if (!names.Contains("RAND")) nativeBuiltins.Add("RAND"); // Only through the effectful RandomRange operand.
+                // Seal both roles before binding any caller, independent of source order.
+                referenceExtents = new Dictionary<FunctionLabelLine, int>();
+                foreach (int arity in new[] { 3, 2 })
+                    for (int i = 0; i < labels.Length; ++i)
+                    {
+                        var candidate = labels[i];
+                        if (candidate.MethodType == EraType.Integer && candidate.Arg.Length == arity && ReferenceMethod(candidate))
+                            referenceExtents.Add(candidate, CheckMixedBody(units[i], arity == 3));
+                    }
                 for (int i = 0; i < units.Length; ++i)
                 {
                     var label = labels[i];
@@ -458,7 +468,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 parentProcess.scaningLine = null;
                 nativeUnits = null; nativeLabels = null; nativeBuiltins = null; packageMethods = null;
-                sharedNames = null; privateNames = null;
+                sharedNames = null; privateNames = null; referenceExtents = null;
             }
         }
 
@@ -494,7 +504,7 @@ namespace MinorShift.Emuera.GameProc
                     Typed(d, "PrivateRef", "name", "text", "at");
                     // A private REF borrows the caller's array on entry. The declaration
                     // has rank one but no allocated cells or default element.
-                    Require(label.IsMethod && label.MethodType == EraType.String && label.AddPrivateVariable(new UserDefinedVariableData {
+                    Require(label.IsMethod && label.AddPrivateVariable(new UserDefinedVariableData {
                         Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = d.GetProperty("text").GetBoolean(),
                         Private = true, Static = false, Reference = true, Dimension = 1, Lengths = new int[1]
                     }), "reference declaration");
@@ -529,7 +539,11 @@ namespace MinorShift.Emuera.GameProc
             }
             privateNames.UnionWith(textScalar);
             var parameters = Items(unit.GetProperty("params"), 256);
-            Require(references.Count == 0 || references.Count == parameters.Length && parameters.Length <= 17, "reference arity");
+            bool mixed = references.Count != 0 && label.MethodType == EraType.Integer;
+            if (mixed)
+                Require(parameters.Length is 2 or 3 && references.Count == parameters.Length - 1, "mixed reference arity");
+            else
+                Require(references.Count == 0 || references.Count == parameters.Length && parameters.Length <= 17, "reference arity");
             Require(parameters.Length == 0 || (!label.IsEvent && label.LabelName is not ("SYSTEM_TITLE" or "SYSTEM_LOADEND")), "system arity");
             label.Arg = new VariableTerm[parameters.Length];
             label.Def = new SingleTerm[parameters.Length];
@@ -542,17 +556,21 @@ namespace MinorShift.Emuera.GameProc
                 string bank = Id(dest.GetProperty("bank"));
                 int idx = Number(Items(dest.GetProperty("indices"), 1, 1)[0], 65535);
                 Require(seen.Add((bank, idx)), "duplicate parameter");
-                if (references.Count != 0)
+                // Mixed signatures: (str[] REF, int) and (str[] REF, int, int[] REF).
+                if (references.Count != 0 && (!mixed || i != 1))
                 {
                     Typed(dest, "Slot", "bank", "indices");
                     Require(references.Contains(bank) && idx == 0 && Nil(value), "reference parameter");
                     var token = label.GetPrivateVariable(Config.ICVariable ? bank.ToUpper() : bank);
-                    Require(token is ReferenceToken { IsPrivate: true, Dimension: 1, IsOut: false }, "reference identity");
+                    Require(token is ReferenceToken { IsPrivate: true, Dimension: 1, IsOut: false }
+                            && (!mixed || (i == 0 ? token.IsString : token.IsInteger)), "reference identity");
                     label.Arg[i] = new VariableTerm(token, new IOperandTerm[] { new SingleTerm(0) });
                     // Def[i] stays null. ConvertArg must receive an actual array for every REF.
                     continue;
                 }
                 bool text = bank == "ARGS" || textScalar.Contains(bank);
+                if (mixed) Require(!text && value.ValueKind == JsonValueKind.Number && idx == 0
+                        && privateNames.Contains(bank), "mixed value parameter");
                 label.Def[i] = text ? Literal(value) : new SingleTerm(value.GetInt64());
                 if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
                 else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);

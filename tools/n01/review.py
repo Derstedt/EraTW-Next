@@ -43,10 +43,11 @@ def archive(build: Build, expected: str, profile: Profile = Profile()) -> dict:
     queues['DRAFT_FAILED'] = []
     if inert:
         queues['INERT'] = []
-    if build.inactive is not None:
+    inactive = build.inactive_paths
+    if inactive:
         queues['INACTIVE'] = []
     for path, ordinal in ids.items():
-        if build.inactive is not None and path == build.inactive.source.path:
+        if path in inactive:
             queues['INACTIVE'].append({'id': ordinal, 'reason': 'method-source', 'issues': []})
             continue
         if path in inert:
