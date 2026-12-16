@@ -166,6 +166,31 @@ class NativeFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_pack(root, profile=Profile.native_rules())
 
+    def test_native_unicode_hex_operand(self):
+        from tools.n01.batch import Build
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, builtin_conflicts
+        from tools.n01.terms import Builtin
+
+        raw = (b'@Bloom(ARG)\n#FUNCTIONS\nRETURNF UNICODE(0x4e2D) * ARG\n'
+               b'@LabelRow(ARG)\nLOCALS = %UNICODE( 0X0041 ) * ARG%\nRETURN 0')
+        symbols = Symbols(native=True, methods={'bloom'}, text_methods={'bloom'},
+                          builtins=BUILTINS - builtin_conflicts(raw, erb=True))
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        draft = Build((), Profile.native_rules(), {'bloom.erb': units}, 0, symbols).draft('bloom.erb')
+        self.assertIn('UNICODE(20013) * ARG:0', draft)
+        self.assertIn('UNICODE(65) * ARG:0', draft)
+        self.assertEqual(expression('UNICODE(0XFFFF)', symbols, actual=True), Builtin('UNICODE', (65535,)))
+        self.assertEqual(formatted('%UNICODE(0x41)*256%', symbols), 'A' * 256)
+        for bad in ('0x41', 'ABS(0x41)', 'UNICODE(0x)', 'UNICODE(0x41G)', 'UNICODE(0X1_2)',
+                    'UNICODE(0x10000)', 'UNICODE(0x8000000000000000)', 'UNICODE(0x41 + ARG)',
+                    'UNICODE(0x41, 1)', 'UNICODE(0x41'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                expression(bad, symbols, actual=True)
+        for bad in ('0x25)', '0x31)*ARG', '0x0A)*ARG', '0x41)*0', '0x41)*257', '0x41)*1000', '0x41),3,LEFT'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                formatted('%UNICODE(' + bad + '%', symbols)
+
     def test_native_search_text_and_sprite_signatures(self):
         from tools.n01.batch import Build
         from tools.n01.compiler import lower

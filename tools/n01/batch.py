@@ -440,6 +440,29 @@ def _candidates(template: tuple[str, ...], index: list[tuple[str, str]]):
             yield name
 
 
+def _try_envelope(template: tuple[str, ...], index: list[tuple[str, str]]) -> tuple[str, ...]:
+    # These slots stand for arbitrary values of the right type, never actual
+    # caller cells. Cache only this shape, not a site's constants or choices.
+    if len(template) > 32:
+        return tuple(_candidates(template, index))
+    holes = {'*': Slot('ARGS', (0,)), '#': Slot('ARG', (0,))}
+    shape = Format(tuple(holes.get(p, p) for p in template))
+    # Cheap necessary conditions before the bounded all-splits matcher. In
+    # particular, a text hole can cross any number of copies of this anchor.
+    anchor = max((p for p in template[1:-1] if p not in holes), key=len, default='')
+    digits = template.count('#')
+    decimal = re.compile('[0-9]').findall
+    broad, hits = [], []
+    for name in _candidates(template, index):
+        broad.append(name)
+        spelling = _fold(name)
+        if (len(spelling) > 512 or anchor in spelling and (not digits or len(decimal(spelling)) >= digits)
+                and may_name(shape, spelling)):
+            hits.append(name)
+    # Never turn a nonempty envelope into a newly admitted TRY miss.
+    return tuple(hits or broad)
+
+
 def _explicit_methods(value, tails: dict[int, tuple]):
     """Rewrite only linked IR. Walk children first so outer calls keep completed inner arguments."""
     if isinstance(value, Call) and id(value) in tails:
@@ -702,6 +725,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     templates = {}
     compound_index = None
     compound_templates = {}
+    try_templates = {}
     exact_templates = {}
     procedure_guards = {}
     ref_guards = []
@@ -734,6 +758,26 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 compound_templates[template] = tuple(k for k in _candidates(template, compound_index)
                                                      if may_name(folded, _fold(k)))
             candidates = compound_templates[template]
+            if len({_fold(name) for name in candidates}) != len(candidates):
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
+        elif (op.kind in ('try-form', 'try-form-args', 'try-catch-form', 'try-catch-form-args')
+              and sum(not isinstance(p, str) for p in form.fragments) > 2):
+            if compound_index is None:
+                compound_index = sorted((_fold(k), k) for _, k in index_names)
+            template = tuple(map(_fold, _template(form, exact=True)))
+            if template not in try_templates:
+                try_templates[template] = _try_envelope(template, compound_index)
+            candidates = try_templates[template]
+            # Small envelopes can additionally use this site's integer values.
+            # Text expressions (including conditional arms) remain unconstrained;
+            # never match an ordinal literal against a folded procedure name.
+            if (len(template) <= 32 and len(candidates) <= 256
+                    and any(t == '#' and not isinstance(p, Slot) for t, p in zip(template, form.fragments))):
+                text = Slot('ARGS', (0,))
+                site = Format(tuple(p if t == '#' else text if t == '*' else t
+                                    for t, p in zip(template, form.fragments)))
+                candidates = tuple(k for k in candidates if may_name(site, _fold(k))) or candidates
             if len({_fold(name) for name in candidates}) != len(candidates):
                 fail(loc, Issue('dynamic-coverage', op.at))
                 return

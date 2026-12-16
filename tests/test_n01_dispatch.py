@@ -81,6 +81,37 @@ class DispatchTests(unittest.TestCase):
         many = Format((Slot('ARGS', (0,)),) * 40 + ('Z',))
         self.assertTrue(may_name(many, 'A' * 512))
 
+    def test_multi_hole_try_envelopes(self):
+        from tools.n01.batch import _try_envelope
+
+        def link(raw):
+            package = PackageNames()
+            builtin_conflicts(raw, package, erb=True)
+            units = lower(raw, author=False, aliases={}, symbols=Symbols(native=True))
+            return bind({'route.erb': units}, package=package)['route.erb']
+
+        # The same folded template is used by four op kinds. Never cache a
+        # site's narrower integer choices or turn a failing hit into a miss.
+        raw = (b'@Route\nTRYCALLFORM Path%ARGS%_tag{ARG}_id{ARG:1}\nRETURN 0\n'
+               b'@Narrow\nTRYCALLFORM Path%ARGS%_tag{ARG ? 1 # 2}_id{ARG:1}(1)\n'
+               b'@Wide\nTRYCCALLFORM path%ARGS%_TAG{ARG}_ID{ARG:1}\nCATCH\nENDCATCH\n'
+               b'@ArgsRoute\nTRYCCALLFORM Path%ARGS%_tag{ARG}_id{ARG:1}(1)\nCATCH\nENDCATCH\n'
+               b'@PathAny_tag1_id2(ARG)\nRETURN 1\n@PathOther_1_2\nUNKNOWN\n@Path_tag01_id2\nUNKNOWN\n')
+        self.assertFalse([u.issues for u in link(raw)[:4] if u.issues])
+        clash = link(raw + '@PathI_tag1_id2(ARG)\nWAIT\n@Pathı_tag1_id2(ARG)\nWAIT'.encode())
+        self.assertEqual([u.issues[0].code for u in clash[:4]], ['dynamic-coverage'] * 4)
+        for bad in ('Path_tag3_id2', 'pATH_tag1_id2_tag3_İd4'):
+            linked = link(raw + f'@{bad}\nUNKNOWN'.encode())
+            self.assertFalse(linked[1].issues)
+            self.assertEqual([linked[i].issues[0].code for i in (0, 2, 3)], ['callee'] * 3)
+
+        adjacent = b'@Route\nTRYCALLFORM Petal%ARGS%_n{ARG}{ARG:1}\n@Petal_n03\nUNKNOWN\n'
+        self.assertEqual(link(adjacent + b'@Petal_n12\nWAIT')[0].issues[0].code, 'callee')
+        # No proven hits: keep the old nonempty envelope, even for impossible names.
+        self.assertEqual(link(adjacent.replace(b'_n03', b'_no'))[0].issues[0].code, 'callee')
+        index = [('A' * 510 + 'ZB', 'a' * 510 + 'zb'), ('AZ0', 'az0')]
+        self.assertEqual(_try_envelope(('*',) * 40 + ('Z', '#'), index), tuple(k for _, k in index))
+
     def test_repeated_procedure_guards_are_per_site(self):
         # No fixed fragments. The same *#* envelope can hit different names.
         raw = (b'@Narrow\nCALLFORMF %ARGS%{ARG ? 3 # 7}%ARGS:1%(1)\n'

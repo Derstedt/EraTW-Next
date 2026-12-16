@@ -250,6 +250,14 @@ class Choice:
 
 
 @dataclass(frozen=True, slots=True)
+class TextChoice:
+    # Not a Choice subclass: neither stable_index nor the EXP axis admits this node.
+    test: Operand
+    yes: Operand
+    no: Operand
+
+
+@dataclass(frozen=True, slots=True)
 class ConditionalText:
     test: Operand
     yes: Format | str
@@ -261,7 +269,7 @@ class ConditionalText:
         return r'\@' + render(self.test) + '?' + arm(self.yes) + '#' + arm(self.no) + r'\@'
 
 
-Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | ConditionalText
+Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE'})
@@ -289,7 +297,7 @@ def is_text(value: Operand) -> bool:
         if value.op == '*':
             return is_text(value.args[0]) != is_text(value.args[1])
         return value.op == '+' and all(map(is_text, value.args))
-    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, ConditionalText))
+    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText))
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
 
@@ -334,6 +342,13 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                 # UserDefinedVariableToken checks each endpoint independently, including length.
                 for bound in args[2:4]:
                     _check_builtin_bound(bound, size)
+        elif name == 'FINDELEMENT' and (decl := symbols.shared.get(head.bank)) is not None:
+            # The bound shared token, not a copy of the first value, is searched.
+            valid = (symbols.native and symbols.headers_known and decl.kind == 'int'
+                     and not decl.chara and decl.second is None and type(head) is Slot)
+            if valid:
+                for bound in args[2:4]:
+                    _check_builtin_bound(bound, decl.size)
         else:
             valid = name == 'FINDELEMENT' and head.bank in _SEARCH_ARRAYS
     else:
@@ -378,7 +393,7 @@ def render(value: Operand) -> str:
         return f'CSVCSTR({render(value.number)}, {value.index})'
     if isinstance(value, StyleRead):
         return value.name + '()'
-    if isinstance(value, Choice):
+    if isinstance(value, (Choice, TextChoice)):
         return f'({render(value.test)} ? {render(value.yes)} # {render(value.no)})'
     if isinstance(value, Builtin) and value.name == 'FINDELEMENT':
         return value.name + '(' + ', '.join('' if a is None else render(a) for a in value.args) + ')'
@@ -581,7 +596,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False,
-               author_condition: bool = False) -> Operand:
+               author_condition: bool = False, percent_field: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
@@ -597,9 +612,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         canonical_only = True
     tokens.append('')
     pos = 0
+    hex_point = None
 
     def parse(minimum: int, *, choice: bool = True) -> Operand:
-        nonlocal pos
+        nonlocal pos, hex_point
         token = tokens[pos]
         if not token or token == ')':
             raise Invalid('operand')
@@ -750,7 +766,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 1
                 actual = []
                 bare_first = False
-                if tokens[pos] != ')':
+                # Only the complete, sole argument of the granted native builtin.
+                # Keep the existing UNICODE bound check and decimal draft spelling.
+                if (pure and token == 'UNICODE' and re.fullmatch(r'0[xX][0-9a-fA-F]{1,4}', tokens[pos])
+                        and tokens[pos + 1] == ')'):
+                    hex_point = int(tokens[pos], 16)
+                    actual.append(hex_point)
+                    pos += 1
+                elif tokens[pos] != ')':
                     while True:
                         if tokens[pos] == ',' and pure and token == 'FINDELEMENT':
                             # ff3ce7e FindElementMethod: missing start is exactly zero;
@@ -837,6 +860,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if not (symbols and symbols.native and operator in ('+', '<', '<=', '>', '>=')):
                     raise Unsupported('string-operator')
             left = Expr(operator, (left, right))
+        # Integer-only consumers include axes and computed CALLFORM suffixes.
+        # A string choice must not enter through an integer wrapper such as STRLENS.
+        if '?' in text and not is_text(left) and _contains_node(left, TextChoice):
+            raise Unsupported('choice-context')
         # ? and # both bind below logical operators. Do not fold either arm:
         # the host evaluates only the selected value, linking checks both.
         if choice and minimum == 1 and tokens[pos] == '?' and symbols and symbols.native:
@@ -846,14 +873,21 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 raise Invalid('choice')
             pos += 1
             no = parse(1, choice=False)
-            if any(map(is_text, (left, yes, no))):
+            if is_text(left) or is_text(yes) != is_text(no):
                 raise Invalid('choice-type')
-            left = Choice(left, yes, no)
+            left = TextChoice(left, yes, no) if is_text(yes) else Choice(left, yes, no)
         return left
 
     tree = parse(1)
     if tokens[pos]:
         raise Unsupported('trailing')
+    if percent_field and hex_point is not None:
+        # Fixed repetitions already went through _unicode_text. Permit only a live
+        # integer cell here, never a second route for rejected literals or widths.
+        if (not isinstance(tree, Expr) or tree.op != '*' or tree.args[0] != Builtin('UNICODE', (hex_point,))
+                or not isinstance(tree.args[1], Slot) or is_text(tree.args[1])):
+            raise Unsupported('format-mode')
+        _check_unicode_char(chr(hex_point))
     if not actual and is_text(tree):
         raise Invalid('expected-integer')
     if canonical_only and render(tree) != text:
@@ -1106,6 +1140,14 @@ class DataGroups(NamedTuple):
     dest: Slot | None
 
 
+def _contains_node(value, kinds) -> bool:
+    if isinstance(value, kinds):
+        return True
+    if isinstance(value, tuple):
+        return any(_contains_node(item, kinds) for item in value)
+    return is_dataclass(value) and any(_contains_node(getattr(value, f.name), kinds) for f in fields(value))
+
+
 def dynamic_name(form: Format | str) -> bool:
     # The host requires a genuinely dynamic name, not just a constant expression.
     def runtime(value):
@@ -1115,15 +1157,10 @@ def dynamic_name(form: Format | str) -> bool:
             return any(map(runtime, value.args))
         return isinstance(value, (Slot, Method, Draw, RandomIndex, RandomRange, StyleRead, CsvText))
 
-    # A second dynamic fragment must not admit padding, even in a nested arm.
-    def padded(value):
-        if isinstance(value, (PaddedInteger, PaddedText)):
-            return True
-        if isinstance(value, tuple):
-            return any(map(padded, value))
-        return is_dataclass(value) and any(padded(getattr(value, f.name)) for f in fields(value))
-
-    return (isinstance(form, Format) and any(map(runtime, form.fragments)) and not padded(form)
+    # A second dynamic fragment must not admit padding or a string ternary,
+    # even inside a nested arm, index or argument.
+    return (isinstance(form, Format) and any(map(runtime, form.fragments))
+            and not _contains_node(form, (PaddedInteger, PaddedText, TextChoice))
             and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
 
 
@@ -1131,7 +1168,7 @@ def calls(value):
     """Find calls even inside short-circuited terms without evaluating either arm."""
     if isinstance(value, (Method, Call)):
         yield value
-    if isinstance(value, (Choice, ConditionalText)):
+    if isinstance(value, (Choice, TextChoice, ConditionalText)):
         for child in (value.test, value.yes, value.no):
             yield from calls(child)
     elif isinstance(value, (Expr, Method, Call, Builtin)):
@@ -1199,14 +1236,19 @@ _PADDED = re.compile(r'"([^"\\%{}\[\]]*)"[ \t]*,[ \t]*(0|[1-9][0-9]{0,3})'
                      r'(?:[ \t]*,[ \t]*(LEFT|RIGHT))?')
 
 
+def _check_unicode_char(char: str) -> None:
+    # Reject button delimiters, numeric button components and format/escape triggers.
+    if not char.isprintable() or char.isdecimal() or char in ENCODE or char in '[]-;':
+        raise Unsupported('format-mode')
+
+
 def _unicode_text(match: re.Match, symbols: Symbols | None) -> str:
     # Append once to the literal buffer, never feed the result back into the lexer.
-    # Reject button delimiters, numeric button components and format/escape triggers.
     char = chr(int(match[1], 16))
     count = int(match[2] or '1')
-    if (not symbols or 'UNICODE' not in symbols.builtins or count > 256
-            or not char.isprintable() or char.isdecimal() or char in ENCODE or char in '[]-;'):
+    if not symbols or 'UNICODE' not in symbols.builtins or count > 256:
         raise Unsupported('format-mode')
+    _check_unicode_char(char)
     return char * count
 
 
@@ -1480,7 +1522,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
             elif symbols and symbols.native and any(c in body for c in '("+*\\'):
                 # Native percent fields are string expressions, not just method calls.
                 # Leave simple slots on the existing path (including CSV names).
-                value = expression(body, symbols, actual=True)
+                value = expression(body, symbols, actual=True, percent_field=True)
                 if not is_text(value):
                     raise Unsupported('format-type')
                 parts.append(value)

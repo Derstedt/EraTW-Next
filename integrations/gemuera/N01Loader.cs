@@ -335,8 +335,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.50"
-                        && root.GetProperty("ir").GetInt32() == 39, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.51"
+                        && root.GetProperty("ir").GetInt32() == 40, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -520,7 +520,11 @@ namespace MinorShift.Emuera.GameProc
             label.LocalsLength = LocalSize("localsSize", "LOCALS");
             Require((cells += label.LocalLength + label.LocalsLength) <= 8000000, "local limits");
             var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // While binding the header, only eligible private scalars are in scope.
+            // A vector signature binds distinct cells of one uninitialized static integer array.
+            var parameters = Items(unit.GetProperty("params"), 256);
+            string vector = parameters.Length is >= 2 and <= 17
+                ? Id(parameters[0].GetProperty("dest").GetProperty("bank")) : null;
+            int vectorSize = 0;
             privateNames = new HashSet<string>(StringComparer.Ordinal);
             var textScalar = new HashSet<string>(StringComparer.Ordinal);
             var references = new HashSet<string>(StringComparer.Ordinal);
@@ -558,7 +562,11 @@ namespace MinorShift.Emuera.GameProc
                 Require(!constant || isStatic, "dynamic constant");
                 Require(!matrix || isStatic, "dynamic private matrix");
                 var initial = Items(d.GetProperty("initial"), isStatic && !matrix ? size : 0, constant ? size : 0);
-                if (!text && !matrix && isStatic && size == 1 && initial.Length == 0) privateNames.Add(name);
+                if (!text && !matrix && isStatic && !constant && initial.Length == 0)
+                {
+                    if (size == 1) privateNames.Add(name);
+                    else if (name == vector) vectorSize = size;
+                }
                 if (text && !constant && size == 1 && initial.Length == 0) textScalar.Add(name);
                 Require(label.AddPrivateVariable(new UserDefinedVariableData {
                     Name = Config.ICVariable ? name.ToUpper() : name, Private = true, Static = isStatic,
@@ -572,7 +580,12 @@ namespace MinorShift.Emuera.GameProc
                     && (text ? token.IsString : token.IsInteger), "private constant");
             }
             privateNames.UnionWith(textScalar);
-            var parameters = Items(unit.GetProperty("params"), 256);
+            if (vectorSize > 0)
+            {
+                Require(references.Count == 0 && parameters.All(p => p.GetProperty("dest").GetProperty("bank").ValueEquals(vector)),
+                        "mixed vector signature");
+                privateNames.Add(vector);
+            }
             bool mixed = references.Count != 0 && label.MethodType == EraType.Integer;
             if (mixed)
                 Require(parameters.Length is 2 or 3 && references.Count == parameters.Length - 1, "mixed reference arity");
@@ -621,7 +634,8 @@ namespace MinorShift.Emuera.GameProc
                 label.Def[i] = text ? Literal(value) : new SingleTerm(value.GetInt64());
                 if (bank == "ARG") label.ArgLength = Math.Max(label.ArgLength, idx + 1);
                 else if (bank == "ARGS") label.ArgsLength = Math.Max(label.ArgsLength, idx + 1);
-                else Require(!label.IsSystem && parameters.Length <= 17 && idx == 0 && privateNames.Contains(bank), "private parameter");
+                else Require(!label.IsSystem && parameters.Length <= 17 && privateNames.Contains(bank)
+                             && (vectorSize > 0 ? idx < vectorSize : idx == 0), "private parameter");
                 // Bind to the actual private token, not a snapshot. The host calls In before
                 // assigning parameters and Out on return, including recursive dynamic strings.
                 var arg = label.Arg[i] = Slot(dest, !text, parameter: true);

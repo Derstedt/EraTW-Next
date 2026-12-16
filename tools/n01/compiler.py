@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 39
-COMPILER = 'n01.50'
+IR_VERSION = 40
+COMPILER = 'n01.51'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -399,6 +399,13 @@ def _case_bound(token: str, symbols: Symbols) -> Operand:
         return isinstance(value, (int, Literal))
 
     value = expression(token, symbols)
+    # A literal offset plus a resolved constant has no live reads. Emit a
+    # number so the existing interval checks still see both static bounds.
+    if (isinstance(value, Expr) and value.op == '+' and len(value.args) == 2
+            and all(type(n) is int for n in value.args)):
+        total = sum(value.args)
+        if -(2**63) < total < 2**63:
+            return total
     if constant_tree(value):
         raise Unsupported('case-value')
     return value
@@ -1207,7 +1214,7 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
         bank, index = match[1], int(match[2] or '0')
         key = bank.casefold().upper()
         if bank not in ('ARG', 'ARGS'):
-            if (index or len(items) > 17 or key in reserved or bank.upper() in reserved
+            if (len(items) > 17 or key in reserved or bank.upper() in reserved
                     or bank.casefold() in symbols.methods or bank.casefold() != bank.lower()):
                 raise Unsupported('signature')
         if key in symbols.reserved or bank.upper() in symbols.reserved:
@@ -1309,6 +1316,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 return
             declared = {d.name: d for d in private}
             refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
+            # Delay nonzero private axes until the complete declaration is known. Only
+            # distinct fixed cells of one exact integer bank may share a signature.
+            indexed = any(index and bank not in ('ARG', 'ARGS') for bank, index, _, _ in specs)
+            first = specs[0][0]
+            if indexed and (refs or len(specs) < 2 or any(bank != first for bank, *_ in specs)
+                            or first.upper() in HOST_FUNCTIONS or len(first) > 512
+                            or not isinstance(declared.get(first), Private)):
+                reject('signature', header, State.BLOCKED if author else State.LEGACY)
+                return
             if refs:
                 if returns == 'str':
                     valid = len(refs) == len(specs)
@@ -1333,11 +1349,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 else:
                     decl = declared.get(bank)
                     text = isinstance(decl, PrivateText)
-                    if ((author and bare) or not isinstance(decl, (Private, PrivateText)) or decl.size != 1
+                    if ((author and bare) or not isinstance(decl, (Private, PrivateText))
+                            or (decl.size != 1 and not indexed) or index >= decl.size
                             or decl.initial or decl.const or (not text and decl.dynamic)):
                         reject('signature', header, State.BLOCKED if author else State.LEGACY)
                         return
-                    dest = (SharedTextSlot if text else Slot)(bank, (0,))
+                    dest = (SharedTextSlot if text else Slot)(bank, (index,))
                 if default is None:
                     default = Literal('') if text else 0
                 if isinstance(default, Literal) != text:

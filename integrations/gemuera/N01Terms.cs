@@ -294,9 +294,12 @@ namespace MinorShift.Emuera.GameProc
                 "MATCH" or "FINDELEMENT" => args.Length >= 2 && args.Length <= (name == "MATCH" ? 4 : 5)
                     && args[0] is VariableTerm { Identifier: { IsArray1D: true, IsCharacterData: false, IsReference: false },
                         isAllConst: true, getEl1forArg: 0 } array
-                    && (array.Identifier.IsPrivate || name == "FINDELEMENT" && Id(raw[0].GetProperty("bank")) is
+                    && (array.Identifier.IsPrivate || name == "FINDELEMENT" && (
+                        array.IsInteger && array.Identifier is UserDefinedVariableToken { IsStatic: true }
+                            && sharedNames.Contains(Id(raw[0].GetProperty("bank")))
+                        || Id(raw[0].GetProperty("bank")) is
                         ("ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
-                        or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET"))
+                        or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")))
                     && (array.IsInteger || array.IsString) && array.GetEraType() == args[1].GetEraType()
                     && args.Skip(2).All(a => a == null || a.IsInteger),
                 "FINDCHARA" or "CMATCH" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
@@ -312,7 +315,7 @@ namespace MinorShift.Emuera.GameProc
                 Require(raw[0].GetProperty("type").ValueEquals("Slot"), "array head");
                 Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], 0);
                 var head = ((VariableTerm)args[0]).Identifier;
-                if (head.IsPrivate)
+                if (head.IsPrivate || head is UserDefinedVariableToken)
                     for (int i = 2; i < raw.Length && i < 4; ++i) CheckBuiltinBound(raw[i], head.GetLength());
             }
             // The active registry also checks arity, types and array arguments. Do not fold or evaluate here.
@@ -335,6 +338,16 @@ namespace MinorShift.Emuera.GameProc
                 case "ConditionalText": return FormPart(x); // Same lazy formatYenAt when used as a string argument.
                 case "Builtin": return Builtin(x);
                 case "GetNum": return GetNum(x);
+                case "TextChoice":
+                {
+                    Typed(x, "TextChoice", "test", "yes", "no");
+                    var test = Integer(x.GetProperty("test"));
+                    var yes = Operand(x.GetProperty("yes"));
+                    var no = Operand(x.GetProperty("no"));
+                    Require(yes.IsString && no.IsString, "string choice arms");
+                    // Bind both arms; only TernaryIntStrStr reads the selected value.
+                    return OperatorMethodManager.ReduceTernaryTerm(test, yes, no);
+                }
                 case "Choice":
                     Typed(x, "Choice", "test", "yes", "no");
                     return OperatorMethodManager.ReduceTernaryTerm(Integer(x.GetProperty("test")),
@@ -432,8 +445,18 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
+        // CALLFORM with arguments binds its suffix through Integer, not Form.
+        // Reject a hidden text choice even in a nested argument or slot index.
+        private static bool HasTextChoice(J x) => x.ValueKind switch {
+            JsonValueKind.Array => x.EnumerateArray().Any(HasTextChoice),
+            JsonValueKind.Object => x.GetProperty("type").ValueEquals("TextChoice")
+                || x.EnumerateObject().Any(field => HasTextChoice(field.Value)),
+            _ => false
+        };
+
         private IOperandTerm Integer(J x)
         {
+            Require(!HasTextChoice(x), "text choice in integer context");
             var term = Operand(x);
             Require(term.IsInteger, "integer required");
             return term;
@@ -638,7 +661,16 @@ namespace MinorShift.Emuera.GameProc
             return Form(x);
         }
 
-        private IOperandTerm Form(J x, bool compoundProcedure = false)
+        // Only DynamicName supplies an explicit procedure-mode flag (including false).
+        private IOperandTerm Form(J x, bool compoundProcedure)
+        {
+            Require(!HasTextChoice(x), "text choice in dynamic name");
+            return BindForm(x, compoundProcedure);
+        }
+
+        private IOperandTerm Form(J x) => BindForm(x, false);
+
+        private IOperandTerm BindForm(J x, bool compoundProcedure)
         {
             if (!compoundProcedure && x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
             Typed(x, "Format", "fragments");
