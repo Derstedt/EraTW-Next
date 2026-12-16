@@ -206,7 +206,7 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 PURE_BUILTINS = frozenset('STRLENS STRFIND SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL CSVBASE CSVCALLNAME '
+                          'FINDCHARA CMATCH NOSAMES LINEISEMPTY CURRENTREDRAW POWER MATCH CSVABL CSVBASE CSVCALLNAME '
                           'ESCAPE MONEYSTR TOFULL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'UNICODE', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
@@ -409,7 +409,8 @@ class Symbols:
     text_methods: frozenset[str] = frozenset()
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
-    private: dict[str, int | tuple[int, int]] = field(default_factory=dict)
+    # None denotes a required one-dimensional REF, sized by its caller.
+    private: dict[str, int | tuple[int, int] | None] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
     const_text: set[str] = field(default_factory=set)
     private_parameters: tuple[str, ...] = ()  # Exact spellings, scoped to one Unit.

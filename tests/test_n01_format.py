@@ -50,6 +50,60 @@ RETURNF "z"
 
 
 class NativeFormatTests(unittest.TestCase):
+    def test_native_ref_operands(self):
+        from tools.n01.terms import Call, Index, Parameter, SharedTextSlot, Slot, render
+
+        symbols = Symbols(native=True, compati_rand=False, methods=('tick',),
+                          private={'LEAVES': None, 'CURSOR': None, 'ROW': 1},
+                          private_text={'LEAVES': 'Leaves'}, private_parameters=('Leaves', 'Cursor'),
+                          builtins=frozenset({'STRLENS'}))
+        ref = Parameter(SharedTextSlot('Leaves', (0,)), None)
+        cursor = Parameter(Slot('Cursor', (0,)), None)
+        self.assertEqual((ref.render(), cursor.render()), ('Leaves', 'Cursor'))
+        self.assertEqual(Parameter(cursor.dest, 0).render(), 'Cursor:0 = 0')
+        for args in ((ref.dest,), (ref.dest, None)):
+            with self.assertRaises(Invalid):
+                Call('check', args).values_for((ref, cursor))
+        for axis, index in [('Cursor', cursor.dest), ('Row', Slot('ROW', (0,)))]:
+            term = expression(f'STRLENS(Leaves:{axis})', symbols)
+            self.assertIsInstance(term.args[0], SharedTextSlot)
+            self.assertEqual(term.args[0].indices, (Index(index),))
+            self.assertEqual(expression(render(term), symbols), term)
+        self.assertEqual(expression('Cursor:999999', symbols).indices, (999999,))
+        self.assertEqual(expression('Leaves:65535', symbols, actual=True).indices, (65535,))
+        for bad in ('Leaves:1:0', 'Cursor:0:1', 'Cursor:(-1)', 'Leaves:65536', 'Cursor:(1000000)',
+                    'Leaves:Leaves', 'Leaves:(Tick())', 'Cursor:(FLAG:(RAND(3)))', 'leaves:Cursor', 'Row:1'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                expression(bad, symbols, actual=True)
+        with self.assertRaises(Invalid):
+            expression('Cursor', Symbols(private={'CURSOR': None}))
+
+    def test_native_cmatch_and_strlen_guards(self):
+        from tools.n01.symbols import builtin_conflicts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'garden.erb'
+            source.write_bytes(b'@SYSTEM_TITLE\nRETURN CMATCH(CFLAG:1, ARG) + STRLENS(ARGS)')
+            session = Session()
+            profile = Profile.native_rules()
+            build = session.build(root, profile)
+            self.assertIn('CMATCH(', build.draft(source.name))
+            self.assertTrue(session.build(root).files[source.name][0].issues)
+            for expr in ('CMATCH(NAME:0, ARGS, 1)', 'CMATCH(CSTR:0:2, "a", 0, CHARANUM)'):
+                self.assertEqual(expression(expr, build.symbols).name, 'CMATCH')
+            for bad in ('CMATCH(FLAG, 1)', 'CMATCH(NAME:0, 1)', 'CMATCH(CFLAG:1, ARGS)',
+                        'CMATCH(NO:0)', 'CMATCH(NO:0, 0, ARGS)', 'CMATCH(NO:0, 0, 1, 2, 3)',
+                        'CMATCH(NO:0, 0,, 1)', 'STRLENS(1)', 'STRLENS(ARGS, 0)'):
+                with self.assertRaises((Invalid, Unsupported), msg=bad):
+                    expression(bad, build.symbols)
+            shadow = b'@cMatch\n#DIM REF StrLens'
+            self.assertEqual(builtin_conflicts(shadow), {'CMATCH', 'STRLENS'})
+            (root / 'shadow.erb').write_bytes(shadow)
+            blocked = session.build(root, profile)
+            self.assertFalse({'CMATCH', 'STRLENS'} & blocked.symbols.builtins)
+            self.assertTrue(blocked.files[source.name][0].issues)
+
     def test_native_base_search_and_integer_calls(self):
         from tools.n01.compiler import Inclusive
         from tools.n01.terms import Method, calls

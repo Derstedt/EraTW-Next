@@ -15,7 +15,10 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
-    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default)
+    // Declare permits only all-REF or all-value signatures.
+    private static bool ReferenceMethod(FunctionLabelLine label) => label.Arg.Length != 0 && label.Arg[0].Identifier.IsReference;
+
+    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default, bool directCallF = false)
     {
         bool method = result != EraType.Void;
         Typed(value, result switch { EraType.String => "TextMethod", EraType.Integer => "Method", _ => "Call" }, "name", "args", "target");
@@ -24,10 +27,26 @@ internal sealed partial class ErbLoader
         Require(!label.IsEvent && label.IsMethod == method && (!method || label.MethodType == result), "dispatch");
         string spelling = Id(nativeUnits[index].GetProperty("name"));
         Require(Id(value.GetProperty("name")) == spelling.ToLowerInvariant() && (method || Nil(exact) || Id(exact) == spelling), "call spelling");
-        var args = Items(value.GetProperty("args"), label.Arg.Length).Select(Operand).ToArray();
+        var raw = Items(value.GetProperty("args"), label.Arg.Length);
+        Require(!method || raw.Length == label.Arg.Length, "method arity");
+        bool byRef = ReferenceMethod(label);
+        Require(!byRef || directCallF && result == EraType.String, "reference dispatch");
+        var args = new IOperandTerm[raw.Length];
         for (int i = 0; i < args.Length; ++i)
+        {
+            if (byRef)
+            {
+                // Leave the VariableTerm on RowArgs: native ConvertArg transports the array itself.
+                var head = Slot(raw[i]);
+                Require(head.Identifier is UserDefinedVariableToken { IsPrivate: true, IsArray1D: true,
+                        IsReference: false, IsCharacterData: false, IsConst: false }
+                        && raw[i].GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first
+                        && first.GetInt32() == 0, "reference actual");
+                args[i] = head;
+            }
+            else args[i] = Operand(raw[i]);
             Require(args[i].GetEraType() == label.Arg[i].GetEraType(), "argument type");
-        Require(!method || args.Length == label.Arg.Length, "method arity");
+        }
         return (label, args);
     }
 
@@ -118,6 +137,7 @@ internal sealed partial class ErbLoader
             string name = form.GetStrValue(exm);
             if (!methods.TryGetValue(name, out var target) || GlobalStatic.LabelDictionary.GetNonEventLabel(target.LabelName) != target)
                 throw new CodeEE("N01 CALLFORMF: unknown package method");
+            if (ReferenceMethod(target)) throw new CodeEE("N01 CALLFORMF: reference method requires direct CALLF");
             if (args.Length > target.Arg.Length) throw new CodeEE("N01 CALLFORMF: too many arguments");
             for (int i = 0; i < args.Length; i++)
                 if (args[i].GetEraType() != target.Arg[i].GetEraType())
@@ -306,6 +326,53 @@ internal sealed partial class ErbLoader
         internal bool HasCase, Fallback;
     }
 
+    // A REF token is writable in the host. Admit only the read-only debug subset, including
+    // nested indices and format operands, before binding any instructions of this method.
+    private void CheckReferenceBody(J unit, J[] ops)
+    {
+        Require(Nil(unit.GetProperty("localSize")) && Nil(unit.GetProperty("localsSize")), "reference locals");
+        var counters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (J d in unit.GetProperty("private").EnumerateArray())
+        {
+            if (d.GetProperty("type").ValueEquals("PrivateRef")) continue;
+            Require(d.GetProperty("type").ValueEquals("Private") && !d.GetProperty("dynamic").GetBoolean()
+                    && d.GetProperty("size").GetInt32() == 1 && d.GetProperty("initial").GetArrayLength() == 0,
+                    "reference counter");
+            counters.Add(Id(d.GetProperty("name")));
+        }
+        bool Read(J x)
+        {
+            if (x.ValueKind == JsonValueKind.Number) return true;
+            if (x.ValueKind != JsonValueKind.Object) return false;
+            return Text(x.GetProperty("type")) switch {
+                "Literal" => true,
+                "Slot" => privateNames.Contains(Id(x.GetProperty("bank"))) && Read(Items(x.GetProperty("indices"), 1, 1)[0]),
+                "Index" => Read(x.GetProperty("value")),
+                "Expr" => x.GetProperty("args").EnumerateArray().All(Read),
+                "Builtin" => x.GetProperty("name").ValueEquals("STRLENS") && x.GetProperty("args").EnumerateArray().All(Read),
+                _ => false
+            };
+        }
+        string Kind(int i) => Text(ops[i].GetProperty("kind"));
+        Require(Kind(ops.Length - 1) == "return-text-method", "reference result");
+        for (int i = 0; i < ops.Length; ++i)
+        {
+            J v = ops[i].GetProperty("value");
+            Require(Kind(i) switch {
+                "for" => counters.Contains(Id(v.GetProperty("counter").GetProperty("bank")))
+                    && v.GetProperty("counter").GetProperty("indices")[0].GetInt32() == 0
+                    && Read(v.GetProperty("start")) && Read(v.GetProperty("limit")) && Read(v.GetProperty("step")),
+                "if" => i + 2 < ops.Length && Kind(i + 1) == "break" && Kind(i + 2) == "end" && Read(v),
+                "break" => i > 0 && Kind(i - 1) == "if",
+                "end" or "next" => true,
+                "debug-format" or "debug-format-line" => v.ValueKind == JsonValueKind.String
+                    || v.GetProperty("fragments").EnumerateArray().All(part => part.ValueKind == JsonValueKind.String || Read(part)),
+                "return-text-method" => i == ops.Length - 1 && v.GetProperty("type").ValueEquals("Literal") && v.GetProperty("text").ValueEquals(""),
+                _ => false
+            }, "reference body");
+        }
+    }
+
     private void Assemble(J unit, FunctionLabelLine label)
     {
         int src = unit.GetProperty("source").GetInt32();
@@ -315,6 +382,7 @@ internal sealed partial class ErbLoader
         privateNames = unit.GetProperty("private").EnumerateArray()
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
+        if (ReferenceMethod(label)) CheckReferenceBody(unit, ops);
         Dictionary<int, int?> pending = null;
         bool forbidForward = false, hasFor = false, legacyExit = false;
         static string Anchor(int index) => "N01_" + index;
@@ -420,7 +488,8 @@ internal sealed partial class ErbLoader
                 case "wait": Emit("WAIT"); break;
                 case "skip-display": Emit("SKIPDISP", new ExpressionArgument(Integer(v))); break;
                 case "redraw": Emit("REDRAW", new ExpressionArgument(Integer(v))); break;
-                case "debug-format-line": Emit("DEBUGPRINTFORML", new ExpressionArgument(Form(v))); break;
+                case "debug-format": case "debug-format-line":
+                    Emit(kind == "debug-format" ? "DEBUGPRINTFORM" : "DEBUGPRINTFORML", new ExpressionArgument(Form(v))); break;
                 case "debug-if":
                     // A guard may live inside an active CASE, never between arms or under a lowered SIF.
                     Require(Nil(v) && (top == null || blocks.Count == 1 && top is { Kind: "select", HasCase: true }), "debug boundary");
@@ -481,7 +550,8 @@ internal sealed partial class ErbLoader
                     Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
                 case "call-form-method": Emit("CALLFORMF", FormMethod(v)); break;
                 case "call-method":
-                    var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String);
+                    var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String,
+                        directCallF: true);
                     Emit("CALLF", new SpCallFArgment(new SingleTerm(method.LabelName), Array.Empty<IOperandTerm>(), actuals)
                         { IsConst = true, ConstStr = method.LabelName }); break;
                 case "call-form-args": Emit("CALLFORM", FormCall(v, kind)); break;
@@ -498,6 +568,12 @@ internal sealed partial class ErbLoader
                     blocks.Pop(); Emit("ENDCATCH"); break;
                 case "throw": Emit("THROW", new ExpressionArgument(Form(v))); break;
                 case "return": Emit("RETURN", new ExpressionArrayArgument(new List<IOperandTerm> { Integer(v) })); break;
+                case "return-values":
+                    var returned = Items(v, 256, 2);
+                    // SetResultX otherwise silently truncates. Native RETURN evaluates the entire list first.
+                    Require(returned.Length <= GlobalStatic.VariableData.DataIntegerArray[
+                        (int)(VariableCode.RESULT & VariableCode.__LOWERCASE__)].Length, "RESULT capacity");
+                    Emit("RETURN", new ExpressionArrayArgument(returned.Select(Integer).ToList())); break;
                 case "return-method": case "return-text-method":
                     var result = Operand(v);
                     Require(label.IsMethod && label.MethodType == (kind == "return-method" ? EraType.Integer : EraType.String)
@@ -545,8 +621,16 @@ internal sealed partial class ErbLoader
                     Emit("VARSET", new SpVarSetArgument(bank, fill, null, null)); break;
                 case "setbit": case "clearbit": case "invertbit":
                     Typed(v, "BitWrite", "dest", "bits");
+                    // SETBIT_Instruction reads and range-checks each position after the preceding write.
+                    IOperandTerm BitPosition(J bit)
+                    {
+                        if (bit.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(bit, 63));
+                        var position = Slot(bit);
+                        Require(position.IsInteger && AllowedIndex(bit), "bit position");
+                        return position;
+                    }
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
-                        Items(v.GetProperty("bits"), 64, 1).Select(i => (IOperandTerm)new SingleTerm(Number(i, 63))).ToArray())); break;
+                        Items(v.GetProperty("bits"), 64, 1).Select(BitPosition).ToArray())); break;
                 case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v))); break;
                 case "background": Emit("SETBGCOLOR", new SpColorArgument(ColorValue(v))); break;
                 case "reset-background": Emit("RESETBGCOLOR"); break;

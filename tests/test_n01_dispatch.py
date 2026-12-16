@@ -208,3 +208,45 @@ class DispatchTests(unittest.TestCase):
             required, optional, target = bind({'system.erb': units}, package=package)['system.erb']
             self.assertEqual(required.issues[0].code, 'dispatch', prefix)
             self.assertFalse(optional.issues or target.issues, prefix)
+
+    def test_debug_array_references_are_direct_and_required(self):
+        caller = (b'@Entry\nCALL Panel\n@Panel\n#DIMS Keys, 3\n#DIMS Captions, 3\n#DIM Scores, 3\n#DIM PosCell\n'
+                  b'SELECTCASE ARGS\nCASE "left"\n;#; CALLF ShowPair7(Keys, Captions, Scores, PosCell)\n'
+                  b'CASE "right"\n;#; CALLF ShowPair7(Keys, Captions, Scores, PosCell)\nENDSELECT\n')
+        method = (b'@ShowPair7(Tags, Words, Counts, CursorCell)\n#FUNCTIONS\n#DIMS REF Tags\n#DIMS REF Words\n'
+                  b'#DIM REF Counts\n#DIM REF CursorCell\n#DIM ScanPos\nDEBUGPRINTFORM %Tags:CursorCell%\n'
+                  b'DEBUGPRINTFORML {CursorCell}\nDEBUGPRINTFORM\nFOR ScanPos, 1, 3\n'
+                  b'SIF !STRLENS(Tags:ScanPos)\nBREAK\nDEBUGPRINTFORM %Words:ScanPos%\nNEXT\nDEBUGPRINTFORML')
+        package = PackageNames()
+        package.builtins = BUILTINS - builtin_conflicts(caller + method, package, erb=True)
+        symbols = Symbols(native=True, methods=package.methods(set()), text_methods=frozenset(package.strings),
+                          builtins=package.builtins)
+
+        def parse(raw):
+            return lower(raw, author=False, aliases={}, symbols=symbols)
+
+        units = parse(caller + method)
+        self.assertFalse([u.issues for u in units if u.issues])
+        linked = bind({'panel.erb': units}, package=package)
+        draft = Build((), Profile.native_rules(), linked, 0, symbols).draft('panel.erb')
+        self.assertIn('场景 ShowPair7(Tags, Words, Counts, CursorCell)\n字符串方法\n私有字符串 REF Tags\n', draft)
+        self.assertIn('私有 REF CursorCell\n', draft)
+        self.assertEqual(draft.count('执行方法 showpair7('), 2)
+        self.assertEqual([line.rstrip() for line in draft.splitlines() if line.rstrip() in ('调试插值', '调试插值行')],
+                         ['调试插值', '调试插值行'])
+        self.assertTrue(all(p.default is None for p in linked['panel.erb'][2].params))
+
+        # Every argument is checked, even the unused third reference. No TOSTR or default insertion.
+        for old, new in ((b'Keys, Captions', b'Scores, Captions'), (b'Keys, Captions', b'Keys:1, Captions'),
+                         (b'Scores, PosCell', b', PosCell'), (b'Scores, PosCell', b'Scores + 1, PosCell'),
+                         (b'Scores, PosCell', b'Scores'), (b'#DIMS Keys, 3', b'#DIMS CONST Keys = "x"'),
+                         (b';#; CALLF ShowPair7', b'CALLFORMF ShowPair{ARG}'),
+                         (b';#; CALLF ShowPair7', b'PRINTS ShowPair7')):
+            changed = parse(caller.replace(old, new))
+            self.assertFalse(changed[1].issues, new)
+            bad = bind({'panel.erb': changed + units[2:]}, package=package)['panel.erb']
+            self.assertEqual(bad[0].issues[0].code, 'callee', new)
+            self.assertIn(bad[1].issues[0].code, ('ref-argument', 'dispatch'), new)
+        broken = parse(method + b'\nUNKNOWN')
+        failed = bind({'panel.erb': units[:2] + broken}, package=package)['panel.erb']
+        self.assertEqual([u.issues[0].via for u in failed[:2]], [('panel.erb', 1), ('panel.erb', 2)])

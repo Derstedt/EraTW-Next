@@ -16,7 +16,7 @@ from .aliases import resolve_aliases
 from .dispatch import may_name
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       SYSTEM_VARIABLES, Issue, Op, PrivateMatrix, PrivateText, Span, State, Unit, lower)
+                       SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format, FormCall, FormMethod, GetNum, Invalid, Literal, Method,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
@@ -185,7 +185,7 @@ class Build:
                   'next': '下次', 'rend': '结束重复', 'wend': '结束当', 'do': '执行',
                   'break': '跳出', 'continue': '继续循环', 'fallthrough': '自然结束', 'placeholder': '占位'}
         value_words = {'print-values': '逐项输出', 'print-values-line': '逐项输出行',
-                       'print-values-wait': '逐项输出等待'}
+                       'print-values-wait': '逐项输出等待', 'return-values': '返回'}
         terms = {'redraw': '重绘', 'skip-display': '跳过显示', 'set-font': '设置字体',
                  'print-string': '输出字符串', 'print-string-line': '输出字符串行',
                  'print-string-wait': '输出字符串等待', 'forward': '前跳', 'call-method': '执行方法', 'if': '若式', 'elseif': '另若式', 'select': '选择', 'return': '返回',
@@ -202,6 +202,10 @@ class Build:
             if unit.method:
                 lines.append('字符串方法' if unit.returns == 'str' else '方法')
             for decl in unit.private:
+                if isinstance(decl, PrivateRef):
+                    word = '私有字符串' if decl.text else '私有'
+                    lines.append(f'{word} REF {decl.name}')
+                    continue
                 mode = 'DYNAMIC' if decl.dynamic else 'STATIC'
                 if isinstance(decl, PrivateText):
                     if decl.const:
@@ -306,7 +310,7 @@ class Build:
                     lines.append(f'自定分隔线 {value}')
                 elif isinstance(value, BitWrite):
                     word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
-                    lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(str, value.bits)))
+                    lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(render, value.bits)))
                 elif op.kind == 'case':
                     items = (render(v) if isinstance(v, (Literal, GetNum, Slot, Method)) else str(v) for v in value)
                     lines.append('取值 ' + ', '.join(items))
@@ -322,7 +326,8 @@ class Build:
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
         def semantics(units):
-            return [(u.source_name, u.params, u.returns, u.local_size, u.locals_size, [(type(d), d[:3], d[4:]) for d in u.private],
+            return [(u.source_name, u.params, u.returns, u.local_size, u.locals_size,
+                     [(type(d), d._replace(at=None)) for d in u.private],
                      [(op.kind, op.value) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
@@ -465,6 +470,30 @@ def placeholder_pair(empty: Unit, actual: Unit) -> bool:
             and bool(actual.ops) and actual.ops[0].kind not in ('fallthrough', 'placeholder'))
 
 
+def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
+    """REF transports a private vector identity, never the value of its first cell."""
+    refs = {d.name: d for d in target.private if isinstance(d, PrivateRef)}
+    if (not refs or len(refs) != len(target.params) or len(call.args) != len(target.params)
+            or len({p.dest.bank for p in target.params}) != len(target.params)):
+        return False
+    owned = {d.name: d for d in caller.private if isinstance(d, (Private, PrivateText))}
+    for param, arg in zip(target.params, call.args):
+        ref = refs.get(param.dest.bank)
+        if ref is None or param.default is not None:
+            return False
+        slot = SharedTextSlot if ref.text else Slot
+        if (type(param.dest) is not slot or param.dest.indices != (0,)
+                or type(arg) is not slot or arg.indices != (0,)):
+            return False
+        decl = owned.get(arg.bank)
+        if ref.text:
+            if not isinstance(decl, PrivateText) or decl.const:
+                return False
+        elif not isinstance(decl, Private):
+            return False
+    return True
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     names = defaultdict(list)
@@ -479,10 +508,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             linked[path][slot] = replace(old, ops=(), issues=old.issues + (issue,))
             pending.append(loc)
 
+    ref_targets = set()
     for path, group in files.items():
         for slot, unit in enumerate(group):
             if unit.name:
                 names[unit.name].append((path, slot))
+            if (any(p.default is None for p in unit.params)
+                    or any(isinstance(d, PrivateRef) for d in unit.private)):
+                ref_targets.add((path, slot))
             if unit.issues:
                 pending.append((path, slot))
     # Keep every occurrence in files, but resolve references through one
@@ -589,7 +622,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 return
             dest, i = targets[0]
             target = files[dest][i]
-            if (name in EVENTS or bool(target.method) != method
+            if (name in EVENTS or bool(target.method) != method or (dest, i) in ref_targets
                     or (op.kind == 'call-form-args' and (name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)))):
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
                 return
@@ -634,6 +667,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
                               or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
+                        elif not target.issues and (dest, index) in ref_targets:
+                            # Never default, convert or copy a reference. Keep the normal
+                            # caller edge below so a later callee failure still propagates.
+                            if (not package or package.opaque or package.labels[call.name] != 1
+                                    or op.kind != 'call-method' or call is not op.value
+                                    or type(call) is not TextMethod or not _ref_arguments(unit, target, call)):
+                                fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif not target.issues:
                             try:
                                 method = isinstance(call, Method)

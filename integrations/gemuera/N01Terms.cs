@@ -49,8 +49,17 @@ namespace MinorShift.Emuera.GameProc
             if (shared) Require(token is UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsCharacterData: false }
                                 or UserDefinedCharaVariableToken { IsCharacterData: true, IsArray1D: true }, "shared bank");
             Require(token != null && (shared || Banks.Contains(bank) || token.IsPrivate) && !token.IsFloat
-                    && !token.IsReference && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
+                    && (!write || (token.IsInteger && bank is not ("CHARANUM" or "LINECOUNT" or "ISTIMEOUT" or "LASTLOAD_NO") && !token.IsConst && !token.IsCalc)), "slot capability");
             if (token.IsPrivate) Require(privateNames.Contains(bank), "private spelling");
+            if (token.IsReference)
+            {
+                // The caller's length is unavailable until IntoFunction installs the array.
+                Require(!write && !parameter && token is ReferenceToken { IsPrivate: true, IsOut: false, Dimension: 1 }
+                        && indices.Length == 1, "reference read");
+                Require(indices[0] is VariableTerm { IsInteger: true } || (indices[0] is SingleTerm literal
+                        && literal.Int >= 0 && literal.Int < (token.IsString ? 65536 : 1_000_000)), "reference index");
+                return new VariableTerm(token, indices);
+            }
             if (token.IsArray2D)
             {
                 Require((shared || token is UserDefinedVariableToken { IsPrivate: true, IsStatic: true })
@@ -136,7 +145,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 Require(shared || term.Identifier.IsPrivate || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS" or "CSTR",
                         "string destination");
-                Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false }
+                Require(term.Identifier is { IsString: true, IsArray1D: true, IsConst: false, IsCalc: false, IsReference: false }
                         && term.Identifier.IsCharacterData == (bank == "CSTR" || term.Identifier is UserDefinedCharaVariableToken),
                         "string capability");
             }
@@ -176,7 +185,7 @@ namespace MinorShift.Emuera.GameProc
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCALLNAME", "POWER", "MATCH",
-            "FINDCHARA", "NOSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
+            "FINDCHARA", "CMATCH", "NOSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
         private IOperandTerm GetNum(J x)
@@ -210,8 +219,8 @@ namespace MinorShift.Emuera.GameProc
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
-                "GETPALAMLV" or "POWER" => args.Length == 2 && args.All(a => a.IsInteger),
-                "CHKFONT" or "ESCAPE" or "TOFULL" => args.Length == 1 && args[0].IsString,
+                "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
+                "CHKFONT" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
                 "CSVEXP" or "CSVABL" or "CSVBASE" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
@@ -225,7 +234,7 @@ namespace MinorShift.Emuera.GameProc
                                     "ABLNAME" or "BASENAME" or "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR"
                                     or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")
                                && array.GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a == null || a.IsInteger),
-                "FINDCHARA" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
+                "FINDCHARA" or "CMATCH" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
                                && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
                 "TOINT" => args.Length == 1 && args[0].GetEraType() == EraType.String,

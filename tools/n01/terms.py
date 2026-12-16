@@ -274,7 +274,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         raise Invalid('builtin-arguments')
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
-    elif name == 'FINDCHARA':
+    elif name in ('FINDCHARA', 'CMATCH'):
         valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot)
                  and args[0].bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
@@ -302,9 +302,11 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
 
 class Parameter(NamedTuple):
     dest: Slot
-    default: int | Literal
+    default: int | Literal | None  # None is a mandatory REF, never a default value.
 
     def render(self) -> str:
+        if self.default is None:
+            return self.dest.bank
         return f'{self.dest.render()} = {render(self.default)}'
 
 
@@ -368,7 +370,7 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     return _resolve_slot(base, parts, symbols, string)
 
 
-def _declared_index(indices, size, symbols):
+def _declared_index(indices, size, symbols, *, text=False):
     if isinstance(size, tuple):
         if len(indices) != len(size):
             return False
@@ -381,15 +383,22 @@ def _declared_index(indices, size, symbols):
     if len(indices) != 1:
         return False
     index = indices[0]
+    if isinstance(index, str) and symbols.native:
+        index = indices[0] = Index(Slot(index, (0,)))
+    if size is None:
+        # REF has no extent until binding. Only a private array can supply it;
+        # reject impossible literals, leaving actual bounds to the host.
+        if not symbols.native:
+            return False
+        value = index.value if isinstance(index, Index) else index
+        if isinstance(value, int):
+            return 0 <= value < (65536 if text else 1_000_000)
+        return isinstance(value, Slot) and not is_text(value) and stable_index(value)
     if isinstance(index, int):
         return 0 <= index < size
     if not symbols.native:
         return False
-    if isinstance(index, str):
-        indices[0] = Index(Slot(index, (0,)))
-    elif isinstance(index.value, int):
-        return 0 <= index.value < size
-    return True
+    return not isinstance(index.value, int) or 0 <= index.value < size
 
 
 def stable_index(value) -> bool:
@@ -471,7 +480,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         if not indices:
             indices.append(0)
         if (not string or symbols.private_text[bank.upper()] != token
-                or not _declared_index(indices, symbols.private[bank.upper()], symbols)):
+                or not _declared_index(indices, symbols.private[bank.upper()], symbols, text=True)):
             raise Invalid('private-text-index')
         return SharedTextSlot(token, tuple(indices))
     if symbols and token in symbols.shared:
@@ -859,9 +868,12 @@ class Call(NamedTuple):
         """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
         if len(self.args) > len(params):
             raise Invalid('arity')
+        values = self.args + tuple(p.default for p in params[len(self.args):])
+        if any(value is None and p.default is None for p, value in zip(params, values)):
+            raise Invalid('arity')
         if any(is_text(value) != is_text(p.dest) for p, value in zip(params, self.args)):
             raise Invalid('argument-type')
-        return self.args + tuple(p.default for p in params[len(self.args):])
+        return values
 
     def render(self) -> str:
         return self.name + '(' + ', '.join(map(render, self.args)) + ')'

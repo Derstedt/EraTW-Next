@@ -7,16 +7,16 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import BUILTINS, Symbols
+from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _quoted_end, _unquote,
+                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _builtin, _quoted_end, _unquote,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
-                    arguments, bank_name, dynamic_name, expression, formatted, integer_literal,
+                    arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 29
-COMPILER = 'n01.40'
+IR_VERSION = 30
+COMPILER = 'n01.41'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -82,6 +82,12 @@ class PrivateText(NamedTuple):
     const: bool
 
 
+class PrivateRef(NamedTuple):
+    name: str
+    text: bool
+    at: Span
+
+
 class CaseTest(NamedTuple):
     operator: str
     bound: int
@@ -92,7 +98,7 @@ class CaseTest(NamedTuple):
 
 class BitWrite(NamedTuple):
     dest: Slot
-    bits: tuple[int, ...]
+    bits: tuple[int | Slot, ...]
 
 
 CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
@@ -114,7 +120,7 @@ class Unit:
     issues: tuple[Issue, ...]
     params: tuple[Parameter, ...] = ()
 
-    private: tuple[Private | PrivateText | PrivateMatrix, ...] = ()
+    private: tuple[Private | PrivateText | PrivateMatrix | PrivateRef, ...] = ()
     method: Span | None = None
     source_name: str = ''
     returns: str | None = None
@@ -165,6 +171,7 @@ for suffix, mode in (('', 'default-text'), ('L', 'default-line'), ('W', 'default
 FORM_OUTPUT = {'PRINTFORM' + suffix: 'format-' + suffix.lower()
                for suffix in ('C', 'LC', 'CK', 'LCK', 'CD', 'LCD', 'K', 'KL', 'KW')}
 FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
+FORM_OUTPUT['DEBUGPRINTFORM'] = 'debug-format'
 FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
 DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
@@ -174,7 +181,8 @@ VALUE_OUTPUT = {'PRINTV': 'print-values', 'PRINTVL': 'print-values-line', 'PRINT
 PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
                     | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
-OUTPUT_WORDS.update({'debug-format-line': '调试插值行', 'reuse-line': '复用末行', 'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
+OUTPUT_WORDS.update({'debug-format': '调试插值', 'debug-format-line': '调试插值行', 'reuse-line': '复用末行',
+                     'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
                      'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
 AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
@@ -323,6 +331,20 @@ def _static_integer(token: str, symbols: Symbols) -> int | None:
     if (fixed := symbols.constant(token)) is not None:
         token = str(fixed)
     return int(token) if integer_literal(token) else None
+
+
+def _bit_position(text: str, symbols: Symbols) -> int | Slot:
+    # Keep the strict dialect decimal-only. Native slots stay live: SETBIT
+    # reads each position after the preceding write, even for repeated slots.
+    if NUMBER.fullmatch(text) and int(text) <= 63:
+        return int(text)
+    if symbols.native and symbols.headers_known:
+        value = expression(text, symbols)
+        if type(value) is int and 0 <= value <= 63:
+            return value
+        if isinstance(value, Slot) and stable_index(value):
+            return value
+    raise Unsupported('bit-position')
 
 
 def _private_dimension(left: str, symbols: Symbols) -> re.Match[str] | None:
@@ -508,7 +530,7 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
-    if (len(dest.indices) != 1 or (dest.bank not in ARRAYS and dest.bank.upper() not in symbols.private)
+    if (len(dest.indices) != 1 or (dest.bank not in ARRAYS and symbols.private.get(dest.bank.upper()) is None)
             or not isinstance(dest.indices[0], int)):
         raise Unsupported('for-counter')
     raw = fields[3] if len(fields) == 4 else '1'
@@ -827,6 +849,8 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
         raise Invalid('destination')
     if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text:
         raise Invalid('const-write')
+    if symbols.private.get(target.bank.upper(), 0) is None:
+        raise Invalid('ref-write')
     for index in target.indices:
         if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
             # Only an explicit EXP compound assignment may bind an integer
@@ -865,6 +889,8 @@ def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, st
             raise Invalid('character-array')
         return name, symbols.shared[name].kind
     bank = name.upper()
+    if symbols.private.get(bank, 0) is None:
+        raise Invalid('ref-array')
     if bank in symbols.private_text:
         if name != symbols.private_text[bank]:
             raise Invalid('private-spelling')
@@ -921,7 +947,55 @@ def _returns_on_all_branches(ops: list[Op]) -> bool:
     return returned and not branches
 
 
-def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[str, int, int | Literal | None], ...]:
+def _ref_debug_body(ops: list[Op], private: list[Private | PrivateText | PrivateMatrix | PrivateRef]) -> bool:
+    """The only write in a REF method is advancement of an owned FOR counter."""
+    refs = {d.name for d in private if isinstance(d, PrivateRef)}
+    counters = {d.name for d in private if isinstance(d, Private) and d.size == 1 and not d.dynamic and not d.initial}
+    owned = refs | counters
+    if len(owned) != len(private) or len({key.casefold() for key in owned}) != len(owned):
+        return False
+
+    def readable(value):
+        if isinstance(value, Slot):
+            return value.bank in owned and len(value.indices) == 1 and readable(value.indices[0])
+        if isinstance(value, Index):
+            return readable(value.value)
+        if isinstance(value, Builtin):
+            return value.name == 'STRLENS' and all(map(readable, value.args))
+        if isinstance(value, Expr):
+            return all(map(readable, value.args))
+        if isinstance(value, Format):
+            return all(map(readable, value.fragments))
+        return isinstance(value, (str, int, Literal))
+
+    # Inspect lowered operations so SIF and the canonical draft IF agree.
+    # No implicit trust in a method call buried in a format or subscript.
+    for i, op in enumerate(ops):
+        if op.kind in ('debug-format', 'debug-format-line'):
+            if not readable(op.value):
+                return False
+        elif op.kind == 'for':
+            loop = op.value
+            if (loop.counter.bank not in counters or loop.counter.indices != (0,)
+                    or not all(map(readable, (loop.start, loop.limit, loop.step)))):
+                return False
+        elif op.kind == 'if':
+            if not readable(op.value) or [v.kind for v in ops[i + 1:i + 3]] != ['break', 'end']:
+                return False
+        elif op.kind == 'break':
+            if op.value != 'for' or not i or ops[i - 1].kind != 'if':
+                return False
+        elif op.kind not in ('next', 'end'):
+            if op.kind != 'return-text-method' or i != len(ops) - 1 or op.value != Literal(''):
+                return False
+    return True
+
+
+# Preserve bare-name evidence until declarations distinguish REF from cell zero.
+_NativeParam = tuple[str, int, int | Literal | None, bool]
+
+
+def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativeParam, ...]:
     """Keep the original order and spelling until the declaration block closes."""
     items = arguments(tail)
     if not 1 <= len(items) <= 256:
@@ -932,7 +1006,7 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[str
     for item in items:
         target, sep, source = item.partition('=')
         match = re.fullmatch(r'([^\W\d]\w*)(?::([0-9]+))?', target.strip())
-        if not match or (author and match[1] not in ('ARG', 'ARGS') and (not sep or match[2] is None)):
+        if not match or (author and match[1] not in ('ARG', 'ARGS') and bool(sep) != bool(match[2])):
             raise Unsupported('signature')
         if match[2] and (not NUMBER.fullmatch(match[2]) or int(match[2]) > 65535):
             raise Invalid('parameter-index')
@@ -958,7 +1032,7 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[tuple[str
             default = symbols.constant(value)
             if default is None:
                 raise Invalid('parameter-default')
-        result.append((bank, index, default))
+        result.append((bank, index, default, not sep and match[2] is None))
     return tuple(result)
 
 
@@ -1002,7 +1076,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     # Scope is file-local during compilation, and cleared at every header.
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), private_parameters=()) if symbols is not None else Symbols()
-    private: list[Private | PrivateText | PrivateMatrix] = []
+    private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     pure_body = True
     style_slots: set[str] = set()
     method: Span | None = None
@@ -1012,7 +1086,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     name = source_name = ''
     params: tuple[Parameter, ...] = ()
     pending: tuple[str, ...] = ()
-    signature: tuple[tuple[str, int, int | Literal | None], ...] = ()
+    signature: tuple[_NativeParam, ...] = ()
     lengths: dict[str, int] = {}
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
@@ -1033,16 +1107,26 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             specs, signature = signature, ()
             names, pending = pending, ()
             declared = {d.name: d for d in private}
+            refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
+            if refs:
+                if (returns != 'str' or len(refs) != len(specs)
+                        or any(not bare or bank not in refs for bank, _, _, bare in specs)):
+                    reject('ref-signature', header)
+                    return
+                symbols.private_parameters = names
+                params = tuple(Parameter((SharedTextSlot if refs[bank].text else Slot)(bank, (0,)), None)
+                               for bank in names)
+                return
             bound = []
-            for bank, index, default in specs:
+            for bank, index, default, bare in specs:
                 if bank in ('ARG', 'ARGS'):
                     text = bank == 'ARGS'
                     dest = Slot(bank, (index,))
                 else:
                     decl = declared.get(bank)
                     text = isinstance(decl, PrivateText)
-                    if (not decl or isinstance(decl, PrivateMatrix) or decl.size != 1 or decl.initial or (not text and decl.dynamic)
-                            or (text and decl.const)):
+                    if ((author and bare) or not isinstance(decl, (Private, PrivateText)) or decl.size != 1
+                            or decl.initial or (not text and decl.dynamic) or (text and decl.const)):
                         reject('signature', header, State.BLOCKED if author else State.LEGACY)
                         return
                     dest = (SharedTextSlot if text else Slot)(bank, (0,))
@@ -1117,6 +1201,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at if ops else method))
             else:
                 reject('method-fallthrough', method)
+        if not errors and any(isinstance(d, PrivateRef) for d in private):
+            if (not method or returns != 'str' or not params or any(p.default is not None for p in params)
+                    or lengths or not _ref_debug_body(ops, private)):
+                reject('ref-body', header)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE')))
@@ -1167,6 +1255,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             text_decl = key == '#DIMS'
             left, sep, initial = arg.partition('=') if symbols.native else (arg, '', '')
             left = left.strip(' \t')
+            if symbols.native and (ref := re.fullmatch(r'(?ai:REF)[ \t]+([^\W\d]\w*)', left)):
+                # The exact parameter name has already passed _native_header.
+                # No size, initializer, OUT modifier or implicit local storage.
+                spelling = ref[1]
+                bank = spelling.upper()
+                if (sep or spelling not in pending or len(spelling) > 512 or not symbols.headers_known
+                        or bank in symbols.private or bank in HOST_FUNCTIONS or spelling.casefold().upper() in HOST_FUNCTIONS
+                        or bank in symbols.reserved or spelling in symbols.shared or bank in symbols.macros):
+                    raise Invalid('ref-declaration')
+                symbols.private[bank] = None
+                if text_decl:
+                    symbols.private_text[bank] = spelling
+                private.append(PrivateRef(spelling, text_decl, at))
+                return
             const = text_decl and bool(re.match(r'CONST[ \t]+', left, re.I | re.ASCII))
             if const:
                 left = left.split(None, 1)[1]
@@ -1281,7 +1383,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             data_block = _PrintData(DATA_OUTPUT[key], at, dest)
             return
         if symbols.native and key in FORM_OUTPUT:
-            if not author and key == 'DEBUGPRINTFORML':
+            if not author and key in ('DEBUGPRINTFORM', 'DEBUGPRINTFORML'):
                 # Unlike PRINT, DEBUG_FUNC calls SkipWhiteSpace before FORM_STR.
                 # Native rules adopt ff3ce7e's SystemAllowFullSpace default.
                 arg = arg.lstrip(' \t\u3000')
@@ -1549,13 +1651,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('arity')
             dest = _write_slot(fields[0], symbols)
             op = Op('power', (dest, expression(fields[1], symbols), expression(fields[2], symbols)), at)
+        elif symbols.native and key == 'GETBIT':
+            # FunctionIdentifier projects GETBIT as METHOD_Instruction: the
+            # integer result is assigned to RESULT:0 after evaluating both terms.
+            if (not symbols.headers_known or key not in symbols.builtins
+                    or any(k in symbols.reserved or k in symbols.private for k in (key, 'RESULT'))):
+                raise Unsupported('builtin-shadow')
+            fields = arguments(',' + arg)
+            if len(fields) != 2:
+                raise Invalid('arity')
+            args = expression(fields[0], symbols), _bit_position(fields[1], symbols)
+            op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, args, symbols)), at)
         elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
             target, *fields = arguments(',' + arg)
             dest = _write_slot(target, symbols)
-            if not fields or any(not NUMBER.fullmatch(v) or int(v) > 63 for v in fields):
+            if not fields:
                 raise Unsupported('bit-position')
             # Read and write the destination for EACH bit, in order, even for duplicates.
-            op = Op(key.lower(), BitWrite(dest, tuple(map(int, fields))), at)
+            op = Op(key.lower(), BitWrite(dest, tuple(_bit_position(v, symbols) for v in fields)), at)
         elif key == 'RESETBGCOLOR' and not arg:
             op = Op('reset-background', None, at)
         elif key == 'WAIT' and not arg:
@@ -1663,6 +1776,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if key == 'RETURN':
                     if not arg or integer_literal(arg):
                         op = Op('return', int(arg or '0'), at)
+                    elif symbols.native and ',' in arg and len(items := arguments(',' + arg)) > 1:
+                        # Keep a single instruction: all values precede any RESULT writes.
+                        if len(items) > 256:
+                            raise Invalid('arity')
+                        values = tuple(expression(item, symbols) for item in items)
+                        if any(calls(values)):
+                            raise Unsupported('return-method-argument')
+                        op = Op('return-values', values, at)
                     else:
                         op = Op('return', expression(arg, symbols), at)
                 else:
@@ -1852,7 +1973,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             params = parameters(tail)
                         except (Invalid, Unsupported):
                             signature = _native_header(tail, author, symbols)
-                            pending = tuple(bank for bank, _, _ in signature if bank not in ('ARG', 'ARGS'))
+                            pending = tuple(bank for bank, _, _, _ in signature if bank not in ('ARG', 'ARGS'))
                     else:
                         try:
                             params = parameters(tail)
