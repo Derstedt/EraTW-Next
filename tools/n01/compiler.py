@@ -7,17 +7,17 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _PACKAGE_HEAD
+from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
-                    _builtin, _quoted_end, _unquote, PaddedText,
+                    _builtin, _quoted_end, _unquote, PaddedText, price_read,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 41
-COMPILER = 'n01.52'
+IR_VERSION = 42
+COMPILER = 'n01.53'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -184,7 +184,8 @@ FORM_OUTPUT['DEBUGPRINTFORM'] = 'debug-format'
 FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
 RAW_OUTPUT = {'PRINTPLAIN': 'plain-text', 'DEBUGPRINT': 'debug-format', 'DEBUGPRINTL': 'debug-format-line'}
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
-DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
+DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait',
+               'PRINTDATAD': 'data-groups-d', 'PRINTDATADL': 'data-groups-d-line', 'PRINTDATADW': 'data-groups-d-wait'}
 VALUE_OUTPUT = {'PRINTV': 'print-values', 'PRINTVL': 'print-values-line', 'PRINTVW': 'print-values-wait'}
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
@@ -194,8 +195,10 @@ PRINT_SEPARATORS = (TEXT.keys() | RAW_OUTPUT.keys() | FORM_OUTPUT.keys() | BUTTO
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
 OUTPUT_WORDS.update({'debug-format': '调试插值', 'debug-format-line': '调试插值行', 'reuse-line': '复用末行',
                      'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
-                     'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待'})
+                     'data-groups': '随机输出', 'data-groups-line': '随机输出行', 'data-groups-wait': '随机输出等待',
+                     'data-groups-d': '原色随机输出', 'data-groups-d-line': '原色随机输出行', 'data-groups-d-wait': '原色随机输出等待'})
 AUTHOR.update({OUTPUT_WORDS[kind]: command for command, kind in (FORM_OUTPUT | BUTTONS | DATA_OUTPUT).items()})
+AUTHOR['正则替换至结果'] = 'REPLACE'
 AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
 RESTART_WORDS = {'restart-method': '重启方法', 'restart-procedure': '重启过程',
                  'restart-text-method': '重启字符串方法'}
@@ -243,11 +246,15 @@ for _level in range(7):
     _PAREN = r'\((?:[^()\r\n]|' + _PAREN + r')*\)'
 _SUBS = r'(?::(?:\w+|' + _PAREN + r'))*'
 ASSIGN = re.compile(r'(\w+' + _SUBS + r')[ \t]*([+\-*/%]?=)(?!=)(.*)')
+# SET lexes the left side as tokens. Do not widen the general lvalue grammar.
+_TCVAR_STORE = re.compile(r'TCVAR[ \t]*:[ \t]*(TARGET|MASTER|[0-9]+)[ \t]*:[ \t]*('
+                          + _IDENTIFIER.pattern + r')[ \t]*=[ \t]*(-?[0-9]+)')
 # One complete invocation only. Drafts enclose the same index in parentheses.
 _INDEXED_STORE = re.compile(r'(\w+):(\()?(' + NAME.pattern + _PAREN + r')(?(2)\))[ \t]*=[ \t]*([0-9]+)')
 _MASK_UPDATE = re.compile(r'((?ai:STAIN|CFLAG|TEQUIP)' + _SUBS + r')[ \t]*([|&^]=)(?!=)(.*)')
 TEXT_ASSIGN = re.compile(r'(\w+)(' + _SUBS + r")[ \t]*('=|\+=|=(?!=))(.*)")
 STEP = re.compile(r'(\w+' + _SUBS + r')[ \t]*(\+\+|--)')
+_OR_UPDATE = re.compile(r'(\w+' + _SUBS + r')[ \t]*\|=(?!=)(.*)')
 DECL = re.compile(r'(?:(STATIC|DYNAMIC)[ \t]+)?([^\W\d]\w*)(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?', re.I)
 RESERVED = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | FLOW | TEXT.keys() | set(AUTHOR.values()) | {
     'RAND', 'NO', 'CSTR', 'DYNAMIC', 'STATIC', 'CONST', 'REF', 'GLOBAL', 'SAVEDATA', 'CHARADATA',
@@ -300,7 +307,7 @@ class _PrintData:
                     raise Unsupported('print-data-body')
                 if arg.startswith(';'):
                     arg = ''
-            item = formatted(arg, symbols) if key == 'DATAFORM' else arg
+            item = formatted(arg, symbols, dialogue=not author) if key == 'DATAFORM' else arg
             self.simple &= key == 'DATAFORM'
             if self.current is None:
                 self.groups.append((item,))
@@ -314,7 +321,8 @@ class _PrintData:
             self.groups.append(tuple(self.current))
             self.current = None
         elif key == 'ENDDATA' and self.groups and self.current is None and not arg.strip(' \t'):
-            if self.simple and self.dest is None and self.kind != 'data-groups-wait':
+            # The compact encoding has no default-color or wait flag.
+            if self.simple and self.dest is None and self.kind in ('data-groups', 'data-groups-line'):
                 kind = 'print-data-line' if self.kind == 'data-groups-line' else 'print-data'
                 return Op(kind, tuple(group[0] for group in self.groups), self.start)
             return Op(self.kind, DataGroups(tuple(self.groups), self.dest), self.start)
@@ -936,6 +944,28 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
         if isinstance(index, int) and not 0 <= index <= 2147483647:
             raise Invalid('destination-index')
     return target
+
+
+def _tcvar_store(match: re.Match, symbols: Symbols) -> Store:
+    owner, column, number = match.groups()
+    if not symbols.headers_known or not integer_literal(number):
+        raise Unsupported('unsupported-store')
+    for token in ('TCVAR', owner, column):
+        key = token.casefold().upper()
+        if (key in symbols.private or key in symbols.reserved or key in symbols.macros
+                or key in symbols.constant_keys or token in symbols.constants or token in symbols.shared
+                or token.casefold() in symbols.methods):
+            raise Unsupported('unsupported-store')
+    # A variable or function takes precedence over a column name in the host.
+    if not NUMBER.fullmatch(column):
+        key = column.casefold().upper()
+        if (('TCVAR', column) not in symbols.names or key in SYSTEM_VARIABLES or key in HOST_FUNCTIONS
+                or any(alias.casefold() == column.casefold() for alias, *_ in symbols.alias_rows)):
+            raise Unsupported('unsupported-store')
+    dest = _write_slot(f'TCVAR:{owner}:{column}', symbols)
+    if type(dest.indices[1]) is not int:
+        raise Unsupported('unsupported-store')
+    return Store(dest, expression(number, symbols))
 
 
 def _indexed_store(match: re.Match, symbols: Symbols) -> Store:
@@ -1604,7 +1634,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                        or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
-        if top and top.kind == 'select' and not top.has_case and key != 'CASE':
+        # ff3ce7e evaluates SELECTCASE once even without a normal CASE.
+        if (top and top.kind == 'select' and not top.has_case and key != 'CASE'
+                and not (symbols.native and key in ('CASEELSE', 'ENDSELECT'))):
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
@@ -1663,7 +1695,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if key in RAW_OUTPUT:
                     ops.append(Op(RAW_OUTPUT[key], arg, at))
                 else:
-                    ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols), at))
+                    ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols, dialogue=not author), at))
             return
         if symbols.native and key in BUTTONS:
             items = arguments(',' + arg)
@@ -1692,7 +1724,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if output:
             if 'FORM' in key:
                 try:
-                    value = formatted(arg, symbols)
+                    value = formatted(arg, symbols, dialogue=not author)
                 except Unsupported:
                     if output in DEFAULT_OUTPUT or output == 'plain-format':
                         raise Unsupported('unsupported-output')
@@ -1862,7 +1894,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 cond = Slot('FLAG', (aliases[arg],))
             else:
                 try:
-                    cond = expression(arg, symbols, author_condition=author)
+                    if key == 'SIF' or author and key == 'IF':
+                        cond = price_read(arg, symbols, comparison=True, author=author)
+                    else:
+                        cond = expression(arg, symbols, author_condition=author)
                 except Unsupported as exc:
                     state = State.LEGACY if key == 'IF' and not author else State.BLOCKED
                     reject('expression-' + str(exc), at, state)
@@ -1882,6 +1917,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if top.fallback:
                     raise Invalid('branch')
                 top.fallback = True
+                if kind == 'select':
+                    top.has_case = True
                 op = Op('else' if kind == 'if' else 'default', None, at)
         elif key == 'SELECTCASE':
             selection = Block('select', at)
@@ -1959,9 +1996,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'SAVEDATA':
             number, comma, text = arg.partition(',')
             number, text = number.rstrip(' \t'), text.lstrip(' \t')
-            if not comma or not re.fullmatch('[0-9]', number) or not QUOTED.fullmatch(text):
+            # ff3ce7e reads 00..09 as decimal. Keep the same ten literal slots and
+            # a single quoted note; never decode a newline or evaluate a title term.
+            if not comma or not re.fullmatch('0?[0-9]' if symbols.native else '[0-9]', number):
                 raise Invalid('save-operands')
-            op = Op('save', (int(number), text[1:-1]), at)
+            if QUOTED.fullmatch(text):
+                note = text[1:-1]
+            elif symbols.native and re.fullmatch(r'"(?:[^"\\\r\n]|\\["\\sSt])*"', text):
+                note = _unquote(text)
+            else:
+                raise Invalid('save-operands')
+            op = Op('save', (int(number), note), at)
         elif key == 'LOADDATA':
             if not re.fullmatch('[0-9]', arg):
                 raise Invalid('load-slot')
@@ -2041,6 +2086,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if is_text(cells[0]) != is_text(cells[1]):
                 raise Invalid('swap-type')
             op = Op('swap-text' if is_text(cells[0]) else 'swap-int', tuple(cells), at)
+        elif symbols.native and key == 'REPLACE':
+            # The projected METHOD writes RESULTS:0, never a caller-selected destination.
+            if (not symbols.headers_known or key not in symbols.builtins or key.casefold() in symbols.methods
+                    or any(k in symbols.reserved or k in symbols.private for k in (key, 'RESULTS'))):
+                raise Unsupported('builtin-shadow')
+            items = arguments(',' + arg)
+            if len(items) != 3:
+                raise Invalid('arity')
+            args = tuple(call_value(item, symbols) for item in items)
+            op = Op('replace-result', _builtin(key, args, symbols), at)
         elif symbols.native and key == 'SPLIT':
             items = arguments(',' + arg)
             if len(items) not in (3, 4):
@@ -2178,6 +2233,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif not author and line.startswith(('#', '[')):
             reject('directive', at, State.LEGACY)
             return
+        elif (symbols.native and (not author or key == 'SET') and '|=' in line
+              and (mask := _OR_UPDATE.fullmatch(arg if author else line))):
+            dest = _write_slot(mask[1], symbols, update='|=')
+            rhs = expression(mask[2], symbols)
+            if len(dest.indices) == 2:
+                dest = _character_cell(dest)
+            elif len(dest.indices) != 1 or isinstance(dest.indices[0], KeywordIndex):
+                raise Unsupported('update-index')
+            # SET can resolve a live axis again after the RHS. Bind it once only
+            # when the RHS cannot change it. Preserve STAIN's existing contract.
+            if dest.bank != 'STAIN' and not all(type(i) is int for i in dest.indices) and not stable_index(rhs):
+                raise Unsupported('update-index')
+            op = Op('character-update', Store(dest, rhs, '|='), at)
         else:
             statement_text = arg if author else line
             if (symbols.native and (not author or key == 'SET') and '(' in statement_text
@@ -2191,6 +2259,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             assign = ASSIGN.fullmatch(statement_text)
             if not assign and symbols.native:
                 assign = _MASK_UPDATE.fullmatch(statement_text)
+            if (not assign and symbols.native and (not author or key == 'SET')
+                    and (tcvar := _TCVAR_STORE.fullmatch(statement_text))):
+                store = _tcvar_store(tcvar, symbols)
+                if not errors:
+                    ops.append(Op('store', store, at))
+                return
             step = STEP.fullmatch(statement_text)
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
@@ -2202,15 +2276,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif assign:
                 operator = assign[2]
                 dest = _write_slot(assign[1], symbols, update=operator)
-                rhs = expression(assign[3], symbols)
+                if operator == '+=' and dest == Slot('MONEY', (0,)):
+                    rhs = price_read(assign[3], symbols, comparison=False)
+                else:
+                    rhs = expression(assign[3], symbols)
             else:
                 raise Invalid('assignment')
             kind = 'store'
             if symbols.native and operator in ('|=', '&=', '^='):
-                # These are masks, not SETBIT positions. Only STAIN has the
-                # wider operator/RHS contract; the other two use a fixed mask.
-                if dest.bank != 'STAIN' and (dest.bank not in ('CFLAG', 'TEQUIP') or operator != '|='
-                                             or type(rhs) is not int or not 0 <= rhs < 2**63):
+                if dest.bank != 'STAIN' or operator == '|=':
                     raise Unsupported('character-mask')
                 dest = _character_cell(dest)
                 kind = 'character-update'
@@ -2359,7 +2433,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
                 # The host consumes one command separator before lexing comments.
                 # A space before ';' has already served as that separator.
-                if command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;', 'SAVEDATA;', 'LOADDATA;')):
+                if (command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;', 'SAVEDATA;', 'LOADDATA;'))
+                        or symbols.native and command.startswith(('CASEELSE;', 'ENDSELECT;'))):
                     line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''

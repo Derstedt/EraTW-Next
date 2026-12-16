@@ -239,7 +239,7 @@ namespace MinorShift.Emuera.GameProc
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
-            "FINDCHARA", "CMATCH", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
+            "FINDCHARA", "CMATCH", "SUMCARRAY", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
         private IOperandTerm GetNum(J x)
@@ -336,6 +336,15 @@ namespace MinorShift.Emuera.GameProc
                         or "GLOBALS" or "FLAG" or "TFLAG" or "LOCAL" or "ARG" or "RESULT" or "TARGET")))
                     && (array.IsInteger || array.IsString) && array.GetEraType() == args[1].GetEraType()
                     && args.Skip(2).All(a => a == null || a.IsInteger),
+                // Slot already checks the fixed column against the live table length.
+                // Keep the VariableTerm intact for the host's character-range checks.
+                "SUMCARRAY" => args.Length == 1 && args[0] is VariableTerm { IsInteger: true,
+                    Identifier: { IsCharacterData: true, IsArray1D: true, IsReference: false, IsForbid: false } } sum
+                    && sum.Identifier is not UserDefinedCharaVariableToken && raw[0].GetProperty("type").ValueEquals("Slot")
+                    && raw[0].GetProperty("indices")[1].ValueKind == JsonValueKind.Number
+                    && (raw[0].GetProperty("indices")[0].ValueKind == JsonValueKind.Number
+                        || raw[0].GetProperty("indices")[0].ValueKind == JsonValueKind.String
+                           && raw[0].GetProperty("indices")[0].GetString() is "TARGET" or "MASTER"),
                 "FINDCHARA" or "CMATCH" => args.Length is >= 2 and <= 4 && args[0] is VariableTerm { Identifier.IsCharacterData: true } field
                                && field.Identifier is not UserDefinedCharaVariableToken
                                && args[0].GetEraType() == args[1].GetEraType() && args.Skip(2).All(a => a.IsInteger),
@@ -356,7 +365,7 @@ namespace MinorShift.Emuera.GameProc
             var term = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, args, false);
             Require(term is FunctionMethodTerm && (name switch {
                 "UNICODE" => term.IsString,
-                "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" => term.IsInteger,
+                "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" or "SUMCARRAY" => term.IsInteger,
                 _ => term.GetEraType() is EraType.Integer or EraType.String
             }), "builtin contract");
             return term;

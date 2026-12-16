@@ -409,10 +409,10 @@ RETURNF ARG'''
         body = ('#DIM Grid, 26, 201\nEXP:PLAYER:(TideAxis(TideStep()) + 1) += 1\nEXP:(TideStep()):3 -= TideStep()\n'
                 'EXP:(TideStep()) += 2\nSTAIN:1 |= STAIN:ARG:2\nSTAIN:0:2 &= 7\nSTAIN:ARG:3 ^= 4\n'
                 'CFLAG:ARG:1 += TideStep()\nEXP:ARG:0 += TideStep()\nCFLAG:ARG:1 += 1\n'
-                'Grid:(LOCAL:1):(ARG:0) = 73\nRETURN Grid:(LOCAL:1):(ARG:0)')
+                'Grid:(LOCAL:1):(ARG:0) = 73\nFLAG:ARG |= 1\nLOCAL:1 |= TideStep()\nRETURN Grid:(LOCAL:1):(ARG:0)')
         entry.write_bytes(('@SYSTEM_TITLE\n' + body + methods).encode())
         ops = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
-        self.assertEqual([o['kind'] for o in ops], ['character-update'] * 8 + ['store', 'store', 'return'])
+        self.assertEqual([o['kind'] for o in ops], ['character-update'] * 8 + ['store', 'store', 'character-update', 'character-update', 'return'])
         axis = ops[0]['value']['dest']['indices'][1]['value']['args'][0]
         step = dict(type='Method', name='tidestep', args=[2], target=2)
         self.assertEqual(axis, dict(type='Method', name='tideaxis', args=[step, 4], target=1))
@@ -427,7 +427,9 @@ RETURNF ARG'''
                     '#DIM Grid, 1001, 1000', '#DIM Grid, 2, 3\nVARSET Grid',
                     'EXP:(TideStep()) = 1', 'EXP:(TideStep()) *= 1', 'TIMES EXP:(TideStep()), 1.0',
                     'EXP:(CFLAG:TARGET:(TideStep())):0 += 1', 'EXP:0:(TideStep(CFLAG:TARGET:(TideStep()))) += 1',
-                    'EXP:(TideStep() + RAND:2) += 1', 'EXP:(TideStep(1,2)) += 1', 'FLAG:ARG |= 1',
+                    'EXP:(TideStep() + RAND:2) += 1', 'EXP:(TideStep(1,2)) += 1',
+                    'FLAG:(TideStep()) |= 1', 'FLAG:ARG |= TideStep()',
+                    'ABL:TARGET:1000000 |= 1', 'FLAG:(1000000) |= 1', 'RETURN SUMCARRAY(CFLAG:TARGET:1000000)',
                     'STAIN:(TideStep()) |= 1', 'CFLAG:ARG:ARGS += TideStep()', 'FLAG:ARG += TideStep()'):
             entry.write_bytes(('@SYSTEM_TITLE\n' + bad + methods).encode())
             with self.assertRaises(ValueError, msg=bad):
@@ -569,7 +571,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.52', 41))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.53', 42))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -802,7 +804,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.52', 41))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.53', 42))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -926,7 +928,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.52', 41))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.53', 42))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -970,7 +972,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.52', 41))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.53', 42))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1498,7 +1500,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.52', 41))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.53', 42))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

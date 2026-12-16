@@ -312,6 +312,8 @@ class Build:
                     lines.append('结束随机输出')
                 elif op.kind in ('swap-text', 'swap-int'):
                     lines.append('交换 ' + ', '.join(map(render, value)))
+                elif op.kind == 'replace-result':
+                    lines.append('正则替换至结果 ' + ', '.join(map(render, value.args)))
                 elif isinstance(value, SplitText):
                     lines.append('拆分 ' + value.render())
                 elif isinstance(value, CopyArray):
@@ -341,7 +343,8 @@ class Build:
                     lines.append(f'{word} {value.render()}')
                 elif op.kind == 'save':
                     number, note = value
-                    lines.append(f'存档 {number}, "{note}"')
+                    title = render(Literal(note)) if self.symbols.native else f'"{note}"'
+                    lines.append(f'存档 {number}, {title}')
                 elif op.kind == 'custom-bar':
                     lines.append(f'自定分隔线 {value}')
                 elif isinstance(value, BitWrite):
@@ -912,6 +915,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                    or len(call.args) != len(target.params)
                                    or not _format_method(target, files, names, package))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
+                        elif (op.kind == 'character-update' and op.value.operator == '|='
+                              and op.value.dest.bank != 'STAIN' and (dest, index) in ref_targets):
+                            fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.

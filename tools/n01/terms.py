@@ -155,7 +155,7 @@ class Slot(NamedTuple):
 
 
 class _PriceSlot(Slot):
-    # Format-only evidence; encoded as Slot, never added to writable ARRAYS.
+    # Context-checked reads only; encoded as Slot, never added to writable ARRAYS.
     __slots__ = ()
 
 
@@ -333,6 +333,18 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         raise Invalid('builtin-arguments')
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
+    elif name == 'SUMCARRAY':
+        # Pass the live character head. GetArraySumChara walks axis 0 and
+        # keeps the resolved column; the host supplies [0, CHARANUM).
+        if (kinds != 'i' or not symbols.headers_known or type(args[0]) is not Slot
+                or args[0].bank not in CHAR_ARRAYS or args[0].bank in symbols.reserved
+                or args[0].bank in symbols.private or args[0].bank in symbols.shared
+                or len(args[0].indices) != 2):
+            raise Invalid('builtin-arguments')
+        owner, column = args[0].indices
+        valid = (type(column) is int and 0 <= column < _HOST_ARRAY_LIMIT
+                 and (type(owner) is int and 0 <= owner <= 2147483647
+                      or owner in ('TARGET', 'MASTER') and owner not in symbols.reserved))
     elif name in ('FINDCHARA', 'CMATCH'):
         valid = (2 <= len(args) <= 4 and isinstance(args[0], Slot)
                  and args[0].bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}
@@ -497,6 +509,10 @@ def _price_cell(cell, symbols: Symbols) -> bool:
             and symbols.private.get(cell.bank.upper(), 0) is not None and cell.bank.upper() not in symbols.reserved)
 
 
+# ff3ce7e ConstantData caps configurable 1D arrays. The live table may be shorter.
+_HOST_ARRAY_LIMIT = 1_000_000
+
+
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool,
                   *, price_field: bool = False) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
@@ -567,7 +583,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Unsupported('symbol')
         axis, = indices
         if not (isinstance(axis, Index) and _price_cell(axis.value, symbols)
-                or isinstance(axis, int) and 0 <= axis <= 2147483647
+                or isinstance(axis, int) and 0 <= axis < _HOST_ARRAY_LIMIT
                 or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved):
             raise Unsupported('index')
         return _PriceSlot(bank, (axis,))
@@ -623,6 +639,13 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         raise Invalid('dimension')
     if len(indices) < width:
         raise Unsupported('implicit-target')
+    if symbols and symbols.native and (bank in ordinary or character_array):
+        # The actor is not a column. Parenthesized literals bind as SingleTerm too.
+        column = indices[-1]
+        if isinstance(column, Index):
+            column = column.value
+        if type(column) is int and not 0 <= column < _HOST_ARRAY_LIMIT:
+            raise Invalid('index')
     return Slot(bank, tuple(indices))
 
 
@@ -1385,14 +1408,22 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
         code = strip_comment(line)
         if '[[' not in code:
             return line
-        # A bit operation may address an explicit character by numeric alias.
-        # Do not substitute into a bank name, column, bit list or implicit TARGET.
-        if head := re.match(r'(?ai:SETBIT|CLEARBIT|INVERTBIT)[ \t]+CFLAG:', code):
-            axis = _CONDITIONAL_NUMBER.match(code, head.end())
-            if (not axis or not code.startswith(':', axis.end()) or '[[' in code[axis.end():]
-                    or ']]' in code[axis.end():] or axis[1] not in symbols.numeric_renames):
+        # Replace one whole numeric token, never a procedure name, title,
+        # column or bit list. Ordinary lowering still validates the entire line.
+        direct = re.match(r'(?ai:CALL)[ \t]+[^\W\d]\w*[ \t]*[,(][ \t]*', code)
+        result = re.match(r'(?ai:RETURN)[ \t]+', code)
+        field = re.match(r'(?:(?ai:SETBIT|CLEARBIT|INVERTBIT)[ \t]+CFLAG|'
+                         r'(?:(?ai:SELECTCASE)[ \t]+)?(?:CFLAG|TCVAR|TALENT|EXP|SOURCE)):(?=\[\[)', code)
+        if head := direct or result or field:
+            token = _CONDITIONAL_NUMBER.match(code, head.end())
+            if not token or token[1] not in symbols.numeric_renames:
                 return line
-            return line[:axis.start()] + symbols.numeric_renames[axis[1]] + line[axis.end():]
+            tail = code[token.end():].lstrip(' \t')
+            if ('[[' in tail or ']]' in tail or result and tail
+                    or direct and tail and not tail.startswith((',', ')'))
+                    or field and not code.startswith(':', token.end())):
+                return line
+            return line[:token.start()] + symbols.numeric_renames[token[1]] + line[token.end():]
         call = _NUMERIC_CALL.match(code)
         if call:
             start = call.end()
@@ -1428,6 +1459,23 @@ def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalTe
     yes = formatted(parts[1], symbols, trim=True)
     no = formatted(parts[2], symbols, trim=True) if len(parts) == 3 else ''
     return ConditionalText(test, yes, no), end
+
+
+def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = False) -> Operand:
+    # The caller has proved MONEY:0 += or SIF (an IF in the canonical draft).
+    # Only grant the table while parsing the complete, side-effect-free operand.
+    price = symbols.native and 'ITEMPRICE' in text.upper()
+    value = expression(text, symbols, author_condition=author, price_field=price)
+    if not price or not _contains_node(value, _PriceSlot):
+        return value
+    match value:
+        case Expr('>', (_PriceSlot(indices=('LOCAL',)), _PriceSlot(indices=(int(),)))) if comparison:
+            return value
+        case Expr('/', (Expr('*', (_PriceSlot(indices=('RESULT',)), int(scale))), int(divisor))) if not comparison:
+            # Preserve even a zero divisor for the native operator, not Python arithmetic.
+            if scale >= 0 and divisor >= 0:
+                return value
+    raise Unsupported('price-context')
 
 
 def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedInteger:
@@ -1507,14 +1555,16 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
     return PaddedText(value, width, 'LEFT' if left else None)
 
 
-def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
-    # Keep interpolation atomic. An escaped newline is part of the string, not
-    # a physical line break or a second instruction in the editable draft.
-    # Triple-symbol substitution is configuration dependent only in literal
-    # form text. Do not apply that test to string literals inside operands.
-    if not any(c in text for c in '\\%{}'):
-        if re.search(r'([*+=/$])\1\1', text):
-            raise Unsupported('format-mode')
+# Native dialogue adopts ff3ce7e StrForm's enabled triple symbols. Import
+# them as explicit live character reads, independent of the player's settings.
+_DIALOGUE_SLOTS = {'*': 'NAME:TARGET', '+': 'CALLNAME:MASTER', '=': 'CALLNAME:PLAYER',
+                   '/': 'NAME:ASSI', '$': 'CALLNAME:TARGET'}
+
+
+def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
+              dialogue: bool = False) -> Format | str:
+    # Only literal form text sees these markers, never a quoted operand.
+    if not any(c in text for c in '\\%{}') and not re.search(r'([*+=/$])\1\1', text):
         return text.strip(' \t') if trim else text
     # SP_SET trims only the outer literal buffers after decoding escapes,
     # before interpolation. A folded UNICODE space is still interpolated.
@@ -1544,8 +1594,19 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
             if not trim or parts or literal or decoded not in ' \t':
                 literal.append(decoded)
             pos += 1
-        elif char in '*+=/$' and text.startswith(char * 2, pos):
-            raise Unsupported('format-mode')
+        elif char in _DIALOGUE_SLOTS and text.startswith(char * 2, pos):
+            if not (dialogue and symbols and symbols.native and symbols.headers_known):
+                raise Unsupported('format-mode')
+            field = _DIALOGUE_SLOTS[char]
+            if any(key in symbols.reserved or key in symbols.private or key in symbols.macros
+                   or key in symbols.constants or key in symbols.shared for key in field.split(':')):
+                raise Unsupported('symbol')
+            if literal:
+                parts.append(''.join(literal))
+                literal.clear()
+            parts.append(slot(field, symbols, string=True))
+            protected = 0
+            pos += 2
         elif char == '}':
             raise Invalid('format-delimiter')
         elif char in '%{':

@@ -216,12 +216,23 @@ internal sealed partial class ErbLoader
         bool additive = update is "+=" or "-=";
         var cell = Slot(target, write: true, expUpdate: additive);
         var axes = target.GetProperty("indices").EnumerateArray();
-        Require(cell.ArgumentCount == 2 && axes.All(i => i.ValueKind != JsonValueKind.Object
-                || i.GetProperty("type").ValueEquals("Index")), "character update indices");
+        bool bitOr = update == "|=" && cell.Identifier.Code != VariableCode.STAIN;
+        Require((cell.ArgumentCount == 2 || bitOr && cell.ArgumentCount == 1)
+                && axes.All(i => i.ValueKind != JsonValueKind.Object
+                    || i.GetProperty("type").ValueEquals("Index")), "fixed update indices");
         J rhs = value.GetProperty("value");
-        Require(cell.Identifier.Code switch {
-            VariableCode.CFLAG or VariableCode.TEQUIP when update == "|=" =>
-                rhs.ValueKind == JsonValueKind.Number && rhs.GetInt64() >= 0,
+        if (bitOr)
+        {
+            // A fixed cell survives RHS calls. A live axis must not be changed by the RHS.
+            Require(!cell.Identifier.IsReference && (cell.isAllConst || AllowedIndex(rhs)), "bit-or update");
+            if (cell.isAllConst)
+            {
+                var calls = new Stack<int>();
+                CheckReferenceCalls(rhs, calls);
+                Require(calls.All(i => !ReferenceMethod(nativeLabels[i])), "bit-or reference");
+            }
+        }
+        else Require(cell.Identifier.Code switch {
             VariableCode.SOURCE or VariableCode.BASE or VariableCode.CFLAG or VariableCode.EXP => additive && !cell.isAllConst,
             VariableCode.STAIN => update is "|=" or "&=" or "^=",
             _ => false
@@ -256,12 +267,48 @@ internal sealed partial class ErbLoader
         return new SpSetArgument(cell, null) { IsConst = true, ConstInt = constant };
     }
 
+    // No ITEMPRICE in Banks or Operand: only these complete trees can opt into Slot's
+    // existing constant-table binding. All other integer expressions use the ordinary path.
+    private static bool PricePair(J raw, string op, out J[] args)
+    {
+        args = null;
+        if (raw.ValueKind != JsonValueKind.Object || !raw.GetProperty("type").ValueEquals("Expr")
+                || !raw.GetProperty("op").ValueEquals(op)) return false;
+        Typed(raw, "Expr", "op", "args");
+        args = Items(raw.GetProperty("args"), 2, 2);
+        return true;
+    }
+
+    private IOperandTerm PriceComparison(J raw)
+    {
+        if (!PricePair(raw, ">", out var pair) || !PriceSlot(pair[0])) return Integer(raw);
+        Require(PriceSlot(pair[1]) && Items(pair[0].GetProperty("indices"), 1, 1)[0].ValueEquals("LOCAL")
+                && Items(pair[1].GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number, "price comparison");
+        return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater,
+            Slot(pair[0], priceField: true), Slot(pair[1], priceField: true));
+    }
+
+    private IOperandTerm MoneyDelta(J raw)
+    {
+        if (!PricePair(raw, "/", out var quotient) || !PricePair(quotient[0], "*", out var product)
+                || !PriceSlot(product[0])) return Integer(raw);
+        Require(Items(product[0].GetProperty("indices"), 1, 1)[0].ValueEquals("RESULT"), "price source");
+        long scale = product[1].GetInt64(), divisor = quotient[1].GetInt64();
+        Require(scale >= 0 && divisor >= 0, "price factors");
+        var scaled = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Mult,
+            Slot(product[0], priceField: true), new SingleTerm(scale));
+        return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Div, scaled, new SingleTerm(divisor));
+    }
+
     private SpSetArgument Store(J value)
     {
         Typed(value, "Store", "dest", "value", "operator");
-        var dest = Slot(value.GetProperty("dest"), true);
-        var rhs = Integer(value.GetProperty("value"));
+        J target = value.GetProperty("dest"), source = value.GetProperty("value");
+        var dest = Slot(target, true);
         string op = Text(value.GetProperty("operator"));
+        var rhs = op == "+=" && dest.Identifier.Code == VariableCode.MONEY
+                && target.GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first && first.GetInt32() == 0
+            ? MoneyDelta(source) : Integer(source);
         if (op == "=") return new SpSetArgument(dest, rhs);
         Require(op is "+=" or "-=" or "*=" or "/=" or "%=", "assignment");
         if (!dest.isAllConst)
@@ -624,7 +671,8 @@ internal sealed partial class ErbLoader
             J v = op.GetProperty("value"), exact = op.GetProperty("exact_target");
             var pos = Position(src, op.GetProperty("at"));
             var top = blocks.Count == 0 ? null : blocks.Peek();
-            Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
+            Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase
+                    || kind is "case" or "default" or "end-select"), "nesting");
             if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
             if (kind is "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args"
                     or "try-catch-jump-form" or "try-catch-jump-form-args")
@@ -693,11 +741,15 @@ internal sealed partial class ErbLoader
                     foreach (var choice in Items(v, 65536, 1)) Emit("DATAFORM", new ExpressionArgument(Form(choice)));
                     Emit("ENDDATA", new VoidArgument()); break;
                 case "data-groups": case "data-groups-line": case "data-groups-wait":
+                case "data-groups-d": case "data-groups-d-line": case "data-groups-d-wait":
                     Require(!label.IsMethod, "print data in method");
                     Typed(v, "DataGroups", "groups", "dest");
                     J dest = v.GetProperty("dest");
                     Emit(kind switch {
-                        "data-groups" => "PRINTDATA", "data-groups-line" => "PRINTDATAL", _ => "PRINTDATAW"
+                        "data-groups" => "PRINTDATA", "data-groups-line" => "PRINTDATAL", "data-groups-wait" => "PRINTDATAW",
+                        // PRINT_DATA_Instruction owns color restoration and the final newline/wait.
+                        "data-groups-d" => "PRINTDATAD", "data-groups-d-line" => "PRINTDATADL", "data-groups-d-wait" => "PRINTDATADW",
+                        _ => throw Reject("print data kind")
                     }, new PrintDataArgument(Nil(dest) ? null : Slot(dest, write: true)));
                     // nestCheck collects each list as one candidate. The native instruction draws
                     // once, writes its zero-based index, then evaluates only that group's lines.
@@ -781,7 +833,7 @@ internal sealed partial class ErbLoader
                 case "load": Emit("LOADDATA", new ExpressionArgument(new SingleTerm(Number(v, 9)))); break;
                 case "if": case "if-flag":
                     blocks.Push(new Scope("if") { Arm = index });
-                    Emit("IF", new ExpressionArgument(kind == "if" ? Integer(v) : Variable("FLAG", new IOperandTerm[] { new SingleTerm(Number(v, int.MaxValue)) }, false))); break;
+                    Emit("IF", new ExpressionArgument(kind == "if" ? PriceComparison(v) : Variable("FLAG", new IOperandTerm[] { new SingleTerm(Number(v, int.MaxValue)) }, false))); break;
                 case "else": case "elseif":
                     Require(top?.Kind == "if" && !top.Fallback, "branch");
                     top.Arm = index;
@@ -902,6 +954,20 @@ internal sealed partial class ErbLoader
                     var secondCell = Slot(cells[1], write: !strings, textDestination: strings);
                     Emit("SWAP", new SpSwapVarArgument(firstCell, secondCell));
                     break;
+                }
+                case "replace-result":
+                {
+                    // The METHOD instruction writes RESULTS:0 only after GetStrValue succeeds.
+                    // Keep the three operands live: an invalid pattern precedes the third read.
+                    Typed(v, "Builtin", "name", "args");
+                    Require(v.GetProperty("name").ValueEquals("REPLACE") && nativeBuiltins.Contains("REPLACE"), "replace builtin");
+                    var projection = GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("REPLACE");
+                    var operands = Items(v.GetProperty("args"), 3, 3).Select(Operand).ToArray();
+                    Require(projection?.Method != null && operands.All(a => a.IsString)
+                            && projection.Method.CheckArgumentType(projection.Name, operands) == null, "replace arguments");
+                    var term = new MinorShift.Emuera.GameData.Function.FunctionMethodTerm(projection.Method, operands);
+                    Require(term.IsString, "replace result");
+                    EmitBound(projection, new MethodArgument(term)); break;
                 }
                 case "split-text": Emit("SPLIT", SplitText(v)); break;
                 case "copy-array": Emit("ARRAYCOPY", CopyArray(v)); break;
