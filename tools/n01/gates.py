@@ -1,7 +1,7 @@
 """A local proof for a string argument immediately guarded by TRYCCALLFORM."""
 from __future__ import annotations
 
-from .compiler import EVENTS, PrivateRef, PrivateText, Unit
+from .compiler import CATCH_OPS, EVENTS, PrivateRef, PrivateText, Unit
 from .symbols import PackageNames
 from .terms import (CopyArray, Fill, Format, Literal, Method, NAME, RemoveArray, SharedTextSlot,
                     Slot, SplitText, TextStore, calls, is_text, stable_index)
@@ -24,6 +24,8 @@ def _parameter(unit: Unit, slot: Slot) -> bool:
             if value.dest.bank == slot.bank and (value.dest.indices == slot.indices
                                                  or not all(type(i) is int for i in value.dest.indices)):
                 return False
+        elif op.kind == 'swap-text' and any(cell.bank == slot.bank for cell in value):
+            return False
         elif isinstance(value, (CopyArray, SplitText)) and value.dest == slot.bank:
             return False
         elif isinstance(value, (Fill, RemoveArray)) and value.bank == slot.bank:
@@ -61,7 +63,8 @@ def _closed_gates(roots: set[str], caller: str, units: dict[str, Unit], package:
         active.add(name)
         for op in target.ops:
             if op.kind in ('try-form', 'try-form-args', 'try-catch-form', 'try-catch-form-args',
-                           'call-form-args', 'call-form-method', 'load', 'save', 'placeholder'):
+                           'call-form', 'try-catch-jump-form', 'call-form-args', 'call-form-method',
+                           'call-compound-args', 'try-catch-jump-form-args', 'load', 'save', 'placeholder'):
                 return False
             operands = (op.value.dest, op.value.value) if op.kind == 'character-update' else op.value
             for call in calls(operands):
@@ -97,7 +100,7 @@ def _matching_gates(unit: Unit, op_index: int, slot: Slot, units: dict[str, Unit
     depth = 0
     caught = False
     for op in unit.ops[op_index + 1:]:
-        if op.kind in ('try-catch-form', 'try-catch-form-args'):
+        if op.kind in CATCH_OPS:
             depth += 1
         elif op.kind == 'catch' and depth == 0:
             caught = True

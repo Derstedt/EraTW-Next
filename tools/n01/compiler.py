@@ -11,13 +11,13 @@ from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
-                    _builtin, _quoted_end, _unquote,
+                    _builtin, _quoted_end, _unquote, PaddedText,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 36
-COMPILER = 'n01.47'
+IR_VERSION = 37
+COMPILER = 'n01.48'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -106,9 +106,16 @@ class BitWrite(NamedTuple):
 CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
 
 
+class RowFill(NamedTuple):
+    dest: Slot
+    value: Operand
+    start: Operand | None
+    end: Operand | None
+
+
 class Op(NamedTuple):
     kind: str
-    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | tuple[Slot, str] | tuple[Operand, ...] | None
+    value: str | Operand | Store | TextStore | SplitText | CopyArray | Button | DataGroups | tuple[Format | str, ...] | Fill | RowFill | Counted | Call | FormCall | FormMethod | Format | BitWrite | tuple[int, str] | tuple[CaseValue, ...] | tuple[Slot, Operand, Operand] | tuple[Slot, str] | tuple[Operand, ...] | None
     at: Span
     # Source binding constraint, not part of the canonical author operation.
     exact_target: str | None = None
@@ -139,7 +146,7 @@ class Unit:
 AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '否则': 'ELSE', '结束': 'ENDIF', '返回': 'RETURN', '调用': 'CALL',
           '插值': 'PRINTFORM', '插值说': 'PRINTFORML', '纯文本插值': 'PRINTPLAINFORM',
-          '赋值': 'SET', '若式': 'IF', '拆分': 'SPLIT', '复制数组': 'ARRAYCOPY', '清空数组': 'CLEAR_ARRAY',
+          '赋值': 'SET', '若式': 'IF', '交换': 'SWAP', '拆分': 'SPLIT', '复制数组': 'ARRAYCOPY', '清空数组': 'CLEAR_ARRAY',
           '随机输出': 'PRINTDATA', '随机输出行': 'PRINTDATAL', '候选': 'DATAFORM', '结束随机输出': 'ENDDATA',
           '另若式': 'ELSEIF', '选择': 'SELECTCASE', '取值': 'CASE',
           '其余': 'CASEELSE', '结束选择': 'ENDSELECT', '整列': 'VARSET',
@@ -175,13 +182,15 @@ FORM_OUTPUT = {'PRINTFORM' + suffix: 'format-' + suffix.lower()
 FORM_OUTPUT['REUSELASTLINE'] = 'reuse-line'
 FORM_OUTPUT['DEBUGPRINTFORM'] = 'debug-format'
 FORM_OUTPUT['DEBUGPRINTFORML'] = 'debug-format-line'
+DEBUG_RAW = {'DEBUGPRINT': 'debug-format', 'DEBUGPRINTL': 'debug-format-line'}
 BUTTONS = {'PRINTBUTTON': 'button', 'PRINTBUTTONC': 'button-c', 'PRINTBUTTONLC': 'button-lc'}
 DATA_OUTPUT = {'PRINTDATA': 'data-groups', 'PRINTDATAL': 'data-groups-line', 'PRINTDATAW': 'data-groups-wait'}
 VALUE_OUTPUT = {'PRINTV': 'print-values', 'PRINTVL': 'print-values-line', 'PRINTVW': 'print-values-wait'}
 # A semicolon immediately after an opcode can be a command separator.
 # Reject it before strip_comment can turn an operand or raw body into a blank.
-PRINT_SEPARATORS = (TEXT.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
-                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM'})
+PRINT_SEPARATORS = (TEXT.keys() | DEBUG_RAW.keys() | FORM_OUTPUT.keys() | BUTTONS.keys() | DATA_OUTPUT.keys() | VALUE_OUTPUT.keys()
+                    | {'DATA', 'DATAFORM', 'DATALIST', 'ENDLIST', 'ENDDATA', 'SKIPDISP', 'REDRAW', 'TRYCALLFORM', 'TRYCCALLFORM',
+                       'TRYCJUMPFORM'})
 OUTPUT_WORDS = {kind: '排版插值' + command[9:] for command, kind in FORM_OUTPUT.items()}
 OUTPUT_WORDS.update({'debug-format': '调试插值', 'debug-format-line': '调试插值行', 'reuse-line': '复用末行',
                      'button': '按钮', 'button-c': '按钮C', 'button-lc': '按钮LC',
@@ -196,7 +205,10 @@ FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
                   'TRYCALLFORM': 'TRYCALL', 'TRYJUMPFORM': 'TRYJUMP'}
 AUTHOR.update({'插值调用': 'CALLFORM', '插值执行方法': 'CALLFORMF', '移除数组段': 'ARRAYREMOVE', '抛错': 'THROW',
                '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
-               '捕获插值调用': 'TRYCCALLFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
+               '捕获插值调用': 'TRYCCALLFORM', '捕获插值转入': 'TRYCJUMPFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
+# U+FF06 is part of the host identifier, not the ASCII '&' operator.
+# Restrict it to procedure heads and static calls, never variables or methods.
+_PROCEDURE_NAME = re.compile(NAME.pattern + r'(?:＆\w+)*')
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
 
@@ -218,7 +230,8 @@ def fixed_target(arg: str) -> tuple[str, str] | None:
 
 LOOP_END = {'NEXT': 'for', 'REND': 'repeat', 'WEND': 'while', 'LOOP': 'do'}
 LOOPS = frozenset(LOOP_END.values())
-CATCH_FLOW = {'TRYCCALLFORM', 'CATCH', 'ENDCATCH'}
+CATCH_OPS = frozenset({'try-catch-form', 'try-catch-form-args', 'try-catch-jump-form', 'try-catch-jump-form-args'})
+CATCH_FLOW = {'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
 FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 # Bound nesting for lvalues. Each alternative consumes either a parenthesized
 # atom or a single non-parenthesis, so malformed input cannot split runs many ways.
@@ -227,6 +240,8 @@ for _level in range(7):
     _PAREN = r'\((?:[^()\r\n]|' + _PAREN + r')*\)'
 _SUBS = r'(?::(?:\w+|' + _PAREN + r'))*'
 ASSIGN = re.compile(r'(\w+' + _SUBS + r')[ \t]*([+\-*/%]?=)(?!=)(.*)')
+# One complete invocation only. Drafts enclose the same index in parentheses.
+_INDEXED_STORE = re.compile(r'(\w+):(\()?(' + NAME.pattern + _PAREN + r')(?(2)\))[ \t]*=[ \t]*([0-9]+)')
 _MASK_UPDATE = re.compile(r'((?ai:STAIN|CFLAG|TEQUIP)' + _SUBS + r')[ \t]*([|&^]=)(?!=)(.*)')
 TEXT_ASSIGN = re.compile(r'(\w+)(' + _SUBS + r")[ \t]*('=|\+=|=(?!=))(.*)")
 STEP = re.compile(r'(\w+' + _SUBS + r')[ \t]*(\+\+|--)')
@@ -460,6 +475,26 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     return expression(item, symbols, actual=True)
 
 
+def _padded_assignment(text: str, symbols: Symbols) -> Format:
+    # Keep the quoted form and the suffix separate. A literal suffix (including
+    # repetition) is one string-valued fragment, not another pass through FORM.
+    stop = _quoted_end(text, 0)
+    head = formatted(text[2:stop - 1], symbols)
+    tail = text[stop:].lstrip(' \t')
+    if (not isinstance(head, Format) or len(head.fragments) > 16 or not tail.startswith('+')
+            or not any(isinstance(v, (PaddedInteger, PaddedText)) for v in head.fragments)):
+        raise Unsupported('string-form')
+    suffix = expression(tail[1:], symbols, actual=True)
+    match suffix:
+        case Literal():
+            pass
+        case Expr('+', (Literal(), Expr('*', (Literal(), int(count))))) if 0 <= count < 10000:
+            pass
+        case _:
+            raise Unsupported('string-form')
+    return Format((*head.fragments, suffix))
+
+
 def _print_values(arg: str, symbols: Symbols) -> tuple[Operand, ...]:
     # AnalyzePrintV: an apostrophe starts a string ending at the next unescaped
     # comma or EOL. In particular, semicolons and trailing spaces are data.
@@ -630,7 +665,7 @@ def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | Non
             continue
         if for_depth and kind in ('local-label', 'local-goto'):
             return None  # Neither endpoint may split a counted loop.
-        if kind in LOOPS or kind in ('break', 'continue', 'try-catch-form', 'try-catch-form-args'):
+        if kind in LOOPS or kind in ('break', 'continue') or kind in CATCH_OPS:
             return None  # never capture an existing loop transfer
         if kind in ('if', 'if-flag', 'select'):
             openings.append(i)
@@ -690,7 +725,7 @@ def _forward_ops(ops: list[Op]) -> list[Op] | None:
     has_for = False
     for op in ops:
         kind = op.kind
-        if kind in ('repeat', 'while', 'do', 'try-catch-form', 'try-catch-form-args', 'debug-if'):
+        if kind in ('repeat', 'while', 'do', 'debug-if') or kind in CATCH_OPS:
             return None
         if kind == 'local-label':
             if op.value.casefold() in folded:
@@ -787,7 +822,7 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
             # the nearest loop target, even when the DO wraps the whole FOR.
             if not for_depth or op.value != 'for':
                 return None
-        elif kind in LOOPS or kind in ('break', 'try-catch-form', 'try-catch-form-args', 'forward'):
+        elif kind in LOOPS or kind in ('break', 'forward') or kind in CATCH_OPS:
             return None  # never capture another transfer
         if kind in ('if', 'if-flag', 'select'):
             stack.append((i, i))
@@ -893,6 +928,21 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
     return target
 
 
+def _indexed_store(match: re.Match, symbols: Symbols) -> Store:
+    # ff3ce7e SET evaluates its integer source before SetValue resolves the
+    # single axis. Never turn this into a read-modify-write or a second call.
+    bank, _, text, number = match.groups()
+    decl = symbols.shared[bank]
+    if (not symbols.headers_known or decl.kind != 'int' or decl.chara or decl.second is not None
+            or bank.upper() in symbols.private or not integer_literal(number)):
+        raise Unsupported('indexed-store')
+    axis = expression(text, symbols)
+    if (type(axis) is not Method or len(axis.args) != 2 or type(axis.args[0]) is not Slot
+            or is_text(axis.args[0]) or not stable_index(axis.args[0]) or type(axis.args[1]) is not Literal):
+        raise Unsupported('unstable-index')
+    return Store(Slot(decl.name, (Index(axis),)), int(number))
+
+
 def _character_cell(dest: Slot) -> Slot:
     if len(dest.indices) != 2 or any(isinstance(i, KeywordIndex) for i in dest.indices):
         raise Unsupported('update-index')
@@ -907,6 +957,29 @@ def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
     if not symbols.headers_known or (bank not in symbols.shared and bank.upper() in symbols.reserved):
         raise Unsupported('text-destination')
     return _write_slot(bank + indices, symbols, string=True)
+
+
+def _row_fill(arg: str, symbols: Symbols) -> RowFill:
+    # VARSET binds the character before evaluating end, start, then the value.
+    # Leave this ordering and the reversal of descending ranges to the host.
+    items = arguments(',' + arg)
+    if not 1 <= len(items) <= 4:
+        raise Invalid('fill-range')
+    bank = items[0].partition(':')[0]
+    shared = symbols.shared.get(bank)
+    text = shared.kind == 'str' if shared else bank.upper() == 'CSTR'
+    if (not symbols.headers_known or (not shared and bank.upper() in symbols.reserved)
+            or not (shared.chara if shared else bank.upper() in CHAR_ARRAYS or text)):
+        raise Unsupported('fill-target')
+    dest = _write_slot(items[0], symbols, string=text)
+    if len(dest.indices) != 2 or dest.indices[1] != 0:
+        raise Unsupported('fill-target')
+    value = call_value(items[1], symbols) if len(items) >= 2 else Literal('') if text else 0
+    bounds = [expression(part, symbols) for part in items[2:]]
+    if is_text(value) != text or any(map(is_text, bounds)):
+        raise Invalid('fill-type')
+    start, end = (bounds + [None, None])[:2]
+    return RowFill(dest, value, start, end)
 
 
 def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, str]:
@@ -1541,8 +1614,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             dest = _write_slot(target, symbols) if target else None
             data_block = _PrintData(DATA_OUTPUT[key], at, dest)
             return
-        if symbols.native and key in FORM_OUTPUT:
-            if not author and key in ('DEBUGPRINTFORM', 'DEBUGPRINTFORML'):
+        if symbols.native and (key in FORM_OUTPUT or key in DEBUG_RAW):
+            if not author and (key in DEBUG_RAW or key in ('DEBUGPRINTFORM', 'DEBUGPRINTFORML')):
                 # Unlike PRINT, DEBUG_FUNC calls SkipWhiteSpace before FORM_STR.
                 # Native rules adopt ff3ce7e's SystemAllowFullSpace default.
                 arg = arg.lstrip(' \t\u3000')
@@ -1553,7 +1626,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if method and key == 'PRINTFORMKW':
                 raise Invalid('unsafe-method')
             if not errors:
-                ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols), at))
+                # DEBUGPRINT is raw: never evaluate braces, percent fields or escapes.
+                if key in DEBUG_RAW:
+                    ops.append(Op(DEBUG_RAW[key], arg, at))
+                else:
+                    ops.append(Op(FORM_OUTPUT[key], formatted(arg, symbols), at))
             return
         if symbols.native and key in BUTTONS:
             items = arguments(',' + arg)
@@ -1612,10 +1689,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     value = formatted(rhs.removeprefix(' ') if author else rhs, symbols, trim=not author)
                     kind = 'text-store'
                 else:
-                    value = call_value(rhs.strip(' \t'), symbols)
-                    if not is_text(value):
-                        raise Invalid('expected-string')
-                    kind = 'append-text' if operator == '+=' else 'string-store'
+                    text = rhs.strip(' \t')
+                    try:
+                        value = call_value(text, symbols)
+                    except Unsupported as exc:
+                        if (exc.args != ('string-form',) or operator != "'=" or not text.startswith('@"')
+                                or target.indices != (0,) or bank.upper() not in symbols.private_text
+                                or symbols.private.get(bank.upper()) != 1):
+                            raise
+                        value = _padded_assignment(text, symbols)
+                        kind = 'text-store'
+                    else:
+                        if not is_text(value):
+                            raise Invalid('expected-string')
+                        kind = 'append-text' if operator == '+=' else 'string-store'
                 if not errors:
                     ops.append(Op(kind, TextStore(target, value), at))
                 return
@@ -1632,7 +1719,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('catch' if key == 'CATCH' else 'end-catch', None, at))
             return
-        catching = symbols.native and key == 'TRYCCALLFORM'
+        catching = symbols.native and key in ('TRYCCALLFORM', 'TRYCJUMPFORM')
         if key in FORM_TRANSFERS or catching:
             fixed = None if author or catching else fixed_target(arg)
             if not fixed:
@@ -1643,11 +1730,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         form = None
                     if form is not None:
                         kind = 'try-catch-form' if catching else 'try-form'
-                        if key == 'CALLFORM':
-                            # Ordinary calls must resolve. Only a literal name prefix
-                            # and one dynamic integer suffix enter the candidate check.
+                        if key == 'TRYCJUMPFORM' or (key == 'CALLFORM' and not tail):
+                            # Jump success returns through the caller; only a miss enters CATCH.
+                            prefix = form.fragments[0]
+                            holes = [v for v in form.fragments if not isinstance(v, str)]
+                            if (not isinstance(prefix, str) or not NAME.fullmatch(prefix)
+                                    or not arg.startswith(prefix) or len(holes) < 2
+                                    or not all(isinstance(v, Slot) and stable_index(v) for v in holes)
+                                    or not any(map(is_text, holes)) or all(map(is_text, holes))):
+                                raise Unsupported('dynamic')
+                            kind = 'try-catch-jump-form' if catching else 'call-form'
+                        elif key == 'CALLFORM' and arg.startswith('%'):
+                            # No fixed prefix: the first slot may supply any spelling.
                             parts = form.fragments
-                            if (not tail or len(parts) != 2 or not isinstance(parts[0], str)
+                            if (len(parts) != 2 or not all(isinstance(v, Slot) and stable_index(v) for v in parts)
+                                    or not is_text(parts[0]) or is_text(parts[1])):
+                                raise Unsupported('dynamic')
+                            kind = 'call-compound'
+                        elif key == 'CALLFORM':
+                            # Preserve the existing single-integer form with arguments.
+                            parts = form.fragments
+                            if (len(parts) != 2 or not isinstance(parts[0], str)
                                     or not NAME.fullmatch(parts[0]) or not arg.startswith(parts[0] + '{')
                                     or is_text(parts[1])):
                                 raise Unsupported('dynamic')
@@ -1655,7 +1758,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         value = form
                         if tail:
                             items = arguments(tail)
-                            if not 1 <= len(items) <= 256:
+                            if kind in ('call-compound', 'try-catch-jump-form'):
+                                if not tail.startswith('(') or len(items) != (3 if kind == 'call-compound' else 1):
+                                    raise Invalid('arity')
+                            elif not 1 <= len(items) <= 256:
                                 raise Invalid('arity')
                             value = FormCall(form, tuple(call_value(item, symbols) for item in items))
                             kind += '-args'
@@ -1865,6 +1971,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             kind = {'SETFONT': 'set-font', 'PRINTS': 'print-string', 'PRINTSL': 'print-string-line',
                     'PRINTSW': 'print-string-wait'}[key]
             op = Op(kind, operand, at)
+        elif symbols.native and key == 'SWAP':
+            items = arguments(',' + arg)
+            if len(items) != 2:
+                raise Invalid('swap-arity')
+            # Resolve both cells before either is written, just as SP_SWAPVAR does.
+            cells = []
+            for item in items:
+                bank = item.partition(':')[0]
+                shared = symbols.shared.get(bank)
+                if not symbols.headers_known or not shared and bank.upper() in symbols.reserved:
+                    raise Unsupported('swap-target')
+                text = shared.kind == 'str' if shared else bank.upper() in TEXT_BANKS or bank.upper() in symbols.private_text
+                cells.append(_write_slot(item, symbols, string=text))
+            if is_text(cells[0]) != is_text(cells[1]):
+                raise Invalid('swap-type')
+            op = Op('swap-text' if is_text(cells[0]) else 'swap-int', tuple(cells), at)
         elif symbols.native and key == 'SPLIT':
             items = arguments(',' + arg)
             if len(items) not in (3, 4):
@@ -1922,6 +2044,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if kind != 'str':
                 raise Invalid('fill-type')
             op = Op('fill', Fill(bank, Literal('')), at)
+        elif symbols.native and key == 'VARSET' and arg.partition(',')[0].count(':') >= 2:
+            op = Op('fill-row', _row_fill(arg, symbols), at)
         elif symbols.native and key == 'VARSET' and ',' in arg:
             items = arguments(',' + arg)
             if len(items) != 2:
@@ -1980,7 +2104,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     else:
                         op = Op('return', expression(arg, symbols), at)
                 else:
-                    match = NAME.match(arg)
+                    match = (_PROCEDURE_NAME if symbols.native else NAME).match(arg)
                     if not match:
                         raise Invalid('call-name')
                     args = tuple(call_value(item, symbols) if item else None
@@ -1998,6 +2122,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         else:
             statement_text = arg if author else line
+            if (symbols.native and (not author or key == 'SET') and '(' in statement_text
+                    and statement_text.partition(':')[0] in symbols.shared
+                    and (indexed := _INDEXED_STORE.fullmatch(statement_text))
+                    and indexed[3].partition('(')[0].casefold() in symbols.methods):
+                store = _indexed_store(indexed, symbols)
+                if not errors:
+                    ops.append(Op('indexed-store', store, at))
+                return
             assign = ASSIGN.fullmatch(statement_text)
             if not assign and symbols.native:
                 assign = _MASK_UPDATE.fullmatch(statement_text)
@@ -2118,7 +2250,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
             text_set = _text_assignment(line, symbols) if symbols.native else None
             if (command not in TEXT and command != 'DRAWLINEFORM'
-                    and not (symbols.native and (command == 'THROW' or command in FORM_OUTPUT or command in VALUE_OUTPUT))
+                    and not (symbols.native and (command == 'THROW' or command in DEBUG_RAW or command in FORM_OUTPUT or command in VALUE_OUTPUT))
                     and not (data_block and command in ('DATA', 'DATAFORM'))
                     and not (text_set and text_set[3] == '=')):
                 if ';' in command and command.partition(';')[0] in PRINT_SEPARATORS:
@@ -2169,7 +2301,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             returns = None
             params = ()
             label = (line[3:] if author else line[1:]).strip(' \t')
-            match = NAME.match(label)
+            match = (_PROCEDURE_NAME if symbols.native else NAME).match(label)
             source_name = match[0] if match else ''
             # Keep rejected declarations visible to package-wide name proofs.
             # Do not admit these wider host tokens into expression syntax.
@@ -2177,7 +2309,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 source_name = full[1]
                 match = None
             name = source_name.casefold()
-            if not match:
+            if not match or '＆' in source_name and (
+                    len(source_name) > 512 or source_name.lower() != name or len(name) != len(source_name)
+                    or any(ord(c) > 0xffff or not (c.isalpha() or c.isdecimal() or c in '_＆') for c in source_name)):
                 reject('header', at)
             elif match.end() != len(label):
                 try:

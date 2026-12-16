@@ -25,8 +25,9 @@ internal sealed partial class ErbLoader
         int index = Number(value.GetProperty("target"), nativeLabels.Length - 1);
         var label = nativeLabels[index];
         Require(!label.IsEvent && label.IsMethod == method && (!method || label.MethodType == result), "dispatch");
-        string spelling = Id(nativeUnits[index].GetProperty("name"));
-        Require(Id(value.GetProperty("name")) == spelling.ToLowerInvariant() && (method || Nil(exact) || Id(exact) == spelling), "call spelling");
+        string spelling = LabelId(nativeUnits[index].GetProperty("name"), method);
+        Require(LabelId(value.GetProperty("name"), method) == spelling.ToLowerInvariant()
+                && (method || Nil(exact) || LabelId(exact, false) == spelling), "call spelling");
         var raw = Items(value.GetProperty("args"), label.Arg.Length);
         Require(!method || raw.Length == label.Arg.Length, "method arity");
         bool byRef = ReferenceMethod(label);
@@ -54,7 +55,7 @@ internal sealed partial class ErbLoader
             { IsConst = true, ConstStr = label.LabelName };
     }
 
-    private StrFormTerm DynamicName(J value, bool numberedProcedure = false)
+    private StrFormTerm DynamicName(J value, string kind = null)
     {
         // Inspect structure only. The native CALL instruction evaluates the name once at dispatch.
         static bool Dynamic(J part) => part.ValueKind == JsonValueKind.Object && Text(part.GetProperty("type")) switch
@@ -69,11 +70,23 @@ internal sealed partial class ErbLoader
         static bool HasPaddedInteger(J part) => part.ValueKind switch {
             JsonValueKind.Array => part.EnumerateArray().Any(HasPaddedInteger),
             JsonValueKind.Object => part.GetProperty("type").ValueEquals("PaddedInteger")
+                || part.GetProperty("type").ValueEquals("PaddedText")
                 || part.EnumerateObject().Any(field => HasPaddedInteger(field.Value)),
             _ => false
         };
         Require(!HasPaddedInteger(value), "padded dynamic name");
-        if (numberedProcedure)
+        if (kind == "call-compound-args")
+        {
+            // This prefixless form is exactly %string-slot%{integer-slot}.
+            Typed(value, "Format", "fragments");
+            var pair = Items(value.GetProperty("fragments"), 2, 2);
+            Require(AllowedIndex(pair[0]) && AllowedIndex(pair[1]), "compound procedure axes");
+            var first = Slot(pair[0]);
+            var last = Slot(pair[1]);
+            Require(first.IsString && last.IsInteger, "compound procedure slots");
+            return StrForm.NativeFormat(new[] { "", "", "" }, new[] { StrForm.NativePart(first), StrForm.NativePart(last) });
+        }
+        if (kind == "call-form-args")
         {
             Typed(value, "Format", "fragments");
             var parts = Items(value.GetProperty("fragments"), 2, 2);
@@ -81,14 +94,14 @@ internal sealed partial class ErbLoader
             Require(Dynamic(parts[1]), "CALLFORM dynamic suffix");
             return StrForm.NativeFormat(new[] { prefix, "" }, new[] { StrForm.NativePart(Integer(parts[1])) });
         }
-        var name = Form(value);
+        var name = Form(value, kind is "call-form" or "try-catch-jump-form" or "try-catch-jump-form-args");
         Require(name is StrFormTerm && value.GetProperty("fragments").EnumerateArray().Any(Dynamic), "dynamic name");
         return (StrFormTerm)name;
     }
 
     // Native TRY can silently ignore surplus arguments or catch a conversion error as a miss.
     // Check a known package target before dispatch, without reading any argument values.
-    private sealed class PackageProcedureName(StrFormTerm form, IOperandTerm[] args, bool required) : IOperandTerm(EraType.String)
+    private sealed class PackageProcedureName(StrFormTerm form, IOperandTerm[] args, bool required, bool jumping) : IOperandTerm(EraType.String)
     {
         internal bool Required => required;
 
@@ -97,12 +110,19 @@ internal sealed partial class ErbLoader
             string name = form.GetStrValue(exm);
             // LoadN01 starts with an empty dictionary and verifies unique labels. Look up the
             // actual name using CALL's case policy before the host evaluates any arguments.
-            var target = GlobalStatic.LabelDictionary.GetNonEventLabel(Config.ICFunction ? name.ToUpper() : name);
-            if (required && (target == null || target.IsSystem))
+            string key = Config.ICFunction ? name.ToUpper() : name;
+            var labels = GlobalStatic.LabelDictionary;
+            var target = labels.GetNonEventLabel(key);
+            // Events can be hidden from the non-event dictionary or published in both.
+            // Neither case is a missing procedure that TRYCJUMPFORM may catch.
+            if ((required || jumping) && (labels.GetEventLabels(key) != null || target is { IsSystem: true } or { IsEvent: true }))
+                throw new CodeEE("N01 FORM: invalid package procedure");
+            if (required && target == null)
                 throw new CodeEE("N01 CALLFORM: unknown package procedure");
             if (target != null)
             {
-                if (target.IsMethod || target.IsError || args.Length > target.Arg.Length)
+                if (target.IsMethod || target.IsError || args.Length > target.Arg.Length
+                    || (required || jumping) && target.Def.Skip(args.Length).Any(d => d == null))
                     throw new CodeEE(required ? "N01 CALLFORM: invalid procedure or arity" : "N01 TRY: invalid procedure or arity");
                 for (int i = 0; i < args.Length; i++)
                     if (args[i].GetEraType() != target.Arg[i].GetEraType())
@@ -116,12 +136,20 @@ internal sealed partial class ErbLoader
     {
         if (kind is "try-form" or "try-catch-form")
             return new SpCallArgment(DynamicName(value), Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
-        Typed(value, "FormCall", "form", "args");
-        bool required = kind == "call-form-args";
-        var form = DynamicName(value.GetProperty("form"), numberedProcedure: required);
-        var args = Items(value.GetProperty("args"), 256, 1).Select(Operand).ToArray();
-        // ConvertArg supplies trailing defaults from the resolved label; IntoFunction evaluates the terms.
-        return new SpCallArgment(new PackageProcedureName(form, args, required), Array.Empty<IOperandTerm>(), args);
+        bool required = kind is "call-form" or "call-form-args" or "call-compound-args";
+        bool jumping = kind is "try-catch-jump-form" or "try-catch-jump-form-args";
+        var args = Array.Empty<IOperandTerm>();
+        if (kind is not ("call-form" or "try-catch-jump-form"))
+        {
+            Typed(value, "FormCall", "form", "args");
+            int arity = kind == "call-compound-args" ? 3 : jumping ? 1 : 0;
+            args = Items(value.GetProperty("args"), arity == 0 ? 256 : arity, arity == 0 ? 1 : arity).Select(Operand).ToArray();
+            value = value.GetProperty("form");
+        }
+        // Operand only binds terms. CALL resolves the live name before SetTransporter
+        // reads any argument, so a miss cannot trigger argument side effects.
+        var name = new PackageProcedureName(DynamicName(value, kind), args, required, jumping);
+        return new SpCallArgment(name, Array.Empty<IOperandTerm>(), args);
     }
 
     // CALLFORMF normally folds case, may convert integers to strings and can ignore extra
@@ -186,6 +214,33 @@ internal sealed partial class ErbLoader
             _ => false
         }, "character update");
         return (FunctionIdentifier.N01FixedUpdate(Binary(update[..1])), new SpSetArgument(cell, Integer(rhs)));
+    }
+
+    private SpSetArgument IndexedStore(J value)
+    {
+        Typed(value, "Store", "dest", "value", "operator");
+        long constant = value.GetProperty("value").GetInt64();
+        Require(value.GetProperty("operator").ValueEquals("=") && constant >= 0, "indexed assignment");
+        J dest = value.GetProperty("dest");
+        Typed(dest, "Slot", "bank", "indices");
+        string bank = Id(dest.GetProperty("bank"));
+        Require(sharedNames.TryGetValue(bank, out var spelling) && spelling == bank, "indexed shared bank");
+        J axis = Items(dest.GetProperty("indices"), 1, 1)[0];
+        Typed(axis, "Index", "value");
+        J call = axis.GetProperty("value");
+        int target = Number(call.GetProperty("target"), nativeLabels.Length - 1);
+        var label = nativeLabels[target];
+        Require(call.GetProperty("type").ValueEquals("Method") && nativeUnits[target].GetProperty("origins").GetArrayLength() == 0
+                && label.Arg.Length == 2 && !ReferenceMethod(label) && label.Arg[0].IsInteger && label.Arg[1].IsString,
+                "indexed method signature");
+        var args = Items(call.GetProperty("args"), 2, 2);
+        Require(args[0].GetProperty("type").ValueEquals("Slot") && AllowedIndex(args[0])
+                && args[1].GetProperty("type").ValueEquals("Literal"), "indexed method arguments");
+        // Integer binds the unique package method and checks spelling and actual types.
+        // SET takes the constant first, then SetValue evaluates this one axis exactly once.
+        var cell = Variable(bank, new[] { Integer(call) }, write: true, shared: true);
+        Require(cell.Identifier is { IsArray1D: true, IsCharacterData: false, IsReference: false }, "indexed vector");
+        return new SpSetArgument(cell, null) { IsConst = true, ConstInt = constant };
     }
 
     private SpSetArgument Store(J value)
@@ -404,8 +459,9 @@ internal sealed partial class ErbLoader
             Require(label.IsMethod && !ReferenceMethod(label), "reference callback");
             foreach (J op in nativeUnits[index].GetProperty("ops").EnumerateArray())
             {
-                Require(Text(op.GetProperty("kind")) is not ("call-form-method" or "call-form-args" or "try-form"
-                        or "try-form-args" or "try-catch-form" or "try-catch-form-args"), "dynamic reference callback");
+                Require(Text(op.GetProperty("kind")) is not ("call-form-method" or "call-form" or "call-form-args" or "call-compound-args"
+                        or "try-form" or "try-form-args" or "try-catch-form" or "try-catch-form-args"
+                        or "try-catch-jump-form" or "try-catch-jump-form-args"), "dynamic reference callback");
                 CheckReferenceCalls(op.GetProperty("value"), pending);
             }
         }
@@ -557,7 +613,8 @@ internal sealed partial class ErbLoader
             var top = blocks.Count == 0 ? null : blocks.Peek();
             Require(blocks.Count <= 256 && (top?.Kind != "select" || top.HasCase || kind == "case"), "nesting");
             if (kind is not ("call" or "jump" or "trycall" or "tryjump")) Require(Nil(exact), "unexpected target");
-            if (kind is "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args")
+            if (kind is "repeat" or "do" or "while" or "debug-if" or "try-catch-form" or "try-catch-form-args"
+                    or "try-catch-jump-form" or "try-catch-jump-form-args")
                 forbidForward = true;
             // No outstanding edge may enter, leave or skip even a complete FOR.
             if (kind is "for" or "next") Require(pending is not { Count: > 0 }, "forward across for");
@@ -716,12 +773,15 @@ internal sealed partial class ErbLoader
                         directCallF: true);
                     Emit("CALLF", new SpCallFArgment(new SingleTerm(method.LabelName), Array.Empty<IOperandTerm>(), actuals)
                         { IsConst = true, ConstStr = method.LabelName }); break;
-                case "call-form-args": Emit("CALLFORM", FormCall(v, kind)); break;
+                case "call-form": case "call-form-args": case "call-compound-args":
+                    Emit("CALLFORM", FormCall(v, kind)); break;
                 case "try-form": case "try-form-args":
                     Emit("TRYCALLFORM", FormCall(v, kind)); break;
                 case "try-catch-form": case "try-catch-form-args":
+                case "try-catch-jump-form": case "try-catch-jump-form-args":
                     blocks.Push(new Scope("try-catch-form"));
-                    Emit("TRYCCALLFORM", FormCall(v, kind)); break;
+                    Emit(kind is "try-catch-jump-form" or "try-catch-jump-form-args" ? "TRYCJUMPFORM" : "TRYCCALLFORM",
+                         FormCall(v, kind)); break;
                 case "catch":
                     Require(top?.Kind == "try-catch-form" && !top.Fallback, "catch pair");
                     top.Fallback = true; Emit("CATCH"); break;
@@ -769,12 +829,22 @@ internal sealed partial class ErbLoader
                     // A failed removal never executes this instruction.
                     Emit("SET", new SpSetArgument(label.Arg[2], null) { IsConst = true, AddConst = true, ConstInt = -1 }); break;
                 case "store": Emit("SET", Store(v)); break;
+                case "indexed-store": Emit("SET", IndexedStore(v)); break;
                 case "character-update":
                     var (updateInstruction, updateArgument) = CharacterUpdate(v);
                     EmitBound(updateInstruction, updateArgument); break;
                 case "text-store": case "string-store": case "append-text":
                     var (textInstruction, textArgument) = TextStore(v, kind);
                     EmitBound(textInstruction, textArgument); break;
+                case "swap-int": case "swap-text":
+                {
+                    var cells = Items(v, 2, 2);
+                    bool strings = kind == "swap-text";
+                    var firstCell = Slot(cells[0], write: !strings, textDestination: strings);
+                    var secondCell = Slot(cells[1], write: !strings, textDestination: strings);
+                    Emit("SWAP", new SpSwapVarArgument(firstCell, secondCell));
+                    break;
+                }
                 case "split-text": Emit("SPLIT", SplitText(v)); break;
                 case "copy-array": Emit("ARRAYCOPY", CopyArray(v)); break;
                 case "clear-array":
@@ -791,6 +861,20 @@ internal sealed partial class ErbLoader
                     var head = removalLeaf ? label.Arg[0] : ArrayHead(Id(v.GetProperty("bank")), true);
                     Require(head.Identifier.IsArray1D, "remove dimension");
                     Emit("ARRAYREMOVE", new SpArrayControlArgument(head, Integer(v.GetProperty("start")), Integer(v.GetProperty("count")))); break;
+                case "fill-row":
+                {
+                    Typed(v, "RowFill", "dest", "value", "start", "end");
+                    var rowValue = Operand(v.GetProperty("value"));
+                    var rowDest = Slot(v.GetProperty("dest"), write: rowValue.IsInteger, textDestination: rowValue.IsString);
+                    var axes = Items(v.GetProperty("dest").GetProperty("indices"), 2, 2);
+                    Require(rowDest.Identifier is { IsCharacterData: true, IsArray1D: true }
+                            && rowDest.GetEraType() == rowValue.GetEraType() && axes[1].GetInt32() == 0, "row target");
+                    J rowStart = v.GetProperty("start"), rowEnd = v.GetProperty("end");
+                    Require(!Nil(rowStart) || Nil(rowEnd), "row range");
+                    Emit("VARSET", new SpVarSetArgument(rowDest, rowValue, Nil(rowStart) ? null : Integer(rowStart),
+                            Nil(rowEnd) ? null : Integer(rowEnd)));
+                    break;
+                }
                 case "fill":
                     Typed(v, "Fill", "bank", "value");
                     var bank = ArrayHead(Id(v.GetProperty("bank")), true);

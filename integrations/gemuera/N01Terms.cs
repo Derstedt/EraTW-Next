@@ -7,13 +7,14 @@ using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
 using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameData.Function;
+using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
 
 namespace MinorShift.Emuera.GameData
 {
     internal sealed partial class StrForm
     {
-        internal static IOperandTerm NativePart(IOperandTerm value, SingleTerm width = null, SingleTerm left = null) =>
+        internal static IOperandTerm NativePart(IOperandTerm value, IOperandTerm width = null, SingleTerm left = null) =>
             new FunctionMethodTerm(value.IsInteger ? formatCurlyBrace : formatPercent,
                 new IOperandTerm[] { value, width, left });
 
@@ -118,8 +119,8 @@ namespace MinorShift.Emuera.GameProc
             return new VariableTerm(token, indices);
         }
 
-        // Ordinary SET may read an index twice. Only a fixed EXP update may call integer
-        // methods inside an axis. Neither path admits an explicit draw in the index tree.
+        // Ordinary updates may read an index twice. Only fixed EXP updates admit methods
+        // here; IndexedStore binds its single-use axis separately, never via Slot(write: true).
         private static bool AllowedIndex(J x, bool expAxis = false)
         {
             if (x.ValueKind is JsonValueKind.Number or JsonValueKind.String) return true;
@@ -224,7 +225,7 @@ namespace MinorShift.Emuera.GameProc
             "STRLENS", "STRFIND", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "MATCH",
+            "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "MATCH",
             "FINDCHARA", "CMATCH", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
@@ -260,7 +261,7 @@ namespace MinorShift.Emuera.GameProc
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
                 "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
-                "CHKFONT" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
+                "CHKFONT" or "SPRITECREATED" or "ESCAPE" or "TOFULL" or "STRLENS" => args.Length == 1 && args[0].IsString,
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
                 "EXISTCSV" => args.Length == 1 && args[0].IsInteger,
                 "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
@@ -325,16 +326,25 @@ namespace MinorShift.Emuera.GameProc
                 case "RandomRange":
                     Typed(x, "RandomRange", "low", "high");
                     Require(!Config.CompatiRAND && nativeBuiltins.Contains("RAND"), "random policy");
-                    int low = Number(x.GetProperty("low"), 1);
-                    J highValue = x.GetProperty("high");
+                    J lowValue = x.GetProperty("low"), highValue = x.GetProperty("high");
+                    IOperandTerm low;
+                    if (lowValue.ValueKind == JsonValueKind.Number)
+                        low = new SingleTerm(Number(lowValue, 1));
+                    else
+                    {
+                        Require(lowValue.GetProperty("type").ValueEquals("Slot") && AllowedIndex(lowValue)
+                                && highValue.GetProperty("type").ValueEquals("Slot") && AllowedIndex(highValue), "live bounds");
+                        low = Integer(lowValue);
+                    }
                     var high = Integer(highValue);
-                    Require(high is not SingleTerm fixedHigh || fixedHigh.Int > low, "random interval");
+                    Require(high is not SingleTerm fixedHigh || low is SingleTerm fixedLow && fixedHigh.Int > fixedLow.Int,
+                            "random interval");
                     if (highValue.ValueKind == JsonValueKind.Object && highValue.GetProperty("type").ValueEquals("Expr"))
                         Require(!highValue.GetProperty("op").ValueEquals("-") || highValue.GetProperty("args").GetArrayLength() != 1,
                                 "random bound");
-                    // RandMethod evaluates high once, checks the live interval, then draws once.
+                    // RandMethod evaluates both bounds in order, checks the interval, then draws once.
                     var range = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "RAND",
-                        new IOperandTerm[] { new SingleTerm(low), high }, false);
+                        new IOperandTerm[] { low, high }, false);
                     Require(range is FunctionMethodTerm && range.IsInteger, "random builtin");
                     return range;
                 case "RandomIndex":
@@ -383,9 +393,69 @@ namespace MinorShift.Emuera.GameProc
             return term;
         }
 
+        // Leave both evaluations to formatPercent. Check the live width at
+        // the host's read site, never by evaluating it while binding a form.
+        private sealed class FormatWidth(VariableTerm slot) : IOperandTerm(EraType.Integer)
+        {
+            public override long GetIntValue(ExpressionMediator exm)
+            {
+                long width = slot.GetIntValue(exm);
+                return width is >= 0 and <= 4096 ? width : throw new CodeEE("N01 format width outside 0..4096");
+            }
+        }
+
+        private void CheckFormatLeaf(J call)
+        {
+            int index = Number(call.GetProperty("target"), nativeLabels.Length - 1);
+            var label = nativeLabels[index];
+            var unit = nativeUnits[index];
+            Require(label.IsMethod && !ReferenceMethod(label) && unit.GetProperty("origins").GetArrayLength() == 0
+                    && call.GetProperty("args").EnumerateArray().All(a => AllowedIndex(a)), "format method");
+            foreach (J op in unit.GetProperty("ops").EnumerateArray())
+            {
+                string kind = Text(op.GetProperty("kind"));
+                if (kind is "else" or "end") continue;
+                Require(kind is "if" or "elseif" or "return-method" or "return-text-method", "format effect");
+                J term = op.GetProperty("value");
+                if (term.ValueKind == JsonValueKind.Object && term.GetProperty("type").ValueEquals("GetNum"))
+                    term = term.GetProperty("key");
+                Require(AllowedIndex(term), "format callback");
+            }
+        }
+
+        private IOperandTerm PaddedTextPart(J part)
+        {
+            Typed(part, "PaddedText", "value", "width", "align");
+            J raw = part.GetProperty("value"), size = part.GetProperty("width"), align = part.GetProperty("align");
+            bool left = !Nil(align), constant = size.ValueKind == JsonValueKind.Number;
+            Require(!left || align.ValueEquals("LEFT"), "text alignment");
+            string kind = Text(raw.GetProperty("type"));
+            if (kind == "Slot")
+            {
+                Require(left == constant && Id(raw.GetProperty("bank")) == (left ? "LOCALS" : "ARGS"), "text slot");
+                Number(Items(raw.GetProperty("indices"), 1, 1)[0], 0);
+            }
+            else
+            {
+                Require(left && kind is ("TextMethod" or "Builtin"), "text padding");
+                Items(raw.GetProperty("args"), 2, 2);
+                if (kind == "TextMethod") CheckFormatLeaf(raw);
+                else Require(AllowedIndex(raw), "format arguments");
+            }
+            var value = Operand(raw);
+            Require(value.IsString, "text required");
+            if (constant) return PaddedPart(part, value);
+            Number(Items(size.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+            var width = Slot(size);
+            Require(width.IsInteger && width.Identifier is { IsArray1D: true, IsCharacterData: false, IsReference: false },
+                    "format width slot");
+            return StrForm.NativePart(value, new FormatWidth(width), left ? new SingleTerm(1) : null);
+        }
+
         private IOperandTerm FormPart(J part)
         {
             string kind = part.ValueKind == JsonValueKind.Object ? Text(part.GetProperty("type")) : null;
+            if (kind == "PaddedText") return PaddedTextPart(part);
             if (kind == "ConditionalText")
             {
                 Typed(part, kind, "test", "yes", "no");
@@ -427,28 +497,44 @@ namespace MinorShift.Emuera.GameProc
             return Form(x);
         }
 
-        private IOperandTerm Form(J x)
+        private IOperandTerm Form(J x, bool compoundProcedure = false)
         {
-            if (x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
+            if (!compoundProcedure && x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
             Typed(x, "Format", "fragments");
+            var parts = Items(x.GetProperty("fragments"), 65536, compoundProcedure ? 3 : 1);
+            if (compoundProcedure) Id(parts[0]);
+            bool text = false, number = false;
             var literals = new List<string> { "" };
             var values = new List<IOperandTerm>();
             bool literal = false;
-            foreach (J part in Items(x.GetProperty("fragments"), 65536, 1))
+            foreach (J part in parts)
             {
                 if (part.ValueKind == JsonValueKind.String)
                 {
                     Require(!literal, "adjacent literals");
                     literals[^1] = Text(part);
+                    if (compoundProcedure)
+                        Require(literals[^1].Length > 0 && literals[^1].All(c => c == '_' || char.IsLetterOrDigit(c)), "procedure literal");
                     literal = true;
                 }
                 else
                 {
-                    values.Add(FormPart(part));
+                    if (compoundProcedure)
+                    {
+                        // No methods or draws, even inside an index. The same bound slot
+                        // supplies its type here and its live value at native dispatch.
+                        Require(AllowedIndex(part), "procedure hole");
+                        var slot = Slot(part);
+                        text |= slot.IsString;
+                        number |= slot.IsInteger;
+                        values.Add(StrForm.NativePart(slot));
+                    }
+                    else values.Add(FormPart(part));
                     literals.Add("");
                     literal = false;
                 }
             }
+            Require(!compoundProcedure || text && number, "procedure format");
             return StrForm.NativeFormat(literals.ToArray(), values.ToArray());
         }
     }

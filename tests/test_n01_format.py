@@ -321,6 +321,8 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual((draw.low, [c.name for c in calls(draw)]), (1, ['peak']))
         self.assertEqual(expression(render(draw), symbols), draw)
         self.assertEqual(expression('RAND(0, 4)', symbols), RandomRange(0, 4))
+        live = expression('RAND(LOCAL:2, ARG:1)', symbols)
+        self.assertEqual(expression(render(live), symbols), RandomRange(Slot('LOCAL', (2,)), Slot('ARG', (1,))))
         self.assertEqual(expression('RAND(4)', symbols), RandomIndex(4))
         self.assertFalse(stable_index(expression('FLAG:(RAND(0, ARG))', symbols)))
         self.assertEqual(expression('RAND:CHARANUM', symbols), RandomIndex(Slot('CHARANUM', ())))
@@ -342,6 +344,7 @@ class NativeFormatTests(unittest.TestCase):
                 ('ELSEIF STRCOUNT(CSTR:[[Seed]]:1, "x;y") ; note', 'ELSEIF STRCOUNT(CSTR:2:1, "x;y") ; note'),
                 ('SIF !RAND:(1+Score([[S\u200be\u200bed]]))', 'SIF !RAND:(1+Score(9))'),
                 ('RESULT:0 = [[Seed]]; [[other]]', 'RESULT:0 = 2; [[other]]'),
+                ('SELECTCASE Score([[Seed]], [[Seed]])', 'SELECTCASE Score(2, 2)'),
                 ('CALLF Emit(ARGS, Score([[Seed]], "x,y"))', 'CALLF Emit(ARGS, Score(2, "x,y"))')):
             self.assertEqual(resolve_conditional_renames(line, symbols), expected)
         for bad in ('IF [[Seed]] + [[Missing]]', 'IF x[[Seed]]', 'SIF [[Seed]]2', 'IF [[Seed]] ;#; WAIT',

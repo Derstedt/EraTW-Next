@@ -15,6 +15,7 @@ from pathlib import Path
 from .aliases import resolve_aliases
 from .dispatch import may_name
 from .domains import method_domains
+from .gates import _fold
 from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
@@ -22,7 +23,7 @@ from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, O
                        _ref_guard, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (BareFirst, BareSlot, BareTextSlot, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
-                    FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method,
+                    FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
 
@@ -269,11 +270,13 @@ class Build:
                 elif op.kind in OUTPUT_WORDS:
                     form = value if isinstance(value, Format) else Format((value,))
                     lines.append(OUTPUT_WORDS[op.kind] + ' ' + form.render())
-                elif op.kind in ('try-form', 'try-catch-form'):
-                    word = '尝试插值调用' if op.kind == 'try-form' else '捕获插值调用'
+                elif op.kind in ('try-form', 'try-catch-form', 'call-form', 'try-catch-jump-form'):
+                    word = {'try-form': '尝试插值调用', 'try-catch-form': '捕获插值调用',
+                            'call-form': '插值调用', 'try-catch-jump-form': '捕获插值转入'}[op.kind]
                     lines.append(word + ' ' + value.render())
                 elif isinstance(value, (FormMethod, FormCall)):
                     word = {'call-form-method': '插值执行方法', 'call-form-args': '插值调用',
+                            'call-compound-args': '插值调用', 'try-catch-jump-form-args': '捕获插值转入',
                             'try-form-args': '尝试插值调用', 'try-catch-form-args': '捕获插值调用'}[op.kind]
                     args = ', '.join(map(render, value.args))
                     lines.append(f'{word} {value.form.render()}({args})')
@@ -300,6 +303,8 @@ class Build:
                         form = choice if isinstance(choice, Format) else Format((choice,))
                         lines.append('候选 ' + form.render())
                     lines.append('结束随机输出')
+                elif op.kind in ('swap-text', 'swap-int'):
+                    lines.append('交换 ' + ', '.join(map(render, value)))
                 elif isinstance(value, SplitText):
                     lines.append('拆分 ' + value.render())
                 elif isinstance(value, CopyArray):
@@ -308,6 +313,8 @@ class Build:
                     lines.append('清空数组 ' + value)
                 elif op.kind == 'clear-text':
                     lines.append('清空整列 ' + value)
+                elif op.kind == 'fill-row':
+                    lines.append('整列 ' + ', '.join(render(item) for item in value if item is not None))
                 elif isinstance(value, Fill):
                     lines.append('整列 ' + value.render())
                 elif isinstance(value, Counted):
@@ -323,7 +330,7 @@ class Build:
                     lines.append(f'求幂写入 {dest.render()}, {render(base)}, {render(exponent)}')
                 elif isinstance(value, (Call, Store)):
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
-                            'tryjump': '尝试转入', 'store': '赋值', 'character-update': '赋值'}[op.kind]
+                            'tryjump': '尝试转入', 'store': '赋值', 'character-update': '赋值', 'indexed-store': '赋值'}[op.kind]
                     lines.append(f'{word} {value.render()}')
                 elif op.kind == 'save':
                     number, note = value
@@ -483,6 +490,21 @@ def placeholder_pair(empty: Unit, actual: Unit) -> bool:
             and bool(actual.ops) and actual.ops[0].kind not in ('fallthrough', 'placeholder'))
 
 
+def _format_leaf(unit: Unit) -> bool:
+    """An interpolated method may branch and return, not mutate or call back."""
+    if (not unit.method or not unit.ops or any(p.default is None for p in unit.params)
+            or any(isinstance(d, PrivateRef) for d in unit.private)):
+        return False
+    for op in unit.ops:
+        if op.kind in ('else', 'end'):
+            continue
+        if op.kind not in ('if', 'elseif', 'return-method', 'return-text-method'):
+            return False
+        if not stable_index(op.value.key if isinstance(op.value, GetNum) else op.value):
+            return False
+    return True
+
+
 def _ref_indices(value):
     """Literal reads and removal positions in a locally certified integer REF body.
 
@@ -635,12 +657,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # declarations lower() could not materialize, never just successful units.
     index_names = sorted((k.upper(), k) for k in names.keys() | package.labels.keys()) if package else []
     templates = {}
+    compound_index = None
+    compound_templates = {}
     exact_templates = {}
     procedure_guards = {}
     ref_guards = []
     ref_hazards = ref_targets.copy()
 
     def link_form(loc, op, op_index):
+        nonlocal compound_index
         # Dynamic dispatch is outside the proof for a live borrowed vector.
         ref_hazards.add(loc)
         if not package or package.opaque:
@@ -651,10 +676,29 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         form = op.value.form if has_args else op.value
         if method:
             form = _method_domain(files[loc[0]][loc[1]], form)
-        template = _template(form)
-        if template not in templates:
-            templates[template] = tuple(_candidates(template, index_names))
-        candidates = templates[template]
+        compound = op.kind in ('call-form', 'call-compound-args', 'try-catch-jump-form', 'try-catch-jump-form-args')
+        required = op.kind in ('call-form', 'call-form-args', 'call-compound-args')
+        if compound:
+            # Procedure names use the host's folded lookup, not the ordinal
+            # method namespace. Never substitute a folded name into the IR.
+            if compound_index is None:
+                compound_index = sorted((_fold(k), k) for _, k in index_names)
+            folded = Format(tuple(_fold(v) if isinstance(v, str) else v for v in form.fragments))
+            template = _template(folded, exact=True)
+            if template not in compound_templates:
+                # Only stable text and integer slots are admitted here, so the
+                # complete name envelope depends on the template, not slot values.
+                compound_templates[template] = tuple(k for k in _candidates(template, compound_index)
+                                                     if may_name(folded, _fold(k)))
+            candidates = compound_templates[template]
+            if len({_fold(name) for name in candidates}) != len(candidates):
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
+        else:
+            template = _template(form)
+            if template not in templates:
+                templates[template] = tuple(_candidates(template, index_names))
+            candidates = templates[template]
         domain = domains.get((files[loc[0]][loc[1]].name, op_index)) if method else None
         if domain is not None:
             # The proof accounts for the full declaration set, including rejected
@@ -705,7 +749,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             folded = Format((template[0], form.fragments[1]))
             candidates = tuple(name for name in candidates if may_name(folded, name.upper()))
         # Only TRY forms allow a genuinely empty, fully scanned candidate set.
-        if not candidates and (method or op.kind == 'call-form-args'):
+        if not candidates and (method or required):
             fail(loc, Issue('unresolved-call', op.at))
             return
         for name in candidates:
@@ -716,7 +760,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             dest, i = targets[0]
             target = files[dest][i]
             if (name in EVENTS or bool(target.method) != method or (dest, i) in ref_targets
-                    or (op.kind == 'call-form-args' and (name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)))):
+                    or ((required or compound) and (name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)))):
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
                 return
             # All accepted parameters are fixed by-value and have defaults.
@@ -743,7 +787,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             tails = {}
             for op_index, op in enumerate(unit.ops):
                 if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
-                               'call-form-args', 'call-form-method'):
+                               'call-form', 'try-catch-jump-form', 'call-form-args', 'call-form-method',
+                               'call-compound-args', 'try-catch-jump-form-args'):
                     link_form(loc, op, op_index)
                 # A character update binds its cell before its RHS. Visit each
                 # operand once, including methods nested in destination indices.
@@ -761,6 +806,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
                               or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
+                        elif (op.kind == 'indexed-store' and (not package or package.opaque
+                              or package.labels[call.name] != 1 or (dest, index) in ref_targets
+                              or len(target.params) != 2 or is_text(target.params[0].dest)
+                              or not is_text(target.params[1].dest))):
+                            fail(loc, Issue('index-method', op.at, via=(dest, index)))
+                        elif (not target.issues and isinstance(call.args, FormArgs)
+                              and (not package or package.opaque or package.labels[call.name] != 1
+                                   or len(call.args) != len(target.params) or not _format_leaf(target))):
+                            fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.

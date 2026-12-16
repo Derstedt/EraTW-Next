@@ -92,6 +92,15 @@ namespace MinorShift.Emuera.GameProc
             Require(s.Length is > 0 and <= 512 && !char.IsDigit(s[0]) && s.All(c => char.IsLetterOrDigit(c) || c == '_'), "identifier");
             return s;
         }
+        // Only ordinary procedure labels and their direct Call records admit U+FF06.
+        private static string LabelId(J x, bool method)
+        {
+            if (method) return Id(x);
+            string s = Text(x);
+            Require(s.Length is > 0 and <= 512 && !char.IsDigit(s[0]) && s[0] != '＆' && s[^1] != '＆'
+                    && !s.Contains("＆＆") && s.All(c => char.IsLetterOrDigit(c) || c is '_' or '＆'), "procedure identifier");
+            return s;
+        }
         private static int Number(J x, int max, int min = 0)
         {
             int n = x.GetInt32();
@@ -118,7 +127,7 @@ namespace MinorShift.Emuera.GameProc
         {
             Require(span.GetArrayLength() == 3 && span[1].GetInt32() >= 0 && span[2].GetInt32() > span[1].GetInt32(), "span");
             // Diagnostic-only synthetic IDs: a source name must never become a filesystem lookup.
-            return new ScriptPosition("N01-" + source + ".ir36", Number(span[0], int.MaxValue, 1));
+            return new ScriptPosition("N01-" + source + ".ir37", Number(span[0], int.MaxValue, 1));
         }
 
         // Aliases carry positions only. They must never enter the executable label dictionary.
@@ -307,8 +316,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.47"
-                        && root.GetProperty("ir").GetInt32() == 36, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.48"
+                        && root.GetProperty("ir").GetInt32() == 37, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -350,13 +359,14 @@ namespace MinorShift.Emuera.GameProc
                     if (src != previous) labelDic.AddFilename(pos.Filename);
                     previous = src;
                     lastOffset = header[1].GetInt32();
-                    string name = Id(u.GetProperty("name"));
+                    J method = u.GetProperty("method"), returns = u.GetProperty("returns");
+                    string name = LabelId(u.GetProperty("name"), !Nil(method));
                     Require(!sharedNames.Contains(name) && names.Add(name), "duplicate label");
                     string key = Config.ICFunction ? name.ToUpper() : name;
                     var label = labels[i] = new FunctionLabelLine(pos, key, null) { Depth = 0 };
                     label.IsEvent = IdentifierDictionary.IsEventLabelName(key);
                     label.IsSystem = label.IsEvent || IdentifierDictionary.IsSystemLabelName(key);
-                    J method = u.GetProperty("method"), returns = u.GetProperty("returns");
+                    Require(!label.IsSystem || !name.Contains('＆'), "system label");
                     if (Nil(method)) Require(Nil(returns), "procedure return type");
                     else
                     {
@@ -422,15 +432,20 @@ namespace MinorShift.Emuera.GameProc
                         if (op.FunctionCode == FunctionCode.GOTO)
                             Require(op.Argument.IsConst && op.JumpTo is GotoLabelLine anchor && anchor.ParentLabelLine == label
                                     && anchor.LabelName == op.Argument.ConstStr && anchor.NextLine is InstructionLine, "forward link");
-                        if (op.FunctionCode is FunctionCode.CALLFORM or FunctionCode.TRYCALLFORM or FunctionCode.TRYCCALLFORM)
+                        if (op.FunctionCode is FunctionCode.CALLFORM or FunctionCode.TRYCALLFORM
+                            or FunctionCode.TRYCCALLFORM or FunctionCode.TRYCJUMPFORM)
                         {
                             bool required = op.FunctionCode == FunctionCode.CALLFORM;
                             // Only the host resolves the name; nestCheck links both boundaries of a TRYC.
-                            if (op.FunctionCode == FunctionCode.TRYCCALLFORM)
+                            bool jumping = op.FunctionCode == FunctionCode.TRYCJUMPFORM;
+                            Require(op.Function.IsJump() == jumping && op.Function.IsTry() == !required, "dynamic transfer");
+                            if (jumping || op.FunctionCode == FunctionCode.TRYCCALLFORM)
                                 Require(op.JumpToEndCatch is InstructionLine { FunctionCode: FunctionCode.CATCH } handler
-                                        && handler.JumpToEndCatch is InstructionLine { FunctionCode: FunctionCode.ENDCATCH }, "catch link");
+                                        && handler.ParentLabelLine == label && handler.JumpToEndCatch is InstructionLine
+                                            { FunctionCode: FunctionCode.ENDCATCH } finish && finish.ParentLabelLine == label, "catch link");
                             Require(op.Argument is SpCallArgment form && !form.IsConst && form.SubNames.Length == 0
-                                    && (form.RowArgs.Length == 0 ? !required && form.FuncnameTerm is StrFormTerm
+                                    && (!jumping || form.RowArgs.Length <= 1)
+                                    && (form.RowArgs.Length == 0 && !required && !jumping ? form.FuncnameTerm is StrFormTerm
                                         : form.FuncnameTerm is PackageProcedureName procedure && procedure.Required == required)
                                     && form.CallFunc == null && form.UDFArgument == null && op.JumpTo == null, "dynamic call");
                             hasDynamicCall = true;

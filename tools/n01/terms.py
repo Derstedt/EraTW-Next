@@ -197,9 +197,8 @@ class RandomIndex:
 
 @dataclass(frozen=True, slots=True)
 class RandomRange:
-    # Keep both operands, including low == 0. The host evaluates high once
-    # before checking the interval and consuming a single random draw.
-    low: int
+    # The host reads low, then high, then checks the interval and draws once.
+    low: int | Slot
     high: Operand
 
 
@@ -268,7 +267,7 @@ _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPP
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL'})
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
-    'EXISTCSV': ('i',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
+    'EXISTCSV': ('i',), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
@@ -347,7 +346,7 @@ def render(value: Operand) -> str:
     if isinstance(value, ConditionalText):
         return value.render()
     if isinstance(value, RandomRange):
-        return f'RAND({value.low}, {render(value.high)})'
+        return f'RAND({render(value.low)}, {render(value.high)})'
     if isinstance(value, RandomIndex):
         return 'RAND:(' + render(value.bound) + ')'
     if isinstance(value, Draw):
@@ -605,7 +604,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             for i, part in enumerate(parts):
                 if isinstance(part, str):
                     part = Literal(part)
-                elif isinstance(part, (PaddedLiteral, PaddedInteger)):
+                elif isinstance(part, (PaddedLiteral, PaddedInteger, PaddedText)):
                     raise Unsupported('string-form')
                 elif not is_text(part):
                     if 'TOSTR' not in symbols.builtins or 'TOSTR' in symbols.reserved or 'TOSTR' in symbols.private:
@@ -654,7 +653,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     pos += 1
                     limit = parse(1)
                     if tokens[pos] == ',':
-                        if type(limit) is not int or limit not in (0, 1):
+                        if not (type(limit) is int and limit in (0, 1) or
+                                type(limit) is Slot and not is_text(limit) and stable_index(limit)):
                             raise Invalid('random-bound')
                         low = limit
                         pos += 1
@@ -672,6 +672,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     limit = symbols.constant(subs[0])
                     if limit is None:
                         limit = _resolve_slot(subs[0], [], symbols, False)
+                if isinstance(low, Slot) and not (type(limit) is Slot and stable_index(limit)):
+                    raise Invalid('random-bound')
                 if is_text(limit) or (isinstance(limit, int) and limit <= (low or 0)) or (
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')
@@ -1021,8 +1023,20 @@ class PaddedInteger:
     align: str | None
 
 
+class FormArgs(tuple):
+    # Binding evidence only. The host receives ordinary Method/TextMethod args.
+    __slots__ = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PaddedText:
+    value: Slot | TextMethod | Builtin
+    width: int | Slot
+    align: str | None
+
+
 class Format(NamedTuple):
-    fragments: tuple[str | Operand | PaddedLiteral | PaddedInteger | ConditionalText, ...]
+    fragments: tuple[str | Operand | PaddedLiteral | PaddedInteger | PaddedText | ConditionalText, ...]
 
     def render(self, *, arm: bool = False, quoted: bool = False) -> str:
         def part(item):
@@ -1032,8 +1046,10 @@ class Format(NamedTuple):
             if isinstance(item, ConditionalText):
                 # An arm ends at a bare yen-at. Nest via a percent expression instead.
                 return '%' + item.render() + '%' if arm else item.render()
-            if isinstance(item, (PaddedLiteral, PaddedInteger)):
+            if isinstance(item, (PaddedLiteral, PaddedInteger, PaddedText)):
                 suffix = ',' + item.align if item.align else ''
+                if isinstance(item, PaddedText):
+                    return f'%{render(item.value)},{render(item.width)}{suffix}%'
                 if isinstance(item, PaddedInteger):
                     return f'{{{item.value.render()},{item.width}{suffix}}}'
                 return f'%"{item.text}",{item.width}{suffix}%'
@@ -1069,7 +1085,7 @@ def dynamic_name(form: Format | str) -> bool:
 
     # A second dynamic fragment must not admit padding, even in a nested arm.
     def padded(value):
-        if isinstance(value, PaddedInteger):
+        if isinstance(value, (PaddedInteger, PaddedText)):
             return True
         if isinstance(value, tuple):
             return any(map(padded, value))
@@ -1098,6 +1114,7 @@ def calls(value):
     elif isinstance(value, RandomIndex):
         yield from calls(value.bound)
     elif isinstance(value, RandomRange):
+        yield from calls(value.low)
         yield from calls(value.high)
     elif isinstance(value, Button):
         yield from calls(value.text)
@@ -1119,7 +1136,13 @@ def calls(value):
         yield from calls(value.start)
         yield from calls(value.limit)
         yield from calls(value.step)
-    elif isinstance(value, (Store, Fill, TextStore, PaddedInteger)):
+    elif isinstance(value, PaddedText):
+        yield from calls(value.value)
+        yield from calls(value.width)
+    elif isinstance(value, Store):
+        yield from calls(value.value)
+        yield from calls(value.dest)
+    elif isinstance(value, (Fill, TextStore, PaddedInteger)):
         yield from calls(value.value)
     elif isinstance(value, Format):
         for part in value.fragments:
@@ -1199,7 +1222,7 @@ _CONDITIONAL_NUMBER = re.compile(
     r'(?<![^ \t(,=<>!&|+*/%:-])\[\[([^\[\]";\\\r\n]+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
 _NUMERIC_CONDITION = re.compile(r'(?ai:IF|ELSEIF|SIF|CASE)[ \t]+')
 _NUMERIC_STORE = re.compile(r'([^\W\d]\w*(?::\w+)*)[ \t]*[+\-*/%]?=(?!=)[ \t]*')
-_NUMERIC_CALL = re.compile(r'(?ai:CALLF)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
+_NUMERIC_CALL = re.compile(r'(?ai:CALLF|SELECTCASE)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
 
 
 def _rename_operands(text: str, symbols: Symbols) -> str:
@@ -1295,6 +1318,33 @@ def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedIntege
     return PaddedInteger(value, int(args[1]), args[2] if len(args) == 3 else None)
 
 
+def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
+    # Only outer commas specify a width. Never fold a live width into the
+    # draft or synthesize a second evaluation of the string expression.
+    if not symbols.headers_known or len(args) not in (2, 3) or len(args) == 3 and args[2] != 'LEFT':
+        raise Unsupported('format-mode')
+    value = expression(args[0], symbols, actual=True)
+    width = expression(args[1], symbols)
+    left = len(args) == 3
+    if type(width) is int:
+        if not 0 <= width <= 4096:
+            raise Invalid('format-width')
+    elif (type(width) is not Slot or len(width.indices) != 1 or type(width.indices[0]) is not int
+          or width.bank in CHAR_ARRAYS | {'NO'} or width.bank.upper() in symbols.reserved
+          or symbols.private.get(width.bank.upper(), 0) is None):
+        raise Unsupported('format-width')
+    if type(value) is Slot:
+        if (value.bank != ('LOCALS' if left else 'ARGS') or value.indices != (0,)
+                or value.bank in symbols.reserved or left != (type(width) is int)):
+            raise Unsupported('format-mode')
+    elif (not left or not isinstance(value, (TextMethod, Builtin)) or not is_text(value)
+          or len(value.args) != 2 or not all(map(stable_index, value.args))):
+        raise Unsupported('format-mode')
+    if type(value) is TextMethod:
+        value = TextMethod(value.name, FormArgs(value.args))
+    return PaddedText(value, width, 'LEFT' if left else None)
+
+
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) -> Format | str:
     # Keep interpolation atomic. An escaped newline is part of the string, not
     # a physical line break or a second instruction in the editable draft.
@@ -1307,7 +1357,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
     # SP_SET trims only the outer literal buffers after decoding escapes,
     # before interpolation. A folded UNICODE space is still interpolated.
     protected = 0
-    parts: list[str | Operand | PaddedLiteral | PaddedInteger | ConditionalText] = []
+    parts: list[str | Operand | PaddedLiteral | PaddedInteger | PaddedText | ConditionalText] = []
     literal: list[str] = []
     pos = 0
     while pos < len(text):
@@ -1364,6 +1414,8 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False) 
                         or any(ord(c) > 0xffff for c in padded[1])):
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
+            elif symbols and symbols.native and ',' in body and len(fields := arguments(',' + body)) > 1:
+                parts.append(_padded_text(fields, symbols))
             elif symbols and symbols.native and any(c in body for c in '("+*\\'):
                 # Native percent fields are string expressions, not just method calls.
                 # Leave simple slots on the existing path (including CSV names).
