@@ -50,6 +50,24 @@ RETURNF "z"
 
 
 class NativeFormatTests(unittest.TestCase):
+    def test_normal_text_outputs_exclude_throw_not_unbounded_fallback(self):
+        from tools.n01.dispatch import normal_text_outputs
+
+        mapper = ('@MapKey(ARGS)\n#FUNCTIONS\n[SKIPSTART]\nRETURNF "off"\n[SKIPEND]\n'
+                  'SELECTCASE ARGS\nCASE "red", "amber"\nRETURNF ARGS\n'
+                  'CASE "sky"\nRETURNF "blue"\nENDSELECT\nTHROW missing')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = Session()
+            for body, expected in ((mapper, {'red', 'amber', 'blue'}),
+                                   (mapper.replace('THROW missing', 'RETURNF ARGS'), None),
+                                   (mapper.replace('RETURNF ARGS', 'RETURNF ARGS:1'), None),
+                                   (mapper.replace('RETURNF ARGS', 'ARGS = other\nRETURNF ARGS'), None)):
+                (root / 'map.erb').write_bytes(body.encode())
+                unit, = session.build(root, Profile.native_rules()).files['map.erb']
+                self.assertFalse(unit.issues)
+                self.assertEqual(normal_text_outputs(unit), expected)
+
     def test_native_ref_operands(self):
         from tools.n01.terms import Call, Index, Parameter, SharedTextSlot, Slot, render
 

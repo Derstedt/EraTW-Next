@@ -450,7 +450,8 @@ internal sealed partial class ErbLoader
                 case "reuse-line": Emit("REUSELASTLINE", new ExpressionArgument(Form(v))); break;
                 case "button": case "button-c": case "button-lc":
                     Typed(v, "Button", "text", "value");
-                    var caption = Operand(v.GetProperty("text"));
+                    J captionSource = v.GetProperty("text");
+                    var caption = kind == "button" ? ButtonCaption(captionSource) : Operand(captionSource);
                     var word = Operand(v.GetProperty("value"));
                     Require(caption.IsString && (word.IsInteger || word.IsString), "button type");
                     Emit(kind switch { "button" => "PRINTBUTTON", "button-c" => "PRINTBUTTONC", _ => "PRINTBUTTONLC" },

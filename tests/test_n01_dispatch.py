@@ -261,3 +261,48 @@ class DispatchTests(unittest.TestCase):
         draft = Build((), Profile.native_rules(), {'cue.erb': units}, 0, symbols).draft('cue.erb')
         self.assertIn('私有 CONST CUE_LIMIT, 1 = 8\n', draft)
         self.assertIn('取值 IS >= (CUE_LIMIT:0 + LOCAL:1)\n', draft)
+
+    def test_suffix_dispatch_requires_all_entries_and_rebuilds_on_cache_hits(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.n01.batch import Session
+
+        # The two sites share a template but not an argument list or prefix domain.
+        script = (b'@SYSTEM_TITLE\nCALL Register("_7")\nCALLF WrapTone()\n'
+                  b'@Register(ARGS)\nTRYCCALLFORM Open%ARGS%Now\nCALLF RelayTone(, "gate", ARGS)\n'
+                  b'CATCH\nRETURN 0\nENDCATCH\n@Open_7Now\nRETURN 1\n'
+                  b'@WrapTone\n#FUNCTION\nCALLF RelayTone(1, "mapped", MapStem("seed"), "end")\nRETURNF 1\n'
+                  b'@MapStem(ARGS)\n#FUNCTIONS\nSELECTCASE ARGS\nCASE "seed"\nRETURNF "Oak"\nENDSELECT\nTHROW absent\n'
+                  b'@RelayTone(ARG, ArmTag, StemKey, ExtraTag)\n#FUNCTION\n#DIMS ArmTag\n#DIMS StemKey\n#DIMS ExtraTag\n'
+                  b'SELECTCASE ArmTag\nCASE "gate"\nCALLFORMF %StemKey%Tone(ARG, ArmTag)\n'
+                  b'CASE "mapped"\nCALLFORMF %StemKey%Tone(ARG, ArmTag, ExtraTag)\nENDSELECT\nRETURNF 0\n'
+                  b'@_7Tone(ARG, ARGS)\n#FUNCTION\nRETURNF 0\n@OakTone(ARG, ARGS, ARGS:1)\n#FUNCTION\nRETURNF 1\n'
+                  b'@BadTone(ARGS)\n#FUNCTION\nRETURNF 0\n')
+        with TemporaryDirectory() as directory:
+            root, session = Path(directory), Session()
+            main, peer = root / 'music.erb', root / 'peer.erb'
+            main.write_bytes(script)
+            peer.write_bytes(b'@Peer\nCALLF RelayTone(1, "mapped", "Oak", "x")')
+
+            def build():
+                return session.build(root, Profile.native_rules())
+
+            first = build()
+            relay = first.files[main.name][5]
+            self.assertFalse(relay.issues)
+            self.assertEqual([len(o.value.args) for o in relay.ops if o.kind == 'call-form-method'], [2, 3])
+            self.assertIn('插值执行方法 %StemKey:0%Tone', first.draft(main.name))
+            # The old callers are still cached. Rejected source must not hide
+            # either kind of entry; a concrete back edge cannot seed its own proof.
+            for extra in (b'UNKNOWN\nCALLF RelayTone(1, "mapped", "Bad", "x")',
+                          b'{\nPRINTFORML row\n;{RelayTone(1, "mapped", "Bad", "x")}\n}',
+                          b'UNKNOWN\nCALLFORMF %ARGS%Tone(1)',
+                          b'CALLF RelayTone(1, "mapped", "Relay", "x")'):
+                peer.write_bytes(b'@Peer\n' + extra)
+                changed = build()
+                self.assertGreater(changed.reused, 0)
+                self.assertEqual(changed.files[main.name][5].issues[0].code, 'arity', extra)
+            peer.write_bytes(b'@Peer\nWAIT')
+            main.write_bytes(script.replace(b'RETURNF 1\n@BadTone', b'UNKNOWN\n@BadTone'))
+            failed = build().files[main.name]
+            self.assertEqual((failed[5].issues[0].code, failed[5].issues[0].via), ('callee', (main.name, 7)))

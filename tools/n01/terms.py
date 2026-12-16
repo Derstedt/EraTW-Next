@@ -962,10 +962,11 @@ class PaddedInteger:
 class Format(NamedTuple):
     fragments: tuple[str | Operand | PaddedLiteral | PaddedInteger | ConditionalText, ...]
 
-    def render(self, *, arm: bool = False) -> str:
+    def render(self, *, arm: bool = False, quoted: bool = False) -> str:
         def part(item):
             if isinstance(item, str):
-                return ''.join(r'\#' if arm and c == '#' else ENCODE.get(c, c) for c in item)
+                body = ''.join(r'\#' if arm and c == '#' else ENCODE.get(c, c) for c in item)
+                return body.replace('"', r'\"') if quoted else body
             if isinstance(item, ConditionalText):
                 # An arm ends at a bare yen-at. Nest via a percent expression instead.
                 return '%' + item.render() + '%' if arm else item.render()
@@ -981,11 +982,12 @@ class Format(NamedTuple):
 
 
 class Button(NamedTuple):
-    text: Operand
+    text: Operand | Format
     value: Operand
 
     def render(self) -> str:
-        return f'{render(self.text)}, {render(self.value)}'
+        caption = f'@"{self.text.render(quoted=True)}"' if isinstance(self.text, Format) else render(self.text)
+        return f'{caption}, {render(self.value)}'
 
 
 class DataGroups(NamedTuple):

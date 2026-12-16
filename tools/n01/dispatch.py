@@ -1,8 +1,40 @@
 """Conservative CALLFORMF filtering against original package spellings."""
 from __future__ import annotations
 
+from .compiler import Unit
 from .terms import (Builtin, Choice, ConditionalText, Draw, Expr, Format, GetNum, Literal,
                     Method, RandomIndex, Slot, StyleRead, is_text)
+
+
+def normal_text_outputs(unit: Unit) -> frozenset[str] | None:
+    """Bound normal results of a one-argument SELECT mapper, not its effects.
+
+    The caller must still link and execute the unique mapper. In particular, a
+    failed lookup throws; the structural return following THROW is unreachable.
+    """
+    ops = unit.ops
+    if (unit.issues or not unit.method or unit.returns != 'str' or len(unit.params) != 1
+            or len(ops) < 6 or len(ops) % 2 or ops[0].kind != 'select'
+            or [op.kind for op in ops[-3:]] != ['end-select', 'throw', 'return-text-method']):
+        return None
+    param = unit.params[0]
+    if not isinstance(param.default, Literal) or ops[0].value != param.dest:
+        return None
+    results = set()
+    for i in range(1, len(ops) - 3, 2):
+        arm, result = ops[i], ops[i + 1]
+        if (arm.kind != 'case' or not arm.value or result.kind != 'return-text-method'
+                or not all(isinstance(key, Literal) for key in arm.value)):
+            return None
+        if isinstance(result.value, Literal):
+            results.add(result.value.text)
+        elif result.value == param.dest:
+            # The host compares equal strings ordinally. No intervening operation
+            # can change the slot between selecting this arm and returning it.
+            results.update(key.text for key in arm.value)
+        else:
+            return None
+    return frozenset(results)
 
 
 class _Limit(Exception):

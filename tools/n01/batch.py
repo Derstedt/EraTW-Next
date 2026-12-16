@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .aliases import resolve_aliases
 from .dispatch import may_name
+from .domains import method_domains
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit, lower)
@@ -490,8 +491,10 @@ def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
     return True
 
 
-def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None) -> dict[str, tuple[Unit, ...]]:
+def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
+         sources: dict[str, bytes | None] | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
+    domains = method_domains(files, sources, package) if sources and package else {}
     names = defaultdict(list)
     callers = defaultdict(list)
     linked = {path: list(group) for path, group in files.items()}
@@ -559,7 +562,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     exact_templates = {}
     procedure_guards = {}
 
-    def link_form(loc, op):
+    def link_form(loc, op, op_index):
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
@@ -600,8 +603,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                                for name in _candidates(exact, sorted(original)))
             # The cached envelope has already passed whole-package uniqueness
             # and ordinal spelling checks. The form's value domain is site-local.
+            domain = domains.get((files[loc[0]][loc[1]].name, op_index))
             candidates = tuple(name for name, spelling in exact_templates[exact]
-                               if may_name(form, spelling))
+                               if (domain is None or spelling in domain) and may_name(form, spelling))
         elif op.kind == 'call-form-args':
             # Procedure lookup folds case; only the integer suffix is site-specific.
             # A digit run such as 01 is not evidence that the call can resolve.
@@ -643,10 +647,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             if unit.ops and unit.ops[0].kind == 'placeholder' and loc not in placeholders:
                 fail(loc, Issue('invalid-placeholder', unit.header))
             tails = {}
-            for op in unit.ops:
+            for op_index, op in enumerate(unit.ops):
                 if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
                                'call-form-args', 'call-form-method'):
-                    link_form(loc, op)
+                    link_form(loc, op, op_index)
                 # A character update binds its cell before its RHS. Visit each
                 # operand once, including methods nested in destination indices.
                 operands = (op.value.dest, op.value.value) if op.kind == 'character-update' else op.value
@@ -811,6 +815,9 @@ class Session:
             # original or any unexplained active content is not such a peer.
             if inactive.path not in inert and inert_reason(data) in ('blank', 'comments'):
                 skipped = receipt
+        # Keep the effective script/header view (including rejected units) only
+        # until this bind. Header bytes are otherwise released after parsing.
+        sources = {s.path: raw for s, raw in snapshot.items() if s.kind != 'csv'} if package else None
         for ordinal, (src, raw) in enumerate(snapshot.items()):
             if raw is None or src.path in inert:
                 continue
@@ -875,7 +882,7 @@ class Session:
             else:
                 units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             fresh[src] = units
-        linked = bind({s.path: units for s, units in fresh.items()}, package=package)
+        linked = bind({s.path: units for s, units in fresh.items()}, package=package, sources=sources)
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}

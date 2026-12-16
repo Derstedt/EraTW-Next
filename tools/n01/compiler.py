@@ -10,13 +10,13 @@ from typing import NamedTuple
 from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _builtin, _quoted_end, _unquote,
+                    PaddedInteger, QUOTED, RemoveArray, SharedTextSlot, Slot, SplitText, Store, _builtin, _quoted_end, _unquote,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 31
-COMPILER = 'n01.42'
+IR_VERSION = 32
+COMPILER = 'n01.43'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1439,9 +1439,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             items = arguments(',' + arg)
             if len(items) != 2:
                 raise Invalid('button-arity')
-            caption, value = (call_value(item, symbols) for item in items)
-            if not is_text(caption):
-                raise Invalid('button-caption')
+            text, actual = items
+            try:
+                caption = call_value(text, symbols)
+            except Unsupported as exc:
+                # Keep padding on the button itself. Never discard an expression
+                # following the quoted form or retry a rejected value operand.
+                if (key != 'PRINTBUTTON' or exc.args != ('string-form',) or not text.startswith('@"')
+                        or _quoted_end(text, 0) != len(text)):
+                    raise
+                caption = formatted(text[2:-1], symbols)
+                if (not isinstance(caption, Format) or len(caption.fragments) > 16
+                        or not any(isinstance(part, PaddedInteger) for part in caption.fragments)):
+                    raise
+            else:
+                if not is_text(caption):
+                    raise Invalid('button-caption')
+            value = call_value(actual, symbols)
             if not errors:
                 ops.append(Op(BUTTONS[key], Button(caption, value), at))
             return

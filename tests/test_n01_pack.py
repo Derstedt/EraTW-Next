@@ -53,6 +53,42 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_n0143_gate_prefixes(self):
+        from tools.n01.compiler import lower
+        from tools.n01.gates import gate_prefixes
+        from tools.n01.symbols import PackageNames, Symbols, builtin_conflicts
+
+        script = ('@Entry(ARGS)\nTRYCCALLFORM Open%ARGS%Gate\nCALLF Relay(ARGS)\nCATCH\nRETURN 0\nENDCATCH\n'
+                  '@Relay(ARGS)\n#FUNCTION\nRETURNF 0\n@Open海Gate\nRETURN 1\n@OPEN川GATE\nRETURN 2')
+
+        def prove(text):
+            package = PackageNames()
+            builtin_conflicts(text.encode(), package, erb=True)
+            units = {u.name: u for u in lower(text.encode(), author=False, aliases={},
+                                              symbols=Symbols(native=True, methods=('relay',)))}
+            caller = units['entry']
+            index = next(i for i, op in enumerate(caller.ops) if op.kind == 'call-method')
+            return gate_prefixes(caller, index, caller.params[0].dest, units, package)
+
+        self.assertEqual(prove(script), frozenset({'海', '川'}))
+        for bad in (script + '\n@Open海Gate\nRETURN 3', script + '\n@OpenBlueGate\nRETURN 3',
+                    script.replace('RETURN 2', 'CALL Entry, "new"'), script.replace('\nCALLF ', '\nARGS = new\nCALLF '),
+                    script.replace('CALLF Relay(ARGS)\nCATCH', 'CATCH\nCALLF Relay(ARGS)')):
+            self.assertIsNone(prove(bad))
+
+    def test_n0143_padded_button(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'button.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"row {LOCAL,3,RIGHT}", 7\nPRINTBUTTON @"plain", 8')
+        ops = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops']
+        self.assertEqual(ops[0]['value']['text']['fragments'][1]['type'], 'PaddedInteger')
+        self.assertEqual(ops[1]['value']['text']['type'], 'Literal')
+        self.assertIn('@"row {LOCAL:0,3,RIGHT}"', Session().build(self.root, profile).draft(entry.name))
+        for bad in ('@"{LOCAL,3}" + "tail", 1', '"ok", @"{ARG,2}"', '@"{ARG,4097}", 2'):
+            entry.write_bytes(('@SYSTEM_TITLE\nPRINTBUTTON ' + bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
     def test_n0142_private_constants_and_masks(self):
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
@@ -363,7 +399,7 @@ class NativePackTests(unittest.TestCase):
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.42', 31))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.43', 32))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -596,7 +632,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.42', 31))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.43', 32))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -720,7 +756,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.42', 31))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.43', 32))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -764,7 +800,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.42', 31))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.43', 32))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1292,7 +1328,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.42', 31))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.43', 32))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

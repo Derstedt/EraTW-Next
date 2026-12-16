@@ -362,6 +362,15 @@ namespace MinorShift.Emuera.GameProc
             return StrForm.NativePart(value, new SingleTerm(width), direction == "LEFT" ? new SingleTerm(1) : null);
         }
 
+        private IOperandTerm ButtonCaption(J x)
+        {
+            if (x.ValueKind != JsonValueKind.Object || !x.GetProperty("type").ValueEquals("Format")) return Operand(x);
+            var parts = Items(x.GetProperty("fragments"), 16, 1);
+            Require(parts.Any(p => p.ValueKind == JsonValueKind.Object && p.GetProperty("type").ValueEquals("PaddedInteger")),
+                    "button format");
+            return Form(x);
+        }
+
         private IOperandTerm Form(J x)
         {
             if (x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
