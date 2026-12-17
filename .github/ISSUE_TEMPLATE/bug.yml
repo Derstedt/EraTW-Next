@@ -1,7 +1,21 @@
 name: 问题报告
-description: 提供可复现的错误与版本信息
+description: 提供可复现的错误、标准严重度分档（L4–L0/Day-0）与版本信息
 title: "[Bug] "
 body:
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 问题严重度分档（见 docs/TESTING_GOVERNANCE.md）
+      description: 若已知，按失败后果填写；不按对象数量或审批风险换算。
+      options:
+        - L4 · Trivial（琐碎 / 文档 / 格式）
+        - L3 · Minor（轻微 / 单点局部）
+        - L2 · Normal（常规影响）
+        - L1 · Critical（严重 / 核心契约）
+        - L0 · Day-0（灾难级 / 存档损坏 / 安全 / 主干崩溃）
+        - 尚待判断
+    validations:
+      required: false
   - type: textarea
     id: environment
     attributes:
@@ -13,6 +27,7 @@ body:
     id: reproduce
     attributes:
       label: 复现步骤、预期与实际
+      description: 疑似同因的问题可给最小样例或已有清单，无需逐条粘贴；共因未确定可说明。
     validations:
       required: true
   - type: textarea
