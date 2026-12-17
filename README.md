@@ -8,9 +8,9 @@
 
 ## 从这里开始
 
-- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md)。
+- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md) → [测试治理](docs/TESTING_GOVERNANCE.md)（先定最低证据和共享硬上限，验够即停）。
 - **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [全周期总案](docs/product/README.md) → [实施计划](docs/IMPLEMENTATION_PLAN.md)。
-- **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置五个轻量 Skill，支持按文件读取，不要求购买某一模型。
+- **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置六个轻量 Skill，支持按文件读取，不要求购买某一模型。
 - **负责维护与招募**：[维护者手册](docs/MAINTAINER_GUIDE.md) → [路线图](docs/ROADMAP.md) → [全部文档](docs/README.md)。
 
 [GitHub Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 是任务、认领和交接的唯一实时记录。聊天讨论的结论要回填 Issue／PR；无需大家同时在线。
@@ -21,16 +21,13 @@
 
 **4.910／CH2024.01** 是历史样本，不代表目标发行基准。沙盒首次副本截断，后续完整副本已做只读核查；可读取不代表已获素材使用或再分发许可。见[材料审计](docs/research/SOURCE_AUDIT.md)。
 
-## 本仓库目前可以运行的检查
+## 开发和验证怎么做
 
-需要 Python 3.11 或更新版本；无需游戏、模型密钥或 Godot：
+1. 在已有 Issue 查认领、基线和改动范围，从最新适用基线建自己的任务分支。接手候选时先确认入口在哪棵树。
+2. 在原 Issue／PR 写清验收结果。**同因口上成批修，复用现有 CI、Lean 和相关结果，只补尚未覆盖的行为。** 不把逐件实机、宿主回编或多轮联审当常规步骤。
+3. 核对 diff 后提 PR，说明实际命令或复用的证据，以及未验证项。仓库的必需 CI 和人工审批照旧。
 
-```sh
-python tools/check_repo.py
-python -m unittest discover -s tests -v
-```
-
-Windows 上 `python` 不可用时可改用 `py -3`。这些命令只验证文档／管理工具，**不代表游戏测试通过**。游戏工具链版本将在技术探针通过后锁定。
+只改文档时，从仓库根目录用 Python 3.11+ 运行 `python tools/check_repo.py`（Windows 可用 `py -3 tools/check_repo.py`）。改到管理工具再选定向单测。管理检查通过不代表游戏跑过；运行时按所选候选的入口验证。
 
 ## 许可与素材
 
