@@ -502,9 +502,10 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
 
 # ff3ce7e ConstantData: integer vectors start at 1000 except FLAG.
 # ITEMNAME changes ITEMPRICE, not ITEM. The other three pairs synchronize.
-# Frozen lengths only; ITEMPRICE is not a legal SUMARRAY head.
+# Frozen lengths only; neither ITEMPRICE nor the price index letters grant SUMARRAY.
+LETTER_BANKS = tuple('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 _SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000,
-                     ITEMPRICE=1000)
+                     ITEMPRICE=1000, **dict.fromkeys(LETTER_BANKS, 1000))
 _SUM_PAIRS = {'FLAGNAME': 'FLAG', 'TFLAGNAME': 'TFLAG', 'GLOBALNAME': 'GLOBAL'}
 
 

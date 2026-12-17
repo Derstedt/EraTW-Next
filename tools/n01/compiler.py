@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 53
-COMPILER = 'n01.64'
+IR_VERSION = 54
+COMPILER = 'n01.65'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1436,14 +1436,34 @@ def _writer_extent(ops, params) -> tuple[int, ...]:
         return (type(value) is int or cell(value)
                 or len(params) == 2 and type(value) is Slot and value == params[1].dest)
 
+    def text_atom(value):
+        return type(value) is Literal or cell(value)
+
+    def text_form(value):
+        # Validate every hole before binding any caller. Both roots may alias,
+        # so keep the Format intact for SP_SET rather than splitting the write.
+        return (type(value) is str or pair and type(value) is Format
+                and 1 <= len(value.fragments) <= 65536
+                and all(type(part) in (str, int) or text_atom(part) for part in value.fragments))
+
+    wrote = False
     for index, op in enumerate(ops):
         v = op.value
         if op.kind == 'return' and index and index == len(ops) - 1 and (type(v) is int if text else read(v)):
             continue
         if text:
-            if op.kind == 'text-store' and type(v.value) is str and cell(v.dest):
+            if pair and op.kind in ('if', 'elseif'):
+                # Branch structure is checked by lower(). Count reads in *all*
+                # arms, including a condition whose cell is never written.
+                if (type(v) is not Expr or v.op not in ('==', '!=') or len(v.args) != 2
+                        or not any(type(a) is SharedTextSlot for a in v.args) or not all(map(text_atom, v.args))):
+                    return ()
                 continue
-            if pair and op.kind == 'string-store' and cell(v.dest) and cell(v.value):
+            if pair and op.kind in ('else', 'end') and v is None:
+                continue
+            if (op.kind == 'text-store' and cell(v.dest) and text_form(v.value)
+                    or pair and op.kind == 'string-store' and cell(v.dest) and cell(v.value)):
+                wrote = True
                 continue
             return ()
         if op.kind != 'store' or not cell(v.dest):
@@ -1452,7 +1472,7 @@ def _writer_extent(ops, params) -> tuple[int, ...]:
             continue
         if v.operator not in ('+=', '-=') or type(v.value) is not int or v.value < 0:
             return ()
-    return tuple(extents) if ops else ()
+    return tuple(extents) if ops and (not text or wrote) else ()
 
 
 def _ref_guard(op: Op, params: tuple[Parameter, ...]) -> Method | None:
@@ -2805,6 +2825,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     opening: Span | None = None
     physical_lines = text.split('\n')
     elide_through = 0
+    marked_debug: Block | None = None
     for number, physical in enumerate(physical_lines, 1):
         stop = offset + len(physical.encode('utf-8'))
         at = Span(number, offset, stop - int(physical.endswith('\r')))
@@ -2816,6 +2837,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             continue
         if number <= elide_through or not line and opening is None:
             continue
+        # ff3ce7e EraStreamReader.ReadEnabledLine and LexicalAnalyzer.SkipWhiteSpace:
+        # ;#; enables exactly this physical line in debug, not the lines until ENDIF.
+        # Guard a whole tree only when every executable line has that same prefix.
+        # Keep the original Span and use the normal IF/CASE stack, including ELSEIF.
+        if marked_debug is not None:
+            if line.startswith(';') and not line.startswith((';!;', ';#;')) and '[[' not in line:
+                continue
+            if not line.startswith(';#;'):
+                reject('conditional-comment', at)
+                marked_debug = None  # Still process a possible new function header.
         if symbols.native and not author and not skip:
             # A three-line, single-print macro guard is not an IF_DEBUG guard.
             # Preserve physical offsets and never erase a label, join or nested arm.
@@ -2860,7 +2891,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 continue
         # Only SIF itself is conditional on debug mode. The next physical statement
         # remains present in both modes; never consume a second line as a comment.
-        if symbols.native and (line.startswith('调试单若') if author else line.startswith(';#;')):
+        if symbols.native and marked_debug is None and (line.startswith('调试单若') if author else line.startswith(';#;')):
             guard = re.fullmatch(r'调试单若[ \t]+(.+)' if author else r';#;[ \t]*(?ai:SIF)[ \t]+([^;]+)', line)
             if guard:
                 pure_body = False
@@ -2885,15 +2916,31 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not author:
             # SkipWhiteSpace at the command head is not part of the raw argument.
             if (symbols.native and name and not skip and not data_block and at.line == number
-                    and line.startswith((';#;', ';!;')) and '[[' not in line):
+                    and line.startswith((';#;', ';!;'))):
                 body = line[3:].lstrip(' \t')
                 word = re.split(r'[ \t]', body, maxsplit=1)[0]
                 head = word.upper() if word.isascii() else ''
                 printing = head in TEXT or head in FORM_OUTPUT or head in RAW_OUTPUT or head in VALUE_OUTPUT
+                branch = head in ('IF', 'SIF', 'ELSEIF', 'ELSE', 'ENDIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT')
+                action = (printing or branch or head in ('CALL', 'CALLF', 'RETURN', 'RETURNF')
+                          or ASSIGN.fullmatch(body) or STEP.fullmatch(body))
                 if line.startswith(';!;'):
-                    if printing or head in ('IF', 'SIF', 'ELSEIF', 'ELSE', 'ENDIF', 'RETURN', 'GOTO'):
+                    # Always enabled. Numeric branch keys still need the normal rename proof.
+                    if (action or head == 'GOTO') and (branch or '[[' not in body):
                         line = body
-                elif not single and not transfer and (printing or head == 'CALLF' and ';' not in body):
+                elif marked_debug is not None or head in ('IF', 'SELECTCASE') and not method:
+                    if (not action or '[[' in body or len(blocks) >= 255 and head in ('IF', 'SELECTCASE', 'SIF')):
+                        reject('conditional-comment', at)
+                        continue
+                    if marked_debug is None:
+                        try:
+                            statement('[IF_DEBUG]', at, debug_statement=True)
+                        except (Invalid, Unsupported) as exc:
+                            reject(str(exc), at)
+                            continue
+                        marked_debug = blocks[-1]
+                    line = body
+                elif not single and not transfer and '[[' not in body and (printing or head == 'CALLF' and ';' not in body):
                     pure_body = False
                     try:
                         statement('[IF_DEBUG]', at, debug_statement=True)
@@ -2904,6 +2951,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     except (Invalid, Unsupported) as exc:
                         reject(str(exc), at)
                     continue
+            # Analyse skips ;!; between tokens. Never glue operators or digits,
+            # consume a command separator, or rewrite a string, form or debug tail.
+            if (symbols.native and name and not skip and not data_block and at.line == number
+                    and ';!;' in line and re.match(r'(?ai:IF|SIF|ELSEIF|SELECTCASE|CASE)[ \t]', line)
+                    and not any(c in line for c in ('"', '\\', '[', ']', ';#;'))):
+                spaced = line.replace(';!;', ' ')
+                if ';' not in spaced:
+                    line = spaced
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
                 # ReadEnabledLine drops a complete comment before SKIP or DATA
@@ -3030,6 +3085,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         before = len(ops)
         try:
             statement(line, at)
+            if marked_debug is not None and blocks and blocks[-1] is marked_debug:
+                statement('[ENDIF]', at)
+                marked_debug = None
         except (Invalid, Unsupported) as exc:
             reject(str(exc), at)
         if closing:

@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, fields, is_dataclass
 from typing import NamedTuple
 
-from .symbols import BUILTINS, INSTRUCTION_METHODS, PURE_BUILTINS, Symbols, _IDENTIFIER, rename_arg_defaults
+from .symbols import BUILTINS, INSTRUCTION_METHODS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, rename_arg_defaults
 
 
 class Unsupported(ValueError):
@@ -20,7 +20,7 @@ class Invalid(ValueError):
 # not fresh call-frame temporaries. An omitted character owner requires explicit dialect evidence.
 ARRAYS = frozenset('LOCAL ARG RESULT FLAG TFLAG TARGET MASTER ASSI PLAYER COUNT DAY TIME MONEY '
                    'SELECTCOM PREVCOM NEXTCOM ASSIPLAY ITEM GLOBAL UP DOWN PALAMLV EXPLV EJAC '
-                   'NOITEM LOSEBASE ITEMSALES PBAND BOUGHT'.split()) | frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+                   'NOITEM LOSEBASE ITEMSALES PBAND BOUGHT'.split()) | frozenset(LETTER_BANKS)
 CHAR_ARRAYS = frozenset('BASE MAXBASE ABL TALENT EXP MARK PALAM CFLAG TCVAR RELATION EQUIP TEQUIP '
                         'SOURCE EX JUEL STAIN GOTJUEL NOWEX DOWNBASE CUP CDOWN'.split())
 NAMES = frozenset('NAME CALLNAME NICKNAME MASTERNAME'.split())
@@ -1707,7 +1707,7 @@ def _price_comparison(text: str, value: Expr, axis, fixed: int, symbols: Symbols
         bank, (cell,) = axis.value
     else:
         return False
-    if (bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL', 'ITEM')
+    if (bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL', 'ITEM', *LETTER_BANKS)
             or symbols.macro_names is None or any(k in symbols.reserved or k in symbols.private
             or k in symbols.shared or k in symbols.macro_names or k in symbols.constant_keys
             or k.casefold() in symbols.methods for k in ('ITEMPRICE', bank))):

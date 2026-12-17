@@ -325,7 +325,9 @@ internal sealed partial class ErbLoader
             axis = cell.GetProperty("bank");
         }
         string bank = Id(axis);
-        Require((bank is "LOCAL" or "ARG" or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL" or "ITEM")
+        // VariableData registers A-Z as ordinary Int1DVariableToken banks.
+        bool letter = bank.Length == 1 && bank[0] is >= 'A' and <= 'Z';
+        Require((letter || bank is "LOCAL" or "ARG" or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL" or "ITEM")
                 && !privateNames.Contains(bank) && !sharedNames.Contains(bank), "price index bank");
         // Slot verifies both fixed bounds and the live Int1DConstantToken identity.
         return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater,
@@ -601,6 +603,12 @@ internal sealed partial class ErbLoader
             if (x.ValueKind == JsonValueKind.Number) x.GetInt64();
             else Cell(x, false);
         }
+        void TextAtom(J part)
+        {
+            if (part.GetProperty("type").ValueEquals("Literal")) Literal(part);
+            else Cell(part, false); // Pair only: both banks are REF, never a scalar.
+        }
+        bool wrote = false;
         var ops = Items(unit.GetProperty("ops"), 1000000, 1);
         for (int i = 0; i < ops.Length; ++i)
         {
@@ -613,11 +621,33 @@ internal sealed partial class ErbLoader
             }
             if (textWriter)
             {
+                if (pair && kind is "if" or "elseif")
+                {
+                    Typed(v, "Expr", "op", "args");
+                    var sides = Items(v.GetProperty("args"), 2, 2);
+                    Require(Text(v.GetProperty("op")) is "==" or "!="
+                            && sides.Any(a => a.GetProperty("type").ValueEquals("Slot")), "writer comparison");
+                    foreach (J side in sides) TextAtom(side);
+                    continue;
+                }
+                if (pair && kind is "else" or "end") { Require(Nil(v)); continue; }
                 Require(kind == "text-store" || pair && kind == "string-store", "text writer body");
                 Typed(v, "TextStore", "dest", "value");
                 Cell(v.GetProperty("dest"), true);
-                if (kind == "string-store") Cell(v.GetProperty("value"), false);
-                else Text(v.GetProperty("value")); // A literal only, never a Format or callback.
+                J rhs = v.GetProperty("value");
+                if (kind == "string-store") Cell(rhs, false);
+                else if (pair && rhs.ValueKind == JsonValueKind.Object)
+                {
+                    Typed(rhs, "Format", "fragments");
+                    foreach (J part in Items(rhs.GetProperty("fragments"), 65536, 1))
+                    {
+                        if (part.ValueKind == JsonValueKind.String) Text(part);
+                        else if (part.ValueKind == JsonValueKind.Number) part.GetInt64();
+                        else TextAtom(part);
+                    }
+                }
+                else Text(rhs);
+                wrote = true;
                 continue;
             }
             Require(kind == "store", "writer body");
@@ -627,6 +657,7 @@ internal sealed partial class ErbLoader
             if (op == "=") Read(v.GetProperty("value"));
             else Require(op is "+=" or "-=" && v.GetProperty("value").GetInt64() >= 0, "writer delta");
         }
+        Require(!textWriter || wrote, "empty text writer");
         return sizes;
     }
 
@@ -1057,7 +1088,9 @@ internal sealed partial class ErbLoader
                     }
                     var cell = WriterCell(v.GetProperty("dest"));
                     J rawValue = v.GetProperty("value");
-                    IOperandTerm live = kind == "string-store" ? WriterCell(rawValue) : new SingleTerm(Text(rawValue));
+                    // WriterExtent has already checked every fragment. NativeFormat reads
+                    // each slot in order before SET mutates even an aliased destination.
+                    IOperandTerm live = kind == "string-store" ? WriterCell(rawValue) : Form(rawValue);
                     Emit("SET", new SpSetArgument(cell, live));
                     break;
                 }
