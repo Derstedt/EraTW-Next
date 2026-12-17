@@ -77,7 +77,23 @@ internal sealed partial class ErbLoader
 
     private SpCallArgment BindCall(J value, J exact, string kind)
     {
-        var (label, args) = Bind(value, EraType.Void, exact, firstForm: kind == "call" && Nil(exact));
+        bool firstForm = kind == "call" && Nil(exact);
+        if (kind == "trycall")
+        {
+            // A static TRY still requires a bound target. Inspect shape only;
+            // the native transporter evaluates actuals at dispatch, not here.
+            J actuals = value.GetProperty("args");
+            if (actuals.GetArrayLength() > 0 && actuals[0].ValueKind == JsonValueKind.Object
+                    && actuals[0].GetProperty("type").ValueEquals("Format"))
+            {
+                var parts = Items(actuals[0].GetProperty("fragments"), 16, 1);
+                Require(parts.Any(p => p.ValueKind == JsonValueKind.Object && p.GetProperty("type").ValueEquals("PaddedInteger"))
+                        && !parts.Any(PriceSlot), "static TRY padding");
+                foreach (var tail in actuals.EnumerateArray().Skip(1)) CheckReferenceCalls(tail);
+                firstForm = true;
+            }
+        }
+        var (label, args) = Bind(value, EraType.Void, exact, firstForm: firstForm);
         // Do not rely on CompatiFuncArgOptional or TRY's surplus-argument policy.
         if (ReferenceMethod(label)) Require(kind == "call", "static writer call");
         if (PlayerProcedure(label))
@@ -474,21 +490,35 @@ internal sealed partial class ErbLoader
         if (v.GetProperty("type").ValueEquals("Method")) return new CaseExpression { LeftTerm = Integer(v) };
         if (v.GetProperty("type").ValueEquals("Expr"))
         {
-            Typed(v, "Expr", "op", "args");
-            Require(v.GetProperty("op").ValueEquals(">="), "case comparison");
-            var sides = Items(v.GetProperty("args"), 2, 2);
-            VariableTerm CaseCell(J raw)
+            IOperandTerm CaseSide(J raw)
             {
-                Require(Items(raw.GetProperty("indices"), 2, 2).All(x => x.ValueKind == JsonValueKind.Number),
+                if (raw.ValueKind == JsonValueKind.Number)
+                {
+                    long number = raw.GetInt64();
+                    Require(number >= 0, "case comparison number");
+                    return new SingleTerm(number);
+                }
+                Require(Items(raw.GetProperty("indices"), 2, 1).All(x => x.ValueKind == JsonValueKind.Number),
                         "case comparison axes");
                 var cell = Slot(raw);
                 Require(cell.IsInteger && !cell.Identifier.IsReference && !cell.Identifier.IsForbid,
                         "case comparison cell");
                 return cell;
             }
+            IOperandTerm CaseCondition(J node)
+            {
+                Typed(node, "Expr", "op", "args");
+                string symbol = Text(node.GetProperty("op"));
+                var sides = Items(node.GetProperty("args"), 2, 2);
+                // Bind in source order; only the host evaluates and short-circuits the terms.
+                if (symbol is "&&" or "||")
+                    return OperatorMethodManager.ReduceBinaryTerm(Binary(symbol), CaseCondition(sides[0]), CaseCondition(sides[1]));
+                Require(symbol is "==" or "!=" or "<" or ">" or "<=" or ">=", "case comparison");
+                Require(sides.Any(s => s.ValueKind == JsonValueKind.Object), "live case comparison");
+                return OperatorMethodManager.ReduceBinaryTerm(Binary(symbol), CaseSide(sides[0]), CaseSide(sides[1]));
+            }
             // Keep Normal: GetBool compares the live 0/1 result to the cached selector.
-            var comparison = OperatorMethodManager.ReduceBinaryTerm(Binary(">="), CaseCell(sides[0]), CaseCell(sides[1]));
-            return new CaseExpression { LeftTerm = comparison };
+            return new CaseExpression { LeftTerm = CaseCondition(v) };
         }
         if (v.GetProperty("type").ValueEquals("Slot"))
         {
@@ -968,7 +998,7 @@ internal sealed partial class ErbLoader
             switch (kind)
             {
                 case "text": Emit("PRINT", new ExpressionArgument(new SingleTerm(Text(v)))); break;
-                case "format": Emit("PRINTFORM", new ExpressionArgument(Form(v))); break;
+                case "format": Emit("PRINTFORM", new ExpressionArgument(BindForm(v, false, ordinary: true))); break;
                 case "plain-text": Emit("PRINTPLAIN", new ExpressionArgument(new SingleTerm(Text(v)))); break;
                 case "plain-format": Emit("PRINTPLAINFORM", new ExpressionArgument(Form(v))); break;
                 case "format-c": case "format-lc": case "format-ck": case "format-lck": case "format-cd": case "format-lcd":
@@ -1123,7 +1153,7 @@ internal sealed partial class ErbLoader
                 }
                 case "sif-line":
                     Require(index > 0 && ops[index - 1].GetProperty("kind").ValueEquals("debug-sif"), "unguarded SIF line");
-                    Emit(v.ValueKind == JsonValueKind.String ? "PRINTL" : "PRINTFORML", new ExpressionArgument(Form(v)));
+                    Emit(v.ValueKind == JsonValueKind.String ? "PRINTL" : "PRINTFORML", new ExpressionArgument(BindForm(v, false, ordinary: true)));
                     break;
                 case "debug-if":
                     // In an IF arm only admit the complete adjacent SIF + output line.

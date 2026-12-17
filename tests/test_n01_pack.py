@@ -260,6 +260,38 @@ class NativePackTests(unittest.TestCase):
                     paired.replace('@OpenIGate', '@OpenIGate\nCALL OtherEnd')):
             self.assertIsNone(prove(bad, 'End'))
 
+    def test_static_try_first_integer_form(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'quay.erb'
+        line = b'TRYCALL QuayBell,@"n={LOCAL:1,3,LEFT}/{DAY,4,RIGHT}",LOCAL:1'
+        head = b'@SYSTEM_TITLE\n#LOCALSIZE 2\n' + line + b'\nRETURN 0\n'
+        body = b'@QuayBell(ARGS,ARG)\nRETURN 0'
+        entry.write_bytes(head + body)
+        build = Session().build(self.root, profile, native=True)
+        units = json.loads(_pack(build))['units']
+        op = units[0]['ops'][0]
+        self.assertEqual((op['kind'], op['exact_target'], op['value']['target']), ('trycall', 'QuayBell', 1))
+        self.assertEqual(head[slice(*op['at'][1:])], line)
+        first, second = op['value']['args']
+        self.assertEqual(first['type'], 'Format')
+        self.assertEqual(second, dict(type='Slot', bank='LOCAL', indices=[1]))
+        self.assertEqual([(p['type'], p['value']['bank'], p['width'], p['align']) for p in first['fragments'][1::2]],
+                         [('PaddedInteger', 'LOCAL', 3, 'LEFT'), ('PaddedInteger', 'DAY', 4, 'RIGHT')])
+        self.assertIn(r'尝试调用 quaybell(@"n\={LOCAL:1,3,LEFT}\/{DAY:0,4,RIGHT}", LOCAL:1)', build.draft(entry.name))
+        # No target ID exists for a miss. Never emit the argument as a standalone evaluation.
+        entry.write_bytes(head)
+        with self.assertRaisesRegex(ValueError, 'unresolved-call'):
+            compile_pack(self.root, profile=profile)
+        for before, after in ((b'QuayBell,', b'quaybell,'), (b'TRYCALL', b'TRYJUMP'),
+                              (b'TRYCALL', b'TRYCALLFORM'), (b'ARGS,ARG', b'ARG:1,ARG'),
+                              (b'LOCAL:1,3', b'LOCAL:(QuayRead()),3'), (b'",LOCAL:1', b'",QuayRead()'),
+                              (b'DAY,4,RIGHT', b'ITEMPRICE:1'), (b'DAY,4', b'DAY,4097')):
+            entry.write_bytes((head + body).replace(before, after) + b'\n@QuayRead\n#FUNCTION\nRETURNF 1')
+            with self.assertRaises(ValueError, msg=after):
+                compile_pack(self.root, profile=profile)
+
     def test_first_call_integer_and_price_form(self):
         from tools.n01.pack import _pack
 
@@ -1293,7 +1325,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.72', 61))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.73', 62))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -1613,7 +1645,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.72', 61))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.73', 62))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1784,7 +1816,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.72', 61))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.73', 62))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1828,7 +1860,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.72', 61))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.73', 62))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -2174,6 +2206,38 @@ RETURNF ARG''', encoding='utf-8')
         extra.write_bytes(b'@Caption\n#FUNCTION\nRETURNF 1')
         self.assertFalse(session.build(self.root, profile).files[entry.name][0].ops)
 
+    def test_output_fixed_percent_padding(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'berth.erb'
+        raw = (b'@SYSTEM_TITLE\n#LOCALSIZE 2\n#LOCALSSIZE 2\n#DIMS SailName,2\n'
+               b'PRINTFORML %LOCALS:1,4%|%SailName:1,8,RIGHT%|%TOSTR(LOCAL:1),3,LEFT%\n'
+               b'PRINTFORM %TOSTR(7),0%:%ARGS,4096,RIGHT%\nRETURN 0')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        ops = json.loads(_pack(build))['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'return'])
+        fields = []
+        for op in (ops[0], ops[2]):
+            line, begin, end = op['at']
+            self.assertEqual(raw[begin:end], raw.splitlines()[line - 1])
+            fields.extend(op['value']['fragments'][::2])
+        self.assertEqual([(p['type'], p['width'], p['align']) for p in fields],
+                         [('PaddedText', w, a) for w, a in ((4, None), (8, 'RIGHT'), (3, 'LEFT'),
+                                                           (0, None), (4096, 'RIGHT'))])
+        self.assertEqual([p['value'] for p in fields], [dict(type='Slot', bank='LOCALS', indices=[1]),
+                         dict(type='Slot', bank='SailName', indices=[1]), dict(type='Builtin', name='TOSTR',
+                         args=[dict(type='Slot', bank='LOCAL', indices=[1])]), dict(type='Builtin', name='TOSTR',
+                         args=[7]), dict(type='Slot', bank='ARGS', indices=[0])])
+        self.assertIn('%TOSTR(LOCAL:1),3,LEFT%', build.draft(entry.name))
+        for before, after in ((b'LOCALS:1', b'LOCALS:2'), (b'SailName:1', b'SailName:2'),
+                              (b'LOCAL:1', b'LOCAL:2'), (b'LOCAL:1', b'RAND:2'), (b'LOCAL:1', b'BerthRead()'),
+                              (b'4096', b'4097'), (b'8,RIGHT', b'8,CENTER'), (b'PRINTFORML', b'LOCALS =')):
+            entry.write_bytes(raw.replace(before, after) + b'\n@BerthRead\n#FUNCTION\nRETURNF 1')
+            with self.assertRaises(ValueError, msg=after):
+                compile_pack(self.root, profile=profile)
+
     def test_ir45_padded_name_tables(self):
         profile = Profile.native_rules()
         entry = self.root / 'tables.erb'
@@ -2423,7 +2487,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.72', 61))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.73', 62))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

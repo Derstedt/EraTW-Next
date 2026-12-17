@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 61
-COMPILER = 'n01.72'
+IR_VERSION = 62
+COMPILER = 'n01.73'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -441,27 +441,37 @@ def _case_arithmetic(value: Operand) -> bool:
     return type(value) is int
 
 
-_CASE_CELL = NAME.pattern + r'(?::[0-9]{1,19}){2}'
-_CASE_COMPARE = re.compile(_CASE_CELL + r'[ \t]*>=[ \t]*' + _CASE_CELL)
-
-
-def _case_comparison(item: str, symbols: Symbols) -> Expr | None:
-    # A normal CASE compares the selector to the integer result, not to
-    # either operand. On a miss leave the existing diagnostics unchanged.
-    if not symbols.headers_known or symbols.macro_names is None or not _CASE_COMPARE.fullmatch(item):
+def _case_comparison(item: str, symbols: Symbols, *, author: bool) -> Expr | None:
+    # Normal CASE matches the selector against a live 0/1 result. Never parse
+    # IS or TO as an operand, or resolve a symbolic subscript as a fixed axis.
+    if (not symbols.headers_known or symbols.macro_names is None
+            or not re.fullmatch(r'[\w:() \t!<>=&|]+', item) or re.search(r':(?![0-9]+\b)|\w[ \t]*\(', item)
+            or any(w.upper() in ('IS', 'TO', 'RAND') or w.upper() in symbols.macro_names
+                   for w in re.findall(r'\w+', item))):
         return None
     try:
-        value = expression(item, symbols)
+        value = expression(item, symbols, author_condition=author)
     except (Invalid, Unsupported):
         return None
-    if type(value) is not Expr or value.op != '>=' or len(value.args) != 2:
-        return None
-    for cell in value.args:
-        if (type(cell) is not Slot or is_text(cell) or len(cell.indices) != 2
-                or any(type(i) is not int or not 0 <= i <= 2147483647 for i in cell.indices)
-                or cell.bank.upper() in ('IS', 'TO') or cell.bank.upper() in symbols.macro_names
-                or cell.bank not in symbols.shared and cell.bank.upper() in symbols.reserved):
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if type(node) is not Expr or len(node.args) != 2:
             return None
+        if node.op in ('&&', '||'):
+            pending.extend(node.args)
+            continue
+        if node.op not in ('==', '!=', '<', '>', '<=', '>=') or not any(type(v) is Slot for v in node.args):
+            return None
+        for cell in node.args:
+            if type(cell) is int and cell >= 0:
+                continue
+            if (type(cell) is not Slot or is_text(cell) or not 1 <= len(cell.indices) <= 2
+                    or any(type(i) is not int or not 0 <= i <= 2147483647 for i in cell.indices)
+                    or symbols.private.get(cell.bank.upper(), 0) is None
+                    or cell.bank.upper() in symbols.macro_names
+                    or cell.bank not in symbols.shared and cell.bank.upper() in symbols.reserved):
+                return None
     return value
 
 
@@ -482,9 +492,8 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
             values.append(Inclusive(_case_bound(low, symbols), _case_bound(high, symbols)))
             continue
         # Test the complete item before the shared-cell shortcut consumes its prefix.
-        if text is False and symbols.native and '>=' in item:
-            body = item[1:-1] if author and item.startswith('(') and item.endswith(')') else item
-            if comparison := _case_comparison(body, symbols):
+        if text is False and symbols.native and any(c in item for c in '<>='):
+            if comparison := _case_comparison(item, symbols, author=author):
                 values.append(comparison)
                 continue
         # A shared cell is read when this arm is tested, regardless of persistence.
@@ -1335,6 +1344,102 @@ def _paired_if_guards(ops: list[Op]) -> list[Op] | None:
         if i == stop:
             result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
     return _bounded_structure(result)
+
+
+def _local_regions(ops: list[Op], symbols: Symbols) -> list[Op] | None:
+    """Last resort for fully parsed procedures: one balanced DO per join or retry."""
+    if not symbols.headers_known or symbols.macro_names is None:
+        return None
+    # Arm PCs are unique, including ELSEIF and each CASE. A separator keeps
+    # the opener but gets a new identity; equal depth never proves ancestry.
+    parents = {}  # arm -> (parent arm, opener)
+    ends = {}
+    labels = {}
+    upper, folded = set(), set()
+    jumps = []
+    arm = -1
+    for i, op in enumerate(ops):
+        kind = op.kind
+        if (kind in ('forward', 'local-anchor', 'catch', 'end-catch')
+                or kind.startswith(('try', 'debug-', 'restart-'))):
+            return None
+        if kind in ('if', 'if-flag', 'select') or kind in LOOPS:
+            parents[i] = arm, i
+            arm = i
+        elif kind in ('else', 'elseif', 'case', 'default'):
+            parents[i] = parents[arm]
+            arm = i
+        elif kind in ('end', 'end-select') or kind.upper() in LOOP_END:
+            arm, opening = parents[arm]
+            ends[opening] = i
+        elif kind == 'local-label':
+            name = op.value
+            if (name.upper() in upper or name.casefold() in folded or name.upper() in symbols.macro_names
+                    or len(name) > 512 or any(ord(c) > 0xffff for c in name)):
+                return None
+            upper.add(name.upper())
+            folded.add(name.casefold())
+            labels[name] = i, arm
+        elif kind == 'local-goto':
+            jumps.append((i, arm))
+    if arm != -1 or not jumps or labels.keys() != {ops[i].value for i, _ in jumps}:
+        return None  # no missing, misspelled or unreferenced targets
+
+    # Expand to the complete outermost child of the destination arm. This
+    # leaves every predicate, selector and statement on its original path.
+    exits, retries = {}, {}
+    for i, source in jumps:
+        label, dest = labels[ops[i].value]
+        child = i
+        while source != dest:
+            if source == -1:
+                return None  # sibling or branch entry
+            source, child = parents[source]
+            if ops[child].kind in LOOPS:
+                return None
+        if i < label:
+            exits[label] = min(exits.get(label, label), child)
+        else:
+            retries[label] = max(retries.get(label, label), ends.get(child, i))
+
+    # Half-open intervals: at a shared landing PC close the forward DO
+    # before opening a retry DO. All incoming edges must hit their own
+    # innermost region; even well-nested ranges can capture an outer jump.
+    starts = {}
+    for label, first in exits.items():
+        starts.setdefault(first, []).append((label, label))
+    for label, last in retries.items():
+        starts.setdefault(label, []).append((last + 1, label))
+    result = []
+    active = []  # (exclusive stop, label PC)
+    for i in range(len(ops) + 1):
+        while active and active[-1][0] == i:
+            stop, label = active.pop()
+            if stop == label:
+                result.append(Op('loop', 0, ops[label].at))
+            else:
+                at = ops[stop - 1].at
+                result.extend((Op('break', 'do', at), Op('loop', 1, at)))
+        if i == len(ops):
+            break
+        op = ops[i]
+        if i in starts:
+            for stop, label in sorted(starts[i], reverse=True):
+                if active and stop > active[-1][0]:
+                    return None
+                active.append((stop, label))
+                result.append(Op('do', None, op.at))
+        # The original loop may surround a region, never intersect it.
+        if active and (op.kind in LOOPS or op.kind.upper() in LOOP_END or op.kind in ('break', 'continue')):
+            return None
+        if op.kind == 'local-goto':
+            label = labels[op.value][0]
+            if not active or active[-1][1] != label:
+                return None
+            result.append(Op('break' if i < label else 'continue', 'do', op.at))
+        elif op.kind != 'local-label':
+            result.append(op)
+    return None if active else _bounded_structure(result)
 
 
 def _bounded_structure(result: list[Op]) -> list[Op] | None:
@@ -2371,6 +2476,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             structured = _paired_if_guards(ops)
                 if structured is None and symbols.native and not restart:
                     structured = isolated_anchor(stop)
+                    if structured is None and not author:
+                        structured = _local_regions(ops, symbols)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -2683,7 +2790,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if output:
             if 'FORM' in key:
                 try:
-                    value = formatted(arg, symbols, dialogue=not author)
+                    value = formatted(arg, symbols, dialogue=not author,
+                                      ordinary=key in ('PRINTFORM', 'PRINTFORML', 'PRINTFORMW'))
                 except Unsupported:
                     if output in DEFAULT_OUTPUT or output == 'plain-format':
                         raise Unsupported('unsupported-output')
@@ -3294,11 +3402,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     parse_actual = _direct_call_value if direct else call_value
                     tail = arg[match.end():]
                     items = _source_arguments(tail) if direct else arguments(tail, holes=symbols.native)
-                    first_form = symbols.native and key == 'CALL' and exact_target is None
+                    first_form = symbols.native and key in ('CALL', 'TRYCALL') and exact_target is None
                     args = tuple(expression(item, symbols, actual=True, call_head=True)
                                  if first_form and not i and item.startswith('@"') and '{' in item
                                  else parse_actual(item, symbols) if item else None
                                  for i, item in enumerate(items))
+                    if key == 'TRYCALL' and args and isinstance(args[0], Format):
+                        # Static TRY only. Keep the package's exact, mandatory target;
+                        # never synthesize a no-op or a dynamic lookup for a miss.
+                        parts = args[0].fragments
+                        if (not any(isinstance(p, PaddedInteger) for p in parts)
+                                or any(isinstance(p, Slot) and p.bank == 'ITEMPRICE' for p in parts)
+                                or any(calls(args[1:]))):
+                            raise Unsupported('string-form')
                     if (symbols.native and key == 'CALL' and exact_target is None and args
                             and type(args[0]) in (Slot, SharedTextSlot) and args[0].bank.upper() in symbols.private
                             and NAME.fullmatch(items[0])):

@@ -807,7 +807,7 @@ namespace MinorShift.Emuera.GameProc
                     || bank is "LOCALS" or "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS"), "format mask text");
         }
 
-        private IOperandTerm PaddedTextPart(J part)
+        private IOperandTerm PaddedTextPart(J part, bool ordinary)
         {
             Typed(part, "PaddedText", "value", "width", "align");
             J raw = part.GetProperty("value"), size = part.GetProperty("width"), align = part.GetProperty("align");
@@ -843,6 +843,37 @@ namespace MinorShift.Emuera.GameProc
                     IsConst: true, IsPrivate: false, IsReference: false, IsForbid: false }
                     && cell.Identifier.Code == expected, "padded name table");
                 return PaddedPart(part, cell);
+            }
+            // Only ordinary output, never a dynamic name, button, assignment or call argument.
+            if (ordinary && constant && kind == "Slot" && (Nil(align) || align.ValueEquals("RIGHT")))
+            {
+                string bank = Id(raw.GetProperty("bank"));
+                bool local = bank == "LOCALS" || privateNames.Contains(bank);
+                Require(local || bank is "ARGS" or "RESULTS" or "STR" or "SAVESTR" or "TSTR" or "GLOBALS",
+                        "output text bank");
+                Number(Items(raw.GetProperty("indices"), 1, 1)[0], local ? int.MaxValue : 0);
+                var cell = Slot(raw);
+                Require(cell.Identifier is { IsString: true, IsArray1D: true, IsReference: false,
+                        IsCharacterData: false, IsForbid: false } && !sharedNames.Contains(bank), "output text cell");
+                return PaddedPart(part, cell);
+            }
+            if (ordinary && constant && kind == "Builtin" && raw.GetProperty("name").ValueEquals("TOSTR")
+                    && raw.GetProperty("args").GetArrayLength() == 1)
+            {
+                J source = raw.GetProperty("args")[0];
+                if (source.ValueKind == JsonValueKind.Number) Require(source.GetInt64() >= 0, "output integer");
+                else
+                {
+                    Typed(source, "Slot", "bank", "indices");
+                    string bank = Id(source.GetProperty("bank"));
+                    Require((bank is "LOCAL" or "ARG" or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL")
+                            && !privateNames.Contains(bank) && !sharedNames.Contains(bank), "output integer bank");
+                    Number(Items(source.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+                }
+                // Bind once, leaving conversion and language-aware padding to the native terms.
+                var converted = Builtin(raw);
+                Require(converted.IsString, "output conversion");
+                return PaddedPart(part, converted);
             }
             Require(!left || align.ValueEquals("LEFT"), "text alignment");
             if (kind == "Slot")
@@ -881,10 +912,10 @@ namespace MinorShift.Emuera.GameProc
         private static bool PriceSlot(J part) => part.ValueKind == JsonValueKind.Object
             && part.GetProperty("type").ValueEquals("Slot") && part.GetProperty("bank").ValueEquals("ITEMPRICE");
 
-        private IOperandTerm FormPart(J part)
+        private IOperandTerm FormPart(J part, bool ordinary = false)
         {
             string kind = part.ValueKind == JsonValueKind.Object ? Text(part.GetProperty("type")) : null;
-            if (kind == "PaddedText") return PaddedTextPart(part);
+            if (kind == "PaddedText") return PaddedTextPart(part, ordinary);
             if (kind == "ConditionalText")
             {
                 Typed(part, kind, "test", "yes", "no");
@@ -1002,7 +1033,7 @@ namespace MinorShift.Emuera.GameProc
 
         private IOperandTerm Form(J x) => BindForm(x, false);
 
-        private IOperandTerm BindForm(J x, bool compoundProcedure)
+        private IOperandTerm BindForm(J x, bool compoundProcedure, bool ordinary = false)
         {
             if (!compoundProcedure && x.ValueKind == JsonValueKind.String) return new SingleTerm(Text(x));
             Typed(x, "Format", "fragments");
@@ -1034,7 +1065,7 @@ namespace MinorShift.Emuera.GameProc
                         number |= slot.IsInteger;
                         values.Add(StrForm.NativePart(slot));
                     }
-                    else values.Add(FormPart(part));
+                    else values.Add(FormPart(part, ordinary));
                     literals.Add("");
                     literal = false;
                 }

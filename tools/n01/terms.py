@@ -1915,7 +1915,31 @@ def _padding_cell(cell: Slot, symbols: Symbols) -> bool:
     return type(cell) is Slot and cell.bank in TEXT_BANKS - {'CSTR'}
 
 
-def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
+def _output_padding_value(value, symbols: Symbols) -> bool:
+    # Only top-level PRINTFORM fields. No expression, REF, method or live
+    # subscript may enter through the newly admitted constant-width path.
+    if isinstance(value, Slot) and _padding_cell(value, symbols):
+        if type(value) is SharedTextSlot:
+            return type(symbols.private.get(value.bank.upper())) is int  # _declared_index checked it.
+        bound = symbols.local_sizes.get('#LOCALSSIZE', 1) if value.bank == 'LOCALS' else 1
+        return 0 <= value.indices[0] < bound
+    if type(value) is not Builtin or value.name != 'TOSTR' or len(value.args) != 1:
+        return False
+    arg, = value.args
+    if type(arg) is int:
+        return 0 <= arg < 2**63
+    if (type(arg) is not Slot or arg.bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL')
+            or len(arg.indices) != 1 or type(arg.indices[0]) is not int or symbols.macro_names is None
+            or arg.bank in symbols.private or arg.bank in symbols.shared or arg.bank in symbols.reserved
+            or arg.bank in symbols.macro_names or arg.bank in symbols.constant_keys or arg.bank.casefold() in symbols.methods):
+        return False
+    bound = symbols.sum_sizes.get(arg.bank, 0)
+    if arg.bank == 'LOCAL':
+        bound = symbols.local_sizes.get('#LOCALSIZE', bound)
+    return 0 <= arg.indices[0] < bound
+
+
+def _padded_text(args: tuple[str, ...], symbols: Symbols, *, ordinary: bool = False) -> PaddedText:
     # Only outer commas specify a width. Never fold a live width into the
     # draft or synthesize a second evaluation of the string expression.
     if not symbols.headers_known or len(args) not in (2, 3):
@@ -1942,6 +1966,11 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
                 and axis not in symbols.private and axis not in symbols.shared and axis not in symbols.macros):
             raise Unsupported('format-mode')
         return PaddedText(value, int(args[1]), align)
+    if ordinary and NUMBER.fullmatch(args[1]) and int(args[1]) <= 4096:
+        align = args[2] if len(args) == 3 else None
+        if (align in (None, 'LEFT', 'RIGHT') and (align != 'LEFT' or type(value) is Builtin)
+                and _output_padding_value(value, symbols)):
+            return PaddedText(value, int(args[1]), align)
     if len(args) == 3 and args[2] != 'LEFT':
         raise Unsupported('format-mode')
     width = expression(args[1], symbols)
@@ -1983,7 +2012,7 @@ _DIALOGUE_SLOTS = {'*': 'NAME:TARGET', '+': 'CALLNAME:MASTER', '=': 'CALLNAME:PL
 
 
 def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
-              dialogue: bool = False) -> Format | str:
+              dialogue: bool = False, ordinary: bool = False) -> Format | str:
     # Only literal form text sees these markers, never a quoted operand.
     if not any(c in text for c in '\\%{}') and not re.search(r'([*+=/$])\1\1', text):
         return text.strip(' \t') if trim else text
@@ -2059,7 +2088,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
                     raise Unsupported('format-mode')
                 parts.append(PaddedLiteral(padded[1], int(padded[2]), padded[3]))
             elif symbols and symbols.native and ',' in body and len(fields := arguments(',' + body)) > 1:
-                parts.append(_padded_text(fields, symbols))
+                parts.append(_padded_text(fields, symbols, ordinary=ordinary))
             elif symbols and symbols.native and any(c in body for c in '("+*\\'):
                 # Native percent fields are string expressions, not just method calls.
                 # Leave simple slots on the existing path (including CSV names).
