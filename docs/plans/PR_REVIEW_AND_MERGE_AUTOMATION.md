@@ -1,5 +1,7 @@
 # EraTW-Next：自动审核 PR 与 Merge Queue 实施方案
 
+> 审议稿，非现行 SOP。第 1 节的个人仓库、主线与规则集是起草时快照；仓库现归 EraTw-Next 组织，不能据此推断队列、保护或自动审批已启用。实施与核验请回原分支，本文不授予任何权限。 [#209 原稿 · b25f206](https://github.com/EraTw-Next/EraTW-Next/blob/b25f20624c3ad8acb789c0d1761e6712bd663359/docs/plans/PR_REVIEW_AND_MERGE_AUTOMATION.md)
+
 **状态：交叉评审合订稿 v2，供维护者审阅，尚未启用。** 目标是让社区和轻量模型能并行施工，把维护者的时间留给跨模块取舍、风险例外和真实玩法验收。本文不授权转移仓库、变更保护规则、安装 App、发送代码到模型服务或自动合并。
 
 **入库路径：** `docs/plans/PR_REVIEW_AND_MERGE_AUTOMATION.md`。遵循既有 [协作 SOP](https://github.com/Derstedt/EraTW-Next/blob/86d56d8fd13c8d4f455440259e31528068b315e1/docs/COLLABORATION_SOP.md) 和 [#44 的 WORK](https://github.com/Derstedt/EraTW-Next/blob/2fd7c48224f350a7aefc2094c008f9fcacfb73e3/docs/product/WORK.md)；这是 T17/B03 的增量，不另造项目管理系统。首先交付只读预检和历史样本回放；正式合并使用**转组织之后的 GitHub 原生 Merge Queue**，不自建合并队列。
@@ -212,5 +214,4 @@ python -m unittest discover -s tests -p test_pr_review_observer.py -v
 ```
 
 此卡不启用 Actions、不改主线保护，也不包含协作者附件的源码、日志或签名；
-原型单独验证后，再把它接入受保护的判定链。游戏规划 PR（包括 #44 与 #207）
-继续沿用原分支和现有规则；本卡不写 `docs/product/` 或其他正在规划的共享文件。
+原型单独验证后，再把它接入受保护的判定链。本卡不改动游戏规划文档或其他共享文件。
