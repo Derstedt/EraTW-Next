@@ -711,6 +711,7 @@ def _ref_arguments(caller: Unit, target: Unit, call: TextMethod) -> bool:
 
 
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
+         writer_symbols: Symbols | None = None,
          sources: dict[str, bytes | None] | None = None,
          method_groups: dict[str, tuple[tuple[str, int], ...]] | None = None) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
@@ -745,7 +746,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # Both roles share the same vector. Include literal reads in the leaf
     # even if it follows its caller in the manifest. Ambiguity and missing
     # edges are still rejected by ordinary linking below.
-    writers = {(p, i): _writer_extent(u.ops, u.params) for p, i in ref_targets
+    # Recount the two borrows against the same package declarations as lower().
+    writers = {(p, i): _writer_extent(u.ops, u.params, symbols=writer_symbols) for p, i in ref_targets
                if not (u := files[p][i]).method and not u.issues}
     mixed = [files[p][i] for p, i in ref_targets if files[p][i].returns == 'int' and not files[p][i].issues]
     extents = {u.name: 1 + max(_ref_indices(u.ops), default=0) for u in mixed}
@@ -1410,7 +1412,7 @@ class Session:
                     files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             grants = {name: grants[name] for name in groups}
             groups = certify_methods(grants, files, sources)
-        linked = bind(files, package=package, sources=sources, method_groups=groups)
+        linked = bind(files, package=package, sources=sources, method_groups=groups, writer_symbols=symbols)
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}

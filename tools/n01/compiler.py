@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 63
-COMPILER = 'n01.74'
+IR_VERSION = 64
+COMPILER = 'n01.75'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -554,6 +554,21 @@ def _source_call_integer(item: str) -> int | None:
     if re.fullmatch(r'0(?:[xX][0-9a-fA-F]+|[bB][01]+)', item):
         return int(item, 0)
     return None
+
+
+def _decimal_guard(text: str, symbols: Symbols) -> str:
+    # ReadInt64 parses digits as decimal even with leading zeros. Restrict
+    # normalization to a complete equality, never another operand or a key.
+    match = re.fullmatch(r'([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([0-9]+)[ \t]*==[ \t]*([0-9]+)', text)
+    if not match or not symbols.headers_known or symbols.macro_names is None:
+        return text
+    bank, axis, value = match.groups()
+    if (bank not in ARRAYS or bank in symbols.reserved or bank in symbols.private
+            or bank in symbols.shared or bank in symbols.macro_names or bank in symbols.constant_keys
+            or bank.casefold() in symbols.methods):
+        return text
+    # Leave magnitude, array bounds and the live read to the ordinary parser.
+    return f"{bank}:{axis.lstrip('0') or '0'} == {value.lstrip('0') or '0'}"
 
 
 def _direct_call_value(item: str, symbols: Symbols) -> Operand:
@@ -1817,6 +1832,24 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
                              and name not in symbols.macro_names and name not in symbols.constant_keys
                              and name.casefold() not in symbols.methods for name in names)))
 
+    def root_cell(value):
+        if public_cell(value):
+            return True
+        if (type(value) is not Slot or len(value.indices) != 1 or symbols is None
+                or not symbols.native or not symbols.headers_known or symbols.macro_names is None):
+            return False
+        bank, (axis,) = value
+        # Session has checked declaration uniqueness across the package. A
+        # reservation alone is not a declaration or evidence of its length.
+        decl = symbols.shared.get(bank)
+        key = bank.upper()
+        return (decl is not None and decl.name == bank and decl.kind == 'int'
+                and not decl.chara and decl.second is None and decl.const_values is None
+                and type(axis) is int and 0 <= axis < decl.size <= 65536
+                and key in symbols.reserved and key not in symbols.private and bank not in banks
+                and key not in symbols.macro_names and key not in symbols.constant_keys
+                and bank.casefold() not in symbols.methods)
+
     def guard(value, *, compound=False):
         if type(value) is Slot:
             return integer_cell(value) or compound and public_cell(value, live_actor=True)
@@ -1870,8 +1903,8 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
                 if root_if and pair:
-                    if public_cell(v) or (type(v) is Expr and v.op in ('==', '!=') and len(v.args) == 2
-                                          and type(v.args[1]) is int and public_cell(v.args[0])):
+                    if root_cell(v) or (type(v) is Expr and v.op in ('==', '!=') and len(v.args) == 2
+                                        and type(v.args[1]) is int and root_cell(v.args[0])):
                         continue
                 # SIF is represented as IF / one write / END, including in drafts.
                 compound = (root_if and index + 2 < len(ops) and ops[index + 1].kind == 'text-store'
@@ -2124,6 +2157,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     pure_body = True
     style_slots: set[str] = set()
+    # Unit-local IR name -> declaration spelling. Symbols.private alone
+    # cannot distinguish static storage from a DYNAMIC frame.
+    price_limits: dict[str, str] = {}
     method: Span | None = None
     returns = None
     units: list[Unit] = []
@@ -2592,6 +2628,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         symbols.const_int.clear()
         symbols.private_parameters = ()
         style_slots.clear()
+        price_limits.clear()
         private.clear()
         single = None
         blocks.clear()
@@ -2731,6 +2768,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     numbers.append(number)
             symbols.private[bank] = size
             private.append(Private(spelling, size, dynamic, at, tuple(numbers), const))
+            if (symbols.native and not dynamic and not const and bank not in SYSTEM_VARIABLES | PRIVATE_RESERVED | HOST_FUNCTIONS
+                    and dim[2].casefold().upper() not in SYSTEM_VARIABLES | PRIVATE_RESERVED | HOST_FUNCTIONS):
+                price_limits[spelling] = dim[2]
             if const:
                 symbols.const_int.add(bank)
             if (size == 1 and not dynamic and bank not in SYSTEM_VARIABLES | BUILTINS
@@ -3067,8 +3107,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 cond = Slot('FLAG', (aliases[arg],))
             else:
                 try:
+                    if symbols.native and not author and '==' in arg and '0' in arg:
+                        arg = _decimal_guard(arg, symbols)
                     if key == 'SIF' or author and key == 'IF':
-                        cond = price_read(arg, symbols, comparison=True, author=author)
+                        cond = price_read(arg, symbols, comparison=True, author=author, private_limits=price_limits)
                     else:
                         cond = expression(arg, symbols, author_condition=author)
                 except Unsupported as exc:

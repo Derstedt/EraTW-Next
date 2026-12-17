@@ -1866,7 +1866,8 @@ def _price_comparison(text: str, value: Expr, axis, fixed: int | None, symbols: 
     return spelling in (canonical, canonical[1:-1])
 
 
-def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = False) -> Operand:
+def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = False,
+               private_limits: dict[str, str] | None = None) -> Operand:
     # The caller has proved MONEY:0 += or SIF (an IF in the canonical draft).
     # Only grant the table while parsing the complete, side-effect-free operand.
     price = symbols.native and 'ITEMPRICE' in text.upper()
@@ -1877,6 +1878,22 @@ def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = 
         case Expr('>', (_PriceSlot(indices=(axis,)), _PriceSlot(indices=(int(fixed),)))) if comparison:
             if _price_comparison(text, value, axis, fixed, symbols):
                 return value
+        case Expr('>', (_PriceSlot(indices=('LOCAL',)), Slot() as limit)) if (
+                comparison and private_limits and limit.bank in private_limits):
+            # A private threshold is not an index capability. Keep the original
+            # Slot in the IR and check its declaration before matching spelling.
+            key = limit.bank.upper()
+            size = symbols.private.get(key)
+            if (_price_cell(limit, symbols) and type(size) is int and limit.indices[0] < size
+                    and key not in symbols.private_text and key not in symbols.const_int
+                    and symbols.macro_names is not None and key not in symbols.macro_names
+                    and key not in symbols.constant_keys and limit.bank.casefold() not in symbols.methods
+                    and not any(name.casefold() == limit.bank.casefold() for name in symbols.shared)):
+                # Ordinary private names are normalized in the IR; compare the
+                # source against the exact declaration, not a folded alias.
+                spelled = Expr('>', (value.args[0], Slot(private_limits[limit.bank], limit.indices)))
+                if _price_comparison(text, spelled, 'LOCAL', None, symbols):
+                    return value
         case Expr('<' | '>', (_PriceSlot(indices=(str(axis),)), threshold)) if comparison:
             if ((type(threshold) is int or type(threshold) is Slot and _live_price_axis(Index(threshold), symbols))
                     and _price_comparison(text, value, axis, None, symbols)):

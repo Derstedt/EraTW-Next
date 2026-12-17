@@ -375,8 +375,19 @@ internal sealed partial class ErbLoader
         else
         {
             Typed(limit, "Slot", "bank", "indices");
-            CheckLivePriceAxis(limit.GetProperty("bank"));
             Number(Items(limit.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+            string bank = Id(limit.GetProperty("bank"));
+            if (!less && axis.ValueEquals("LOCAL") && privateNames.Contains(bank))
+            {
+                // Assemble installed this label's private names. Slot checks
+                // the actual length. Bind once, never sample the threshold here.
+                var threshold = Slot(limit);
+                Require(!sharedNames.Contains(bank) && PriceCell(threshold)
+                        && threshold.Identifier is UserDefinedVariableToken { IsPrivate: true, IsStatic: true, IsConst: false },
+                        "private price threshold");
+                return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater, price, threshold);
+            }
+            CheckLivePriceAxis(limit.GetProperty("bank"));
         }
         return OperatorMethodManager.ReduceBinaryTerm(less ? OperatorCode.Less : OperatorCode.Greater,
             price, Integer(limit));
@@ -745,6 +756,20 @@ internal sealed partial class ErbLoader
             Number(axes[^1], limit - 1);
             return true;
         }
+        bool RootCell(J x)
+        {
+            if (PublicCell(x)) return true;
+            if (x.ValueKind != JsonValueKind.Object || !x.GetProperty("type").ValueEquals("Slot")
+                || !sharedNames.Contains(Id(x.GetProperty("bank")))) return false;
+            // DeclareShared seals the identity and length; Slot checks exact
+            // spelling and bounds without reading the cell. Only IF evaluates it.
+            Require(Items(x.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
+                    "writer shared axis");
+            Require(Slot(x).Identifier is UserDefinedVariableToken { IsStatic: true, IsInteger: true,
+                    IsArray1D: true, IsCharacterData: false, IsPrivate: false, IsReference: false,
+                    IsConst: false, IsCalc: false, IsForbid: false }, "writer shared integer");
+            return true;
+        }
         void Guard(J x, bool compound)
         {
             void Scalar(J item)
@@ -810,12 +835,12 @@ internal sealed partial class ErbLoader
                 bool compound = false;
                 if (rootIf)
                 {
-                    if (pair && PublicCell(v)) continue;
+                    if (pair && RootCell(v)) continue;
                     if (v.GetProperty("type").ValueEquals("Expr") && v.GetProperty("args").GetArrayLength() == 2)
                     {
                         J args = v.GetProperty("args");
                         string guardOp = Text(v.GetProperty("op"));
-                        if (pair && guardOp is ("==" or "!=") && args[1].ValueKind == JsonValueKind.Number && PublicCell(args[0]))
+                        if (pair && guardOp is ("==" or "!=") && args[1].ValueKind == JsonValueKind.Number && RootCell(args[0]))
                         {
                             Typed(v, "Expr", "op", "args");
                             args[1].GetInt64();
