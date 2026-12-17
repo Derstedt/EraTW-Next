@@ -20,9 +20,9 @@ from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
-                       _ref_guard, lower)
+                       _ref_guard, _writer_extent, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (BareFirst, BareSlot, BareTextSlot, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
+from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
@@ -204,6 +204,7 @@ class Build:
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'debug-if': '调试开始', 'debug-end': '调试结束', 'catch': '捕获', 'end-catch': '结束捕获',
+                  'quit': '退出游戏',
                   'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
@@ -330,6 +331,8 @@ class Build:
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, TextStore):
                     lines.append('赋值 ' + value.render(append=op.kind == 'append-text'))
+                elif op.kind == 'timed-wait':
+                    lines.append(f'限时等候 {value[0]}, {value[1]}')
                 elif op.kind == 'times':
                     dest, factor = value
                     # The factor is the source decimal token, not a binary float.
@@ -364,10 +367,17 @@ class Build:
         text = '\n'.join(lines) + '\n'
         check = lower(text.encode(), author=True, aliases=dict(self.profile.aliases), symbols=self.symbols)
 
+        def operand(v):
+            # lower() only has lexical evidence, not the linked callee. A bare
+            # actual must round-trip as such; an explicit :0 must not compare equal.
+            if type(v) is Call and type(v.args) is BareFirst:
+                return Call(v.name, (BorrowedIntVector(v.args[0].bank), *v.args[1:]))
+            return v
+
         def semantics(units):
             return [(u.source_name, u.params, u.returns, u.local_size, u.locals_size,
                      [(type(d), d._replace(at=None)) for d in u.private],
-                     [(op.kind, op.value) for op in u.ops]) for u in units]
+                     [(op.kind, operand(op.value)) for op in u.ops]) for u in units]
 
         if semantics(check) != semantics(group):
             raise ValueError('cannot round-trip draft')
@@ -501,7 +511,7 @@ def _explicit_methods(value, tails: dict[int, tuple]):
     """Rewrite only linked IR. Walk children first so outer calls keep completed inner arguments."""
     if isinstance(value, Call) and id(value) in tails:
         text_positions, _, holes = tails[id(value)]
-        args = (holes[i] if arg is None else _explicit_methods(arg, tails)
+        args = (holes[i] if i in holes else _explicit_methods(arg, tails)
                 for i, arg in enumerate(value.args))
         return Call(value.name, tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
                                       for i, arg in enumerate(args)))
@@ -713,6 +723,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # Both roles share the same vector. Include literal reads in the leaf
     # even if it follows its caller in the manifest. Ambiguity and missing
     # edges are still rejected by ordinary linking below.
+    writers = {(p, i): _writer_extent(u.ops, u.params) for p, i in ref_targets
+               if not (u := files[p][i]).method and not u.issues}
     mixed = [files[p][i] for p, i in ref_targets if files[p][i].returns == 'int' and not files[p][i].issues]
     extents = {u.name: 1 + max(_ref_indices(u.ops), default=0) for u in mixed}
     for unit in mixed:
@@ -958,6 +970,19 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (op.kind == 'character-update' and op.value.operator == '|='
                               and op.value.dest.bank != 'STAIN' and (dest, index) in ref_targets):
                             fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
+                        elif (dest, index) in writers:
+                            # Only the owner can lend its static vector, never a cell or a forwarded REF.
+                            size = writers[dest, index]
+                            if (not package or package.opaque or package.labels[call.name] != 1 or not size
+                                    or loc in ref_targets or op.kind != 'call' or op.exact_target is not None
+                                    or call is not op.value or type(call) is not Call or type(call.args) is not BareFirst
+                                    or len(call.args) != len(target.params) or type(call.args[0]) is not Slot
+                                    or call.args[0].indices != (0,) or any(type(a) is not int for a in call.args[1:])
+                                    or not any(type(d) is Private and d.name == call.args[0].bank and not d.const
+                                               and not d.dynamic and d.size >= size for d in unit.private)):
+                                fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
+                            else:
+                                tails[id(call)] = set(), (), {0: BorrowedIntVector(call.args[0].bank)}
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.
@@ -1023,7 +1048,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     # Consume source evidence only after signature validation.
                                     # By-value calls keep their normal cell-zero slot and draft.
                                     fixed = holes
-                                    if bare and target.params[0].default is None:
+                                    if method and bare and target.params[0].default is None:
                                         fixed = {**holes, 0: BareTextSlot(*call.args[0])}
                                     tails[id(call)] = text_positions, defaults, fixed
                             except Invalid as exc:

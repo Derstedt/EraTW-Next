@@ -32,6 +32,21 @@ internal sealed partial class ErbLoader
         Require(!method || raw.Length == label.Arg.Length, "method arity");
         bool byRef = ReferenceMethod(label);
         bool mixed = byRef && result == EraType.Integer;
+        if (byRef && !method)
+        {
+            Require(Nil(exact) && raw.Length == label.Arg.Length, "writer arity");
+            Typed(raw[0], "BorrowedIntVector", "bank");
+            string bank = Id(raw[0].GetProperty("bank"));
+            var head = Variable(bank, new IOperandTerm[] { new SingleTerm(0) }, false);
+            var owner = parentProcess.scaningLine as FunctionLabelLine;
+            Require(owner != null && !ReferenceMethod(owner) && !sharedNames.Contains(bank)
+                    && head.Identifier is UserDefinedVariableToken { IsInteger: true, IsArray1D: true, IsStatic: true,
+                        IsPrivate: true, IsCharacterData: false, IsReference: false, IsConst: false, IsCalc: false }
+                    && head.Identifier == owner.GetPrivateVariable(Config.ICVariable ? bank.ToUpper() : bank)
+                    && head.Identifier.GetLength() >= referenceExtents[label], "writer vector");
+            if (raw.Length == 1) return (label, new IOperandTerm[] { head });
+            return (label, new IOperandTerm[] { head, new SingleTerm(raw[1].GetInt64()) });
+        }
         Require(!byRef || mixed || directCallF && result == EraType.String, "reference dispatch");
         var args = new IOperandTerm[raw.Length];
         for (int i = 0; i < args.Length; ++i)
@@ -55,6 +70,7 @@ internal sealed partial class ErbLoader
     {
         var (label, args) = Bind(value, EraType.Void, exact);
         // Do not rely on CompatiFuncArgOptional or TRY's surplus-argument policy.
+        if (ReferenceMethod(label)) Require(kind == "call", "static writer call");
         if (PlayerProcedure(label))
             Require(kind == "call" && Nil(exact) && args.Length == 1, "static PLAYER call");
         return new SpCallArgment(new SingleTerm(label.LabelName), Array.Empty<IOperandTerm>(), args)
@@ -138,6 +154,7 @@ internal sealed partial class ErbLoader
                 throw new CodeEE("N01 CALLFORM: unknown package procedure");
             if (target != null)
             {
+                if (!target.IsMethod && ReferenceMethod(target)) throw new CodeEE("N01 FORM: REF requires static CALL");
                 if (PlayerProcedure(target)) throw new CodeEE("N01 FORM: PLAYER requires static CALL");
                 // Zero-argument TRY previously delegated all other cases to the host.
                 if (!required && !jumping && args.Length == 0) return name;
@@ -542,6 +559,42 @@ internal sealed partial class ErbLoader
         }
     }
 
+    // Seal every writer before assembling any caller. Neither axes nor values can call out.
+    private static int WriterExtent(J unit)
+    {
+        var parameters = unit.GetProperty("params");
+        string Bank(int i) => Id(parameters[i].GetProperty("dest").GetProperty("bank"));
+        string vector = Bank(0);
+        int extent = 2;
+        void Cell(J x, bool destination)
+        {
+            Typed(x, "Slot", "bank", "indices");
+            int axis = Number(Items(x.GetProperty("indices"), 1, 1)[0], 999999);
+            string bank = Id(x.GetProperty("bank"));
+            if (bank == vector) extent = Math.Max(extent, axis + 1);
+            else Require(!destination && parameters.GetArrayLength() == 2 && bank == Bank(1) && axis == 0, "writer scalar");
+        }
+        void Read(J x)
+        {
+            if (x.ValueKind == JsonValueKind.Number) x.GetInt64();
+            else Cell(x, false);
+        }
+        var ops = Items(unit.GetProperty("ops"), 1000000, 1);
+        for (int i = 0; i < ops.Length; ++i)
+        {
+            string kind = Text(ops[i].GetProperty("kind"));
+            J v = ops[i].GetProperty("value");
+            if (i > 0 && i == ops.Length - 1 && kind == "return") { Read(v); continue; }
+            Require(kind == "store", "writer body");
+            Typed(v, "Store", "dest", "operator", "value");
+            Cell(v.GetProperty("dest"), true);
+            string op = Text(v.GetProperty("operator"));
+            if (op == "=") Read(v.GetProperty("value"));
+            else Require(op is "+=" or "-=" && v.GetProperty("value").GetInt64() >= 0, "writer delta");
+        }
+        return extent;
+    }
+
     // Each reader has exactly two conditions targeting the same remover and counter.
     private int CheckMixedBody(J unit, bool leaf)
     {
@@ -672,8 +725,9 @@ internal sealed partial class ErbLoader
         privateNames = unit.GetProperty("private").EnumerateArray()
             .Select(d => Id(d.GetProperty("name"))).ToHashSet(StringComparer.Ordinal);
         J[] ops = Items(unit.GetProperty("ops"), 1000000, 1);
+        bool writer = !label.IsMethod && ReferenceMethod(label);
         bool removalLeaf = label.Arg.Length == 3 && referenceExtents.ContainsKey(label);
-        if (ReferenceMethod(label) && label.MethodType == EraType.String) CheckReferenceBody(unit, ops);
+        if (!writer && ReferenceMethod(label) && label.MethodType == EraType.String) CheckReferenceBody(unit, ops);
         Dictionary<int, int?> pending = null;
         bool forbidForward = false, hasFor = false, legacyExit = false;
         bool extendedRestart = false, hasDebugSif = false;
@@ -785,6 +839,11 @@ internal sealed partial class ErbLoader
                 case "default-pause-line": Emit("PRINTFORMDW", new ExpressionArgument(Form(v))); break;
                 case "input-int": case "input-text":
                     Require(Nil(v)); Emit(kind == "input-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null)); break;
+                case "quit": Emit("QUIT"); break;
+                case "timed-wait":
+                    var timedWait = Items(v, 2, 2);
+                    Emit("TWAIT", new SpSwapCharaArgument(new SingleTerm(Number(timedWait[0], int.MaxValue)),
+                        new SingleTerm(Number(timedWait[1], 1)))); break;
                 case "wait": Emit("WAIT"); break;
                 case "skip-display": Emit("SKIPDISP", new ExpressionArgument(Integer(v))); break;
                 case "redraw": Emit("REDRAW", new ExpressionArgument(Integer(v))); break;
@@ -949,6 +1008,19 @@ internal sealed partial class ErbLoader
                 case "power":
                     var power = Items(v, 3, 3);
                     Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;
+                case "store" when writer:
+                {
+                    // WriterExtent verified the destination and exact literal axis. Keep
+                    // the general Slot write gate closed; use the bound REF token itself.
+                    var cell = Slot(v.GetProperty("dest"));
+                    Require(cell.Identifier == label.Arg[0].Identifier, "writer identity");
+                    string update = Text(v.GetProperty("operator"));
+                    J rhs = v.GetProperty("value");
+                    Emit("SET", update == "=" ? new SpSetArgument(cell, Integer(rhs))
+                        : new SpSetArgument(cell, null) { IsConst = true, AddConst = true,
+                            ConstInt = update == "+=" ? rhs.GetInt64() : -rhs.GetInt64() });
+                    break;
+                }
                 case "store" when removalLeaf && index > 0 && ops[index - 1].GetProperty("kind").ValueEquals("remove-array"):
                     // Only the verified adjacent count[0] -= 1 writes through a REF.
                     // A failed removal never executes this instruction.

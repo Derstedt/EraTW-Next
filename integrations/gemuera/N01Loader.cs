@@ -336,8 +336,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.57"
-                        && root.GetProperty("ir").GetInt32() == 46, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.58"
+                        && root.GetProperty("ir").GetInt32() == 47, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -422,7 +422,9 @@ namespace MinorShift.Emuera.GameProc
                     for (int i = 0; i < labels.Length; ++i)
                     {
                         var candidate = labels[i];
-                        if (candidate.MethodType == EraType.Integer && candidate.Arg.Length == arity && ReferenceMethod(candidate))
+                        if (arity == 2 && !candidate.IsMethod && ReferenceMethod(candidate))
+                            referenceExtents.Add(candidate, WriterExtent(units[i]));
+                        if (candidate.IsMethod && candidate.MethodType == EraType.Integer && candidate.Arg.Length == arity && ReferenceMethod(candidate))
                             referenceExtents.Add(candidate, CheckMixedBody(units[i], arity == 3));
                     }
                 for (int i = 0; i < units.Length; ++i)
@@ -543,7 +545,8 @@ namespace MinorShift.Emuera.GameProc
                     Typed(d, "PrivateRef", "name", "text", "at");
                     // A private REF borrows the caller's array on entry. The declaration
                     // has rank one but no allocated cells or default element.
-                    Require(label.IsMethod && label.AddPrivateVariable(new UserDefinedVariableData {
+                    Require((label.IsMethod || (!label.IsSystem && !label.IsEvent && !d.GetProperty("text").GetBoolean()))
+                            && label.AddPrivateVariable(new UserDefinedVariableData {
                         Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = d.GetProperty("text").GetBoolean(),
                         Private = true, Static = false, Reference = true, Dimension = 1, Lengths = new int[1]
                     }), "reference declaration");
@@ -594,8 +597,13 @@ namespace MinorShift.Emuera.GameProc
                 }
             }
             privateNames.UnionWith(textScalar);
-            bool mixed = references.Count != 0 && label.MethodType == EraType.Integer;
-            if (mixed)
+            bool writer = references.Count != 0 && !label.IsMethod;
+            bool mixed = references.Count != 0 && label.IsMethod && label.MethodType == EraType.Integer;
+            if (writer)
+                Require(references.Count == 1 && parameters.Length is 1 or 2 && label.LocalLength == 0 && label.LocalsLength == 0
+                        && locals.Count == (parameters.Length == 2 && !parameters[1].GetProperty("dest").GetProperty("bank").ValueEquals("ARG") ? 2 : 1),
+                        "reference writer signature");
+            else if (mixed)
                 Require(parameters.Length is 2 or 3 && references.Count == parameters.Length - 1, "mixed reference arity");
             else
                 Require(references.Count == 0 || references.Count == parameters.Length && parameters.Length <= 17, "reference arity");
@@ -612,7 +620,10 @@ namespace MinorShift.Emuera.GameProc
                 int idx = Number(Items(dest.GetProperty("indices"), 1, 1)[0], 65535);
                 Require(seen.Add((bank, idx)), "duplicate parameter");
                 // Mixed signatures: (str[] REF, int) and (str[] REF, int, int[] REF).
-                if (references.Count != 0 && (!mixed || i != 1))
+                if (writer && i == 1)
+                    Require(idx == 0 && value.GetInt64() == 0 && (bank == "ARG" || privateNames.Contains(bank) && !textScalar.Contains(bank)),
+                            "reference writer scalar");
+                if (references.Count != 0 && (writer ? i == 0 : !mixed || i != 1))
                 {
                     Typed(dest, "Slot", "bank", "indices");
                     Require(references.Contains(bank) && idx == 0 && Nil(value), "reference parameter");

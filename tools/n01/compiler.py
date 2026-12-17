@@ -10,14 +10,14 @@ from typing import NamedTuple
 from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
-                    BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
+                    BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     _builtin, _quoted_end, _unquote, PaddedText, price_read,
                     TEXT_BANKS, TextStore, Unsupported, stable_index,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 46
-COMPILER = 'n01.57'
+IR_VERSION = 47
+COMPILER = 'n01.58'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -153,6 +153,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '私有字符串': '#DIMS',
           '占位': 'PLACEHOLDER', '前跳': 'FORWARD', '执行方法': 'CALLF', '清空整列': 'CLEAR_TEXT', '恢复字色': 'RESETCOLOR',
           '局部容量': '#LOCALSIZE', '局部字符串容量': '#LOCALSSIZE', '设置字体': 'SETFONT',
+          '限时等候': 'TWAIT', '退出游戏': 'QUIT',
           '输出字符串': 'PRINTS', '输出字符串行': 'PRINTSL', '输出字符串等待': 'PRINTSW',
           '逐项输出': 'PRINTV', '逐项输出行': 'PRINTVL', '逐项输出等待': 'PRINTVW',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
@@ -536,11 +537,16 @@ def _print_values(arg: str, symbols: Symbols) -> tuple[Operand, ...]:
     # comma or EOL. In particular, semicolons and trailing spaces are data.
     values: list[Operand] = []
     pos = 0
+    boundary = True
     while pos < len(arg):
         if arg[pos] in ' \t\u3000':
             pos += 1
             continue
         if arg[pos] == ';':
+            # Only between operands. Apostrophe strings retain semicolons.
+            if boundary and arg.startswith(';!;', pos):
+                pos += 3
+                continue
             if arg.startswith((';#;', ';!;'), pos):
                 raise Unsupported('conditional-comment')
             break
@@ -575,7 +581,8 @@ def _print_values(arg: str, symbols: Symbols) -> tuple[Operand, ...]:
                 raise Invalid('argument-boundary')
             values.append(call_value(arg[start:pos].rstrip(' \t\u3000'), symbols))
         # ReduceArguments consumes one final separator, never an interior hole.
-        if pos < len(arg) and arg[pos] == ',':
+        boundary = pos < len(arg) and arg[pos] == ','
+        if boundary:
             pos += 1
     if not values:
         raise Invalid('arity')
@@ -697,19 +704,26 @@ def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | Non
     labels: dict[str, tuple[int, int]] = {}
     folded = set()
     jumps: dict[int, int] = {}
-    for_depth = 0
+    loops = []
     for i, op in enumerate(ops):
         kind = op.kind
-        if native and kind == 'for':
-            for_depth += 1
+        if kind in CATCH_OPS:
+            return None
+        if native and kind in LOOPS:
+            loops.append(kind)
             continue
-        if kind == 'next' and for_depth:
-            for_depth -= 1
+        if loops:
+            # No endpoint can split an original loop; BREAK/CONTINUE bind
+            # to that loop, never the synthetic DO surrounding it.
+            if kind in ('local-label', 'local-goto'):
+                return None
+            if kind in ('break', 'continue') and op.value != loops[-1]:
+                return None
+            if kind.upper() in LOOP_END and loops.pop() != LOOP_END[kind.upper()]:
+                return None
             continue
-        if for_depth and kind in ('local-label', 'local-goto'):
-            return None  # Neither endpoint may split a counted loop.
-        if kind in LOOPS or kind in ('break', 'continue') or kind in CATCH_OPS:
-            return None  # never capture an existing loop transfer
+        if kind in LOOPS or kind in ('break', 'continue'):
+            return None
         if kind in ('if', 'if-flag', 'select'):
             openings.append(i)
             arms.append(i)
@@ -734,7 +748,7 @@ def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | Non
             # not its destination, so both normal and retry paths stay nested.
             depth = 0 if arm == -1 else arms.index(arm) + 1
             jumps[start] = openings[depth] if depth < len(arms) else i
-    if for_depth or len(jumps) != len(labels):
+    if loops or len(jumps) != len(labels):
         return None
     result = []
     active = []
@@ -754,7 +768,47 @@ def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | Non
         while active and active[-1][1] == i:
             active.pop()
             result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
-    return None if active else result
+    if active:
+        return None
+    return _bounded_structure(result) if native else result
+
+
+def _retry_with_exit(ops: list[Op]) -> list[Op] | None:
+    """Only two root labels, with every edge between them."""
+    labels = [i for i, op in enumerate(ops) if op.kind == 'local-label']
+    if len(labels) != 2:
+        return None
+    start, end = labels
+    retry, done = ops[start].value, ops[end].value
+    if retry.upper() == done.upper() or retry.casefold() == done.casefold():
+        return None
+    depth = 0
+    used = set()
+    result = []
+    for i, op in enumerate(ops):
+        kind = op.kind
+        if kind in LOOPS or kind in CATCH_OPS or kind in ('break', 'continue'):
+            return None
+        if kind in ('if', 'if-flag', 'select'):
+            depth += 1
+        elif kind in ('end', 'end-select'):
+            depth -= 1
+        if kind == 'local-label':
+            if depth:
+                return None
+            # CONTINUE on DO tests LOOP 1; normal fallthrough must BREAK first.
+            if i == start:
+                result.append(Op('do', None, op.at))
+            else:
+                result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
+        elif kind == 'local-goto':
+            if not start < i < end or op.value not in (retry, done):
+                return None
+            used.add(op.value)
+            result.append(Op('continue' if op.value == retry else 'break', 'do', op.at))
+        else:
+            result.append(op)
+    return _bounded_structure(result) if used == {retry, done} else None
 
 
 def _forward_ops(ops: list[Op]) -> list[Op] | None:
@@ -913,13 +967,19 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
             result.append(op)
     result.append(Op('loop', 0, ops[label].at))
     result.extend(ops[stop:])
+    return _bounded_structure(result)
+
+
+def _bounded_structure(result: list[Op]) -> list[Op] | None:
+    if len(result) > 1_000_000:
+        return None
     depth = 0
     for op in result:
-        if op.kind in ('if', 'if-flag', 'select', 'do', 'for'):
+        if op.kind in ('if', 'if-flag', 'select') or op.kind in LOOPS:
             depth += 1
             if depth > 256:
                 return None
-        elif op.kind in ('end', 'end-select', 'loop', 'next'):
+        elif op.kind in ('end', 'end-select') or op.kind.upper() in LOOP_END:
             depth -= 1
     return result
 
@@ -1179,6 +1239,38 @@ def _ref_debug_body(ops: list[Op], private: list[Private | PrivateText | Private
     return True
 
 
+def _writer_extent(ops, params) -> int:
+    """A leaf writes only its borrowed integer vector. Zero means invalid body."""
+    bank = params[0].dest.bank
+    extent = 2  # Never infer a vector from a scalar declaration.
+
+    def cell(value):
+        nonlocal extent
+        if type(value) is not Slot or value.bank != bank or len(value.indices) != 1:
+            return False
+        axis, = value.indices
+        if type(axis) is not int or not 0 <= axis < 1_000_000:
+            return False
+        extent = max(extent, axis + 1)
+        return True
+
+    def read(value):
+        return (type(value) is int or cell(value)
+                or len(params) == 2 and type(value) is Slot and value == params[1].dest)
+
+    for index, op in enumerate(ops):
+        v = op.value
+        if op.kind == 'return' and index and index == len(ops) - 1 and read(v):
+            continue
+        if op.kind != 'store' or not cell(v.dest):
+            return 0
+        if v.operator == '=' and read(v.value):
+            continue
+        if v.operator not in ('+=', '-=') or type(v.value) is not int or v.value < 0:
+            return 0
+    return extent if ops else 0
+
+
 def _ref_guard(op: Op, params: tuple[Parameter, ...]) -> Method | None:
     """Only IF !predicate(TOINT(vector:index)), using the removal index itself."""
     test = op.value
@@ -1381,7 +1473,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     # Scope is file-local during compilation, and cleared at every header.
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
-                      private_parameters=()) if symbols is not None else Symbols()
+                      private_parameters=(), local_sizes={}) if symbols is not None else Symbols()
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     pure_body = True
     style_slots: set[str] = set()
@@ -1393,7 +1485,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     params: tuple[Parameter, ...] = ()
     pending: tuple[str, ...] = ()
     signature: tuple[_NativeParam, ...] = ()
-    lengths: dict[str, int] = {}
+    lengths = symbols.local_sizes
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -1432,7 +1524,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('signature', header, State.BLOCKED if author else State.LEGACY)
                 return
             if refs:
-                if returns == 'str':
+                if returns is None:
+                    valid = (name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
+                             and len(refs) == 1 and len(specs) in (1, 2)
+                             and specs[0][0] in refs and not refs[specs[0][0]].text
+                             and len(private) == len(names)
+                             and (len(specs) == 1 or (specs[1][1] == 0 and specs[1][2] in (None, 0)
+                                  and (specs[1][0] == 'ARG' or isinstance(declared.get(specs[1][0]), Private)))))
+                elif returns == 'str':
                     valid = len(refs) == len(specs)
                 else:
                     # Only (text REF, integer) -> (text REF, integer, integer REF).
@@ -1520,6 +1619,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     structured = _structure_retries(ops, native=symbols.native)
                     if structured is None and symbols.native:
                         structured = _structure_exit(ops)
+                        if structured is None:
+                            structured = _retry_with_exit(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -1548,8 +1649,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 reject('method-fallthrough', method)
         if not errors and any(isinstance(d, PrivateRef) for d in private):
-            if (not method or not params or lengths or not (
-                    returns == 'str' and all(p.default is None for p in params) and _ref_debug_body(ops, private)
+            if (not params or lengths or not (
+                    not method and returns is None and _writer_extent(ops, params)
+                    or returns == 'str' and all(p.default is None for p in params) and _ref_debug_body(ops, private)
                     or returns == 'int' and _ref_integer_body(ops, params, private))):
                 reject('ref-body', header)
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
@@ -1568,7 +1670,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         ops.clear()
         errors.clear()
 
-    def statement(line: str, at: Span, *, debug_call: bool = False) -> None:
+    def statement(line: str, at: Span, *, debug_statement: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
@@ -1704,7 +1806,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         bind_parameter()
         output = TEXT.get(key)
         if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'RETURN', 'WAIT', 'INPUT', 'INPUTS')
-                       or key in ('SAVEDATA', 'LOADDATA') or key in FORM_TRANSFERS or key in CATCH_FLOW
+                       or key in ('SAVEDATA', 'LOADDATA', 'QUIT', 'TWAIT') or key in FORM_TRANSFERS or key in CATCH_FLOW
                        or output in ('pause-line', 'default-pause-line')):
             raise Invalid('unsafe-method')
         top = blocks[-1] if blocks else None
@@ -1725,9 +1827,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not author and returns == 'int' and blocks and all(b.kind == 'if' for b in blocks):
                     blocks.append(Block('empty-debug', at))
                     return
-                # Only the guarded CALLF shorthand and its editable draft may
+                # Only the guarded CALLF/output shorthand and its editable draft may
                 # open a guard directly in an active, top-level SELECT arm.
-                if blocks and not ((debug_call or author) and len(blocks) == 1
+                if blocks and not ((debug_statement or author) and len(blocks) == 1
                                    and top.kind == 'select' and top.has_case):
                     raise Invalid('debug-boundary')
                 blocks.append(Block('debug', at))
@@ -2142,6 +2244,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op(key.lower(), BitWrite(dest, tuple(_bit_position(v, symbols) for v in fields)), at)
         elif key == 'RESETBGCOLOR' and not arg:
             op = Op('reset-background', None, at)
+        elif symbols.native and key == 'QUIT' and not arg:
+            op = Op('quit', None, at)
+        elif symbols.native and key == 'TWAIT':
+            fields = arguments(',' + arg)
+            if (len(fields) != 2 or not NUMBER.fullmatch(fields[0]) or int(fields[0]) > 2147483647
+                    or fields[1] not in ('0', '1')):
+                raise Invalid('timed-wait')
+            op = Op('timed-wait', (int(fields[0]), int(fields[1])), at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
         elif key == 'RESETCOLOR' and not arg:
@@ -2310,8 +2420,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         raise Invalid('call-name')
                     direct = symbols.native and not author and key == 'CALL' and exact_target is None
                     parse_actual = _direct_call_value if direct else call_value
-                    args = tuple(parse_actual(item, symbols) if item else None
-                                 for item in arguments(arg[match.end():], holes=symbols.native))
+                    items = arguments(arg[match.end():], holes=symbols.native)
+                    args = tuple(parse_actual(item, symbols) if item else None for item in items)
+                    if (symbols.native and key == 'CALL' and exact_target is None and args
+                            and type(args[0]) is Slot and args[0].bank.upper() in symbols.private
+                            and NAME.fullmatch(items[0])):
+                        args = BareFirst(args)  # Retain spelling evidence until the target is known.
                     if not author and key in ('TRYCALL', 'TRYJUMP'):
                         # As for a constant TRYFORM, require an exact closed
                         # package target. Missing targets are not no-ops here.
@@ -2364,6 +2478,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     and (step and step[2] == '--' or assign and assign[2] == '-=' and assign[3].strip() == '1'
                          or not author and assign and (assign[2], assign[3].strip(' \t')) in (('+=', '-1'), ('-=', '(1)')))):
                 dest, operator, rhs = params[2].dest, '-=', 1
+            elif (not method and params and params[0].default is None
+                  and symbols.private.get(params[0].dest.bank.upper(), 0) is None
+                  and (step or assign)[1].partition(':')[0] == params[0].dest.bank):
+                # No general REF lvalue capability. finish seals the entire writer body.
+                target = (step or assign)[1]
+                bank, _, axis = target.partition(':')
+                # ff3ce7e ReadInt64: leading zero is decimal, never octal. Only
+                # normalize a complete literal writer axis, never a computed term.
+                if not author and re.fullmatch(r'0[0-9]{1,18}', axis):
+                    target = bank + ':' + (axis.lstrip('0') or '0')
+                dest = slot(target, symbols)
+                operator, rhs = (step[2][0] + '=', 1) if step else (assign[2], expression(assign[3], symbols))
             elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
@@ -2487,22 +2613,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     reject(str(exc), at)
                 continue
         if not author:
-            # A complete debug-only CALLF is a guarded statement, not a comment.
-            # Reuse the existing block checks and keep the original byte span.
-            if (symbols.native and name and not skip and not data_block and not single
-                    and not transfer and line.startswith(';#;')
-                    and re.match(r';#;[ \t]*CALLF[ \t]+', line, re.I | re.ASCII)
-                    and ';' not in line[3:] and '[[' not in line):
-                pure_body = False
-                try:
-                    statement('[IF_DEBUG]', at, debug_call=True)
+            # SkipWhiteSpace at the command head is not part of the raw argument.
+            if (symbols.native and name and not skip and not data_block and at.line == number
+                    and line.startswith((';#;', ';!;')) and '[[' not in line):
+                body = line[3:].lstrip(' \t')
+                word = re.split(r'[ \t]', body, maxsplit=1)[0]
+                head = word.upper() if word.isascii() else ''
+                printing = head in TEXT or head in FORM_OUTPUT or head in RAW_OUTPUT or head in VALUE_OUTPUT
+                if line.startswith(';!;'):
+                    if printing or head in ('IF', 'SIF', 'ELSEIF', 'ELSE', 'ENDIF', 'RETURN', 'GOTO'):
+                        line = body
+                elif not single and not transfer and (printing or head == 'CALLF' and ';' not in body):
+                    pure_body = False
                     try:
-                        statement(line[3:].strip(' \t'), at)
-                    finally:
-                        statement('[ENDIF]', at)
-                except (Invalid, Unsupported) as exc:
-                    reject(str(exc), at)
-                continue
+                        statement('[IF_DEBUG]', at, debug_statement=True)
+                        try:
+                            statement(body if printing else body.rstrip(' \t'), at)
+                        finally:
+                            statement('[ENDIF]', at)
+                    except (Invalid, Unsupported) as exc:
+                        reject(str(exc), at)
+                    continue
             # The candidate preserves everything after the first raw PRINT separator.
             if '[[' in line:
                 # ReadEnabledLine drops a complete comment before SKIP or DATA
@@ -2530,7 +2661,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # The host consumes one command separator before lexing comments.
                 # A space before ';' has already served as that separator.
                 if (command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;', 'SAVEDATA;', 'LOADDATA;'))
-                        or symbols.native and command.startswith(('CASEELSE;', 'ENDSELECT;'))):
+                        or symbols.native and command.startswith(('CASEELSE;', 'ENDSELECT;', 'QUIT;', 'TWAIT;'))):
                     line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''

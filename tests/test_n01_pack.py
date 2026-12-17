@@ -291,6 +291,34 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(src, profile=profile)
 
+    def test_static_integer_ref_writer(self):
+        entry = self.root / 'stamp.erb'
+        profile = Profile.native_rules()
+        script = ('@SYSTEM_TITLE\n#DIM Cells,3\nCALL Stamp,Cells,3\nRETURN Cells:1\n'
+                  '@Stamp(LineBuf,MarkKey)\n#DIM REF LineBuf,0\n#DIM MarkKey\n'
+                  'LineBuf:01 = MarkKey\nLineBuf:1++\nLineBuf = LineBuf:2\nRETURN LineBuf:1')
+
+        def packet(text):
+            entry.write_bytes(text.encode())
+            return json.loads(compile_pack(self.root, profile=profile))['units']
+
+        caller, writer = packet(script)
+        self.assertEqual(caller['ops'][0]['value']['args'], [dict(type='BorrowedIntVector', bank='CELLS'), 3])
+        self.assertIsNone(writer['params'][0]['default'])
+        self.assertEqual(writer['ops'][0]['value']['dest']['indices'], [1])
+        self.assertEqual([o['kind'] for o in writer['ops']], ['store'] * 3 + ['return'])
+        packet(script.replace('#DIM MarkKey\n', '').replace('MarkKey', 'ARG'))
+        single = script.replace('#DIM MarkKey\n', '').replace(',MarkKey', '').replace('MarkKey', '3')
+        packet(single.replace('Stamp,Cells,3', 'Stamp,Cells'))
+        for old, new in (('Cells,3\nCALL', 'Cells,2\nCALL'), ('Stamp,Cells', 'Stamp,Cells:0'),
+                         ('Stamp,Cells', 'Stamp,FLAG'), ('CALL Stamp', 'JUMP Stamp'),
+                         ('LineBuf:01', 'LineBuf:03'), ('CALL Stamp', 'TRYCALLFORM Sta%ARGS%'),
+                         ('#DIM Cells', '#DIM DYNAMIC Cells'), ('LineBuf:1++', 'LineBuf:ARG++'),
+                         ('LineBuf:1++', 'CALL Stamp,LineBuf,3'), ('= MarkKey', '= RAND:2'),
+                         ('Stamp,Cells,3', 'Stamp,Cells,RAND:2')):
+            with self.assertRaises(ValueError, msg=new):
+                packet(script.replace(old, new))
+
     def test_static_player_procedure(self):
         entry = self.root / 'turn.erb'
         profile = Profile.native_rules()
@@ -450,6 +478,47 @@ RETURNF ARG'''
         for bad in ('Front:0', 'Front:0 = ""'):
             self.assertTrue(lower(story.replace('TraceRow(Front,', f'TraceRow({bad},').encode(),
                                   author=True, aliases={}, symbols=build.symbols)[1].issues)
+
+    def test_ir47_local_array_bound(self):
+        entry = self.root / 'edge.erb'
+        profile = Profile.native_rules()
+        script = b'@SYSTEM_TITLE\n#LOCALSIZE 2\nIF ISSKIP() ^^ 1\nRETURN SUMARRAY(LOCAL,0,2)\nENDIF\nRETURN 0'
+        entry.write_bytes(script)
+        ops = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops']
+        self.assertEqual(ops[0]['value']['op'], '^^')
+        self.assertEqual(ops[1]['value']['args'][-1], 2)
+        entry.write_bytes(script.replace(b',0,2)', b',0,3)'))
+        with self.assertRaisesRegex(ValueError, 'builtin-arguments'):
+            compile_pack(self.root, profile=profile)
+
+    def test_ir47_conditional_output_and_local_retries(self):
+        profile = Profile.native_rules()
+        src, draft = self.root / 'src', self.root / 'draft'
+        src.mkdir()
+        draft.mkdir()
+        entry = src / 'gate.erb'
+        raw = (b'@SYSTEM_TITLE\n;#; PRINTFORML  trace;{RAND:2}  \n;!; PRINTVL ;!;1, ;!;2\nCALL Menu\nQUIT\n'
+               b'@Menu\n$Again\nTWAIT 10,0\nSIF ARG\nGOTO Done\nSIF LOCAL\nGOTO Again\n$Done\nRETURN 0\n'
+               b'@Cycle\n$Retry\nREPEAT 2\nCONTINUE\nREND\n;!; SIF ARG\nGOTO Retry\nRETURN 0')
+        entry.write_bytes(raw)
+        units = json.loads(compile_pack(src, profile=profile))['units']
+        start, menu, cycle = [u['ops'] for u in units]
+        self.assertEqual([o['kind'] for o in start], ['debug-if', 'format', 'newline', 'debug-end',
+                                                    'print-values-line', 'call', 'quit'])
+        self.assertEqual(start[1]['value']['fragments'][::2], [' trace;', '  '])
+        self.assertEqual(start[4]['value'], [1, 2])
+        self.assertEqual([o['kind'] for o in menu], ['do', 'timed-wait', 'if', 'break', 'end', 'if',
+                                                   'continue', 'end', 'break', 'loop', 'return'])
+        self.assertEqual([o['value'] for o in cycle if o['kind'] == 'continue'], ['repeat', 'do'])
+        (draft / 'gate.story').write_bytes(Session().build(src, profile).draft(entry.name).encode())
+        restored = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        for a, b in zip(units, restored, strict=True):
+            self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
+        for bad in (b'SIF ARG\n;#; PRINTL trace\nWAIT', b'PRINTV 1;!;2', b'QUIT;1', b'TWAIT 1,2',
+                    b'$Back\nREPEAT 2\nGOTO Back\nREND', b'$Back\nGOTO End\nGOTO Back\nIF ARG\n$End\nWAIT\nENDIF'):
+            entry.write_bytes(b'@SYSTEM_TITLE\n' + bad + b'\nRETURN 0')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(src, profile=profile)
 
     def test_n0140_print_values_and_debug_cases(self):
         source, draft = self.root / 'source', self.root / 'draft'
@@ -687,7 +756,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.57', 46))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.58', 47))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -920,7 +989,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.57', 46))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.58', 47))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1044,7 +1113,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.57', 46))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.58', 47))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1088,7 +1157,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.57', 46))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.58', 47))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1683,7 +1752,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.57', 46))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.58', 47))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

@@ -40,7 +40,7 @@ NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
 NAME = re.compile(r'[^\W\d]\w*')
 # From OperatorCode's priority mask; equal priority reduces left-to-right.
 LEVEL = {op: level for level, group in enumerate((
-    '&& ||', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
+    '&& || ^^ !& !|', '& | ^', '== !=', '< > <= >=', '<< >>', '+ -', '* / %'), 1) for op in group.split()}
 QUOTED = re.compile(r'"[^"\\\r\n]*"')
 _STRING = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*"')
 TOKEN = re.compile(_STRING.pattern + r'|\w+（\w+）|\w+|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|!&|!\||\^\^|[^ \t]')
@@ -164,9 +164,14 @@ class SharedTextSlot(Slot):
     __slots__ = ()
 
 
+@dataclass(frozen=True, slots=True)
+class BorrowedIntVector:
+    # Linked procedure actual. Never encode an element access as an array identity.
+    bank: str
+
+
 class BareFirst(tuple):
-    # Lexical evidence on the unlinked argument list only. The first operand
-    # is still an ordinary SharedTextSlot until a REF signature is proved.
+    # Lexical evidence only; the first slot remains by value until binding.
     __slots__ = ()
 
 
@@ -277,6 +282,7 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
+                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'})
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
@@ -285,7 +291,10 @@ _SIGNATURES = {
     'SQRT': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
-    'MESSKIP': ('',),
+    'CSVMARK': ('ii', 'iii'), 'CSVRELATION': ('ii', 'iii'), 'CSVEQUIP': ('ii', 'iii'), 'CSVJUEL': ('ii', 'iii'),
+    'CSVNAME': ('i', 'ii'), 'CSVNICKNAME': ('i', 'ii'), 'CSVMASTERNAME': ('i', 'ii'),
+    'TOLOWER': ('s',), 'TOHALF': ('s',), 'GETEXPLV': ('ii',),
+    'GETBGCOLOR': ('',), 'GETDEFBGCOLOR': ('',), 'GETFOCUSCOLOR': ('',), 'ISSKIP': ('',), 'MESSKIP': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
@@ -364,6 +373,34 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                  and (type(args[0]) is int or type(args[0]) is Slot
                       and all(type(i) is int for i in args[0].indices)
                       and symbols.private.get(args[0].bank.upper(), 0) is not None))
+    elif name == 'VARSIZE':
+        # Only exact, permanent 1D tokens. No local context, suffix search or axis policy.
+        if kinds not in ('s', 'si') or type(args[0]) is not Literal:
+            raise Invalid('builtin-arguments')
+        bank = args[0].text
+        valid = (symbols.headers_known and symbols.macro_names is not None
+                 and bank in _GETNUM_BANKS | {'ABLNAME', 'TALENTNAME', 'ITEMNAME', 'FLAGNAME', 'TFLAGNAME', 'CFLAGNAME'}
+                 and bank not in symbols.reserved and bank not in symbols.private and bank not in symbols.shared
+                 and bank not in symbols.macro_names and bank not in symbols.constants
+                 and bank.casefold() not in symbols.methods and (len(args) == 1 or args[1] == 0))
+    elif name == 'SUMARRAY':
+        # Keep a VariableTerm at cell zero. The host reads [start,end), defaulting end to length.
+        if (not symbols.headers_known or kinds not in ('i', 'ii', 'iii') or type(args[0]) is not Slot
+                or args[0].indices != (0,)):
+            raise Invalid('builtin-arguments')
+        bank = args[0].bank
+        if bank.upper() in symbols.private:
+            size = symbols.private[bank.upper()]
+            valid = type(size) is int and size > 0 and bank.upper() not in symbols.const_int
+        elif (decl := symbols.shared.get(bank)) is not None:
+            size = decl.size
+            valid = decl.kind == 'int' and not decl.chara and decl.second is None
+        else:
+            size = symbols.local_sizes.get('#LOCALSIZE', _HOST_ARRAY_LIMIT) if bank == 'LOCAL' else _HOST_ARRAY_LIMIT
+            valid = bank in ('FLAG', 'TFLAG', 'GLOBAL', 'ITEM', 'RESULT', 'LOCAL', 'ARG') and bank not in symbols.reserved
+        if valid:
+            for bound in args[1:]:
+                _check_builtin_bound(bound, size)
     elif name == 'SUMCARRAY':
         # Pass the live character head. GetArraySumChara walks axis 0 and
         # keeps the resolved column; the host supplies [0, CHARANUM).
@@ -433,7 +470,9 @@ class Parameter(NamedTuple):
 
 
 
-def render(value: Operand) -> str:
+def render(value: Operand | BorrowedIntVector) -> str:
+    if isinstance(value, BorrowedIntVector):
+        return value.bank
     if isinstance(value, int):
         return str(value)
     if isinstance(value, Literal):
@@ -975,6 +1014,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:
             operator = tokens[pos]
+            if operator in ('^^', '!&', '!|') and not (symbols and symbols.native):
+                raise Unsupported('trailing')
             pos += 1
             right = parse(LEVEL[operator] + 1)
             left_text, right_text = is_text(left), is_text(right)
@@ -1121,7 +1162,7 @@ class Counted(NamedTuple):
 
 class Call(NamedTuple):
     name: str
-    args: tuple[Operand | None, ...]
+    args: tuple[Operand | BorrowedIntVector | None, ...]
 
     def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
         """All caller reads precede callee writes. Keep omissions symbolic in drafts."""

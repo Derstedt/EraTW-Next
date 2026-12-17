@@ -212,11 +212,13 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 
 
 # Only Session may grant these names, after inspecting *all* frozen inputs.
-PURE_BUILTINS = frozenset('STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
+PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
                           'FINDCHARA CMATCH SUMCARRAY NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER SQRT MATCH '
                           'UNICODE SPRITEHEIGHT SPRITEWIDTH MESSKIP GETCONFIG GETCONFIGS '
+                          'CSVNAME CSVNICKNAME CSVMASTERNAME CSVMARK CSVRELATION CSVEQUIP CSVJUEL '
+                          'TOLOWER TOHALF GETEXPLV GETBGCOLOR GETDEFBGCOLOR GETFOCUSCOLOR ISSKIP '
                           'CSVABL CSVBASE CSVCFLAG CSVTALENT CSVCALLNAME EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL'.split())
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
@@ -473,6 +475,7 @@ class Symbols:
     macro_names: set[str] | None = None
     # Separate from names: never grant these keys to general expressions or forms.
     digit_columns: dict[tuple[str, str], Definition] = field(default_factory=dict)
+    local_sizes: dict[str, int] = field(default_factory=dict)  # Unit-scoped explicit #LOCAL(S)SIZE only.
 
     def constant(self, token: str) -> int | None:
         if self.headers_known and token in self.constants and token.upper() not in self.private:

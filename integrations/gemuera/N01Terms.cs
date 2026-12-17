@@ -232,14 +232,18 @@ namespace MinorShift.Emuera.GameProc
             "!=" => OperatorCode.NotEqual, "<" => OperatorCode.Less, ">" => OperatorCode.Greater,
             "<=" => OperatorCode.LessEqual, ">=" => OperatorCode.GreaterEqual, "&&" => OperatorCode.And,
             "||" => OperatorCode.Or, "&" => OperatorCode.BitAnd, "|" => OperatorCode.BitOr,
+            "^^" => OperatorCode.Xor, "!&" => OperatorCode.Nand, "!|" => OperatorCode.Nor,
             "^" => OperatorCode.BitXor, ">>" => OperatorCode.RightShift, "<<" => OperatorCode.LeftShift,
             _ => throw Reject("operator")
         };
 
         private static readonly string[] PureBuiltins = {
+            "VARSIZE", "SUMARRAY",
             "STRLENS", "STRFIND", "STRFINDU", "UNICODE", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
             "SPRITEHEIGHT", "SPRITEWIDTH", "MESSKIP", "GETCONFIG", "GETCONFIGS",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
+            "CSVNAME", "CSVNICKNAME", "CSVMASTERNAME", "CSVMARK", "CSVRELATION", "CSVEQUIP", "CSVJUEL",
+            "TOLOWER", "TOHALF", "GETEXPLV", "GETBGCOLOR", "GETDEFBGCOLOR", "GETFOCUSCOLOR", "ISSKIP",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
             "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVTALENT", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
             "FINDCHARA", "CMATCH", "SUMCARRAY", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
@@ -325,8 +329,22 @@ namespace MinorShift.Emuera.GameProc
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
             Require(name is not ("GETNUM" or "RAND") && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY" or "MESSKIP";
+            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY" or "MESSKIP"
+                or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "ISSKIP";
             var raw = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1);
+            if (name == "VARSIZE")
+            {
+                Require(raw.Length is 1 or 2, "varsize arity");
+                if (raw.Length == 2) Number(raw[1], 0);
+                Typed(raw[0], "Literal", "text");
+                string bank = Text(raw[0].GetProperty("text"));
+                Require(bank is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP"
+                    or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM"
+                    or "ABLNAME" or "TALENTNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME", "varsize bank");
+                var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
+                Require(token is { IsArray1D: true, IsForbid: false, IsPrivate: false, IsReference: false }
+                        && token.Code.ToString() == bank && !sharedNames.Contains(bank), "varsize identity");
+            }
             if (name is "GETCONFIG" or "GETCONFIGS")
             {
                 Require(raw.Length == 1, "layout arguments");
@@ -346,17 +364,20 @@ namespace MinorShift.Emuera.GameProc
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
-                "GETPALAMLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
+                "GETPALAMLV" or "GETEXPLV" or "POWER" or "GETBIT" => args.Length == 2 && args.All(a => a.IsInteger),
                 "CHKFONT" or "SPRITECREATED" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "ESCAPE" or "TOFULL" or "STRLENS"
+                    or "TOLOWER" or "TOHALF"
                     => args.Length == 1 && args[0].IsString,
                 "STRFINDU" => args.Length is 2 or 3 && args[0].IsString && args[1].IsString
                            && (args.Length == 2 || args[2].IsInteger),
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
                 "EXISTCSV" or "SQRT" or "UNICODE" => args.Length == 1 && args[0].IsInteger,
-                "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" or "CSVMARK" or "CSVRELATION" or "CSVEQUIP" or "CSVJUEL"
+                    => args.Length is 2 or 3 && args.All(a => a.IsInteger),
                 "CSVTALENT" => args.Length == 2 && args.All(a => a.IsInteger)
                     && args[0] is SingleTerm or VariableTerm { isAllConst: true, Identifier.IsReference: false },
-                "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
+                "CSVCALLNAME" or "CSVNAME" or "CSVNICKNAME" or "CSVMASTERNAME"
+                    => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
                 // Pass the live head, not its first value. Only FINDELEMENT admits named system banks.
                 "MATCH" or "FINDELEMENT" => args.Length >= 2 && args.Length <= (name == "MATCH" ? 4 : 5)
@@ -388,6 +409,18 @@ namespace MinorShift.Emuera.GameProc
                 _ => true
             }, "builtin arguments");
             if (name == "UNICODE") CheckBuiltinBound(raw[0], 0xffff);
+            if (name == "SUMARRAY")
+            {
+                Require(args.Length is >= 1 and <= 3 && args.All(a => a.IsInteger)
+                        && raw[0].GetProperty("type").ValueEquals("Slot") && args[0] is VariableTerm, "sumarray arguments");
+                Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], 0);
+                var token = ((VariableTerm)args[0]).Identifier;
+                string bank = Id(raw[0].GetProperty("bank"));
+                Require(token is { IsArray1D: true, IsCharacterData: false, IsReference: false, IsForbid: false, IsConst: false }
+                        && (token.IsPrivate || sharedNames.Contains(bank)
+                            || bank is "FLAG" or "TFLAG" or "GLOBAL" or "ITEM" or "RESULT" or "LOCAL" or "ARG"), "sumarray head");
+                for (int i = 1; i < raw.Length; ++i) CheckBuiltinBound(raw[i], token.GetLength());
+            }
             if (name is "MATCH" or "FINDELEMENT")
             {
                 Require(raw[0].GetProperty("type").ValueEquals("Slot"), "array head");
@@ -399,8 +432,11 @@ namespace MinorShift.Emuera.GameProc
             // The active registry also checks arity, types and array arguments. Do not fold or evaluate here.
             var term = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, args, false);
             Require(term is FunctionMethodTerm && (name switch {
+                "CSVNAME" or "CSVNICKNAME" or "CSVMASTERNAME" or "TOLOWER" or "TOHALF" => term.IsString,
+                "CSVMARK" or "CSVRELATION" or "CSVEQUIP" or "CSVJUEL" or "GETEXPLV"
+                    or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "ISSKIP" => term.IsInteger,
                 "UNICODE" or "GETCONFIGS" => term.IsString,
-                "GETCONFIG" or "MESSKIP" => term.IsInteger,
+                "VARSIZE" or "SUMARRAY" or "GETCONFIG" or "MESSKIP" => term.IsInteger,
                 "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" or "SUMCARRAY" or "CSVTALENT" => term.IsInteger,
                 _ => term.GetEraType() is EraType.Integer or EraType.String
             }), "builtin contract");
