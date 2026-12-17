@@ -617,6 +617,34 @@ class NativePackTests(unittest.TestCase):
                     compile_pack(self.root, profile=profile, drafts=path == story)
                 path.unlink()
 
+    def test_mastername_decimal_character_set(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'harbor.erb'
+        raw = (b'@SYSTEM_TITLE\nCALL Harbor,1\nRETURN 0\n@Harbor(ARG)\n'
+               b'MASTERNAME:0 = North;{ARG}\nSIF ITEMPRICE:ARG > ITEMPRICE:0\n'
+               b'MASTERNAME:1 = South\nRETURN 0')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        _, unit = json.loads(_pack(build))['units']
+        stores = [o for o in unit['ops'] if o['kind'] == 'text-store']
+        self.assertEqual([o['at'][0] for o in stores], [5, 7])
+        for actor, op in enumerate(stores):
+            self.assertEqual(op['value']['dest'], dict(type='Slot', bank='MASTERNAME', indices=[actor]))
+            line, start, end = op['at']
+            self.assertEqual(raw[start:end], raw.splitlines()[line - 1])
+        self.assertEqual(stores[0]['value']['value']['fragments'][0], 'North;')
+        guard, = (o for o in unit['ops'] if o['kind'] == 'if')
+        self.assertEqual(guard['value']['args'][0], dict(type='Slot', bank='ITEMPRICE', indices=['ARG']))
+        self.assertIn('MASTERNAME:0 = North;', build.draft(entry.name))
+        for bad in (b'MASTERNAME:2147483648 = North', b'MASTERNAME:ARG = North', b'MASTERNAME:0:0 = North',
+                    b'MASTERNAME = North', b'NAME:0 = North', b'MASTERNAME:0 += "x"',
+                    b'ITEMPRICE:ARG = 1', b'LOCAL = ITEMPRICE:ARG'):
+            entry.write_bytes(raw.replace(raw.splitlines()[4], bad))
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
     def test_local_price_private_threshold(self):
         from tools.n01.pack import _pack
 
@@ -922,6 +950,44 @@ class NativePackTests(unittest.TestCase):
                          ('Stamp,Cells,3', 'Stamp,Cells,RAND:2')):
             with self.assertRaises(ValueError, msg=new):
                 packet(script.replace(old, new))
+
+    def test_numbered_system_restart(self):
+        from tools.n01.compiler import lower
+        from tools.n01.pack import _pack
+        from tools.n01.symbols import Symbols
+
+        entry = self.root / 'relay.erb'
+        one = 'IF Lap < 2\nRESTART\nENDIF'
+        two = 'IF Lap > 0\n' + one + '\nENDIF'
+        parts = [f'@{name}\n#DIM DYNAMIC Lap\nLap += 1\n{body}\nRETURN 1'
+                 for name, body in [('COM7', one), ('COM_ABLE7', two), ('ABLUP7', two)]]
+        raw = ('@SYSTEM_TITLE\nRETURN 0\n' + '\n'.join(parts)).encode()
+        entry.write_bytes(raw)
+        build = Session().build(self.root, Profile.native_rules(), native=True)
+        units = json.loads(_pack(build))['units'][1:]
+        self.assertEqual([u['name'] for u in units], ['COM7', 'COM_ABLE7', 'ABLUP7'])
+        for unit in units:
+            self.assertFalse(unit['params'])
+            restart, = (o for o in unit['ops'] if o['kind'] == 'restart-procedure')
+            self.assertIsNone(restart['value'])
+            _, start, end = restart['at']
+            self.assertEqual(raw[start:end], b'RESTART')
+        draft = build.draft(entry.name)
+        self.assertEqual(draft.count('重启过程'), 3)
+        for before, after in [('COM7', 'SYSTEM_TITLE'), ('COM7', 'EVENTFIRST'), ('COM7', 'COM7(ARG)'),
+                              (one, 'RESTART'), (one, 'SELECTCASE Lap\nCASE 1\nRESTART\nENDSELECT'),
+                              ('RESTART', 'RESTART 1'), ('RETURN 1', 'REPEAT 1\nREND\nRETURN 1'),
+                              ('RETURN 1', 'TRYCALL Bell\nRETURN 1'), ('RETURN 1', 'DEBUGPRINTL test\nRETURN 1'),
+                              ('RETURN 1', 'SIF Lap\nGOTO Exit\n$Exit\nRETURN 1'),
+                              ('#DIM DYNAMIC Lap', '#DIM REF Link\n#DIM DYNAMIC Lap'),
+                              ('#DIM DYNAMIC Lap', '#FUNCTION\n#DIM DYNAMIC Lap')]:
+            rejected, = lower(parts[0].replace(before, after).encode(), author=False,
+                              symbols=Symbols(native=True), aliases={})
+            self.assertTrue(rejected.issues, after)
+        for bad in ('场景 COM7\n重启过程', draft.replace('重启过程', '重启过程 1', 1),
+                    draft.replace('场景 COM7', '场景 COM7(ARG:0 = 0)', 1)):
+            self.assertTrue(any(u.issues for u in lower(bad.encode(), author=True,
+                                                       symbols=Symbols(native=True), aliases={})))
 
     def test_static_player_procedure(self):
         entry = self.root / 'turn.erb'
@@ -1450,7 +1516,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.76', 65))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.77', 66))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -1770,7 +1836,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.76', 65))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.77', 66))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1941,7 +2007,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.76', 65))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.77', 66))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1985,7 +2051,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.76', 65))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.77', 66))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -2612,7 +2678,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.76', 65))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.77', 66))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

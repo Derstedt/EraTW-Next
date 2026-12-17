@@ -703,6 +703,13 @@ def _const_vector_axis(axis, symbols: Symbols) -> bool:
     return live
 
 
+def direct_int_cell(value, symbols: Symbols) -> bool:
+    # Only an already resolved integer read. No computed axis or REF borrow.
+    return (type(value) is Slot and not is_text(value) and len(value.indices) == 1
+            and type(value.indices[0]) is int and 0 <= value.indices[0] <= 2147483647
+            and symbols.private.get(value.bank.upper(), 0) is not None)
+
+
 def _range_extreme(value, name: str, op: str) -> bool:
     # MIN(cell, cell - cell) / MAX(cell, cell + cell). Only direct integer
     # reads: a computed axis could hide a call, draw or negative literal.
@@ -921,7 +928,8 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
-               call_head: bool = False, format_field: bool = False) -> Operand | Format:
+               call_head: bool = False, format_field: bool = False,
+               return_root: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
@@ -1038,6 +1046,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     len(subs) == 1 and (isinstance(subs[0], Index) or NAME.fullmatch(subs[0]))):
                 if symbols.compati_rand is not False or key in symbols.reserved:
                     raise Unsupported('random-policy')
+                root_range = return_root and pos == 1 and not subs
                 low = None
                 if not subs:
                     pos += 1
@@ -1069,7 +1078,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         and type(limit.args[1]) is int and limit.args[1] >= 0):
                     raise Invalid('random-bound')
                 if isinstance(low, Slot) and not (type(limit) is Slot and stable_index(limit)):
-                    raise Invalid('random-bound')
+                    # Only an entire integer RETURNF. Keep the live upper sum;
+                    # RandMethod checks max > min after both reads, not at import.
+                    if not (root_range and not tokens[pos] and symbols.headers_known
+                            and direct_int_cell(low, symbols) and type(limit) is Expr
+                            and limit.op == '+' and len(limit.args) == 2
+                            and direct_int_cell(limit.args[0], symbols)
+                            and type(limit.args[1]) is int and limit.args[1] >= 0):
+                        raise Invalid('random-bound')
                 if is_text(limit) or (isinstance(limit, int) and limit <= (low or 0)) or (
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')

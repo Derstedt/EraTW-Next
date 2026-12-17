@@ -11,13 +11,13 @@ from .symbols import BUILTINS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PU
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
-                    _builtin, _quoted_end, _unquote, PaddedText, price_read,
+                    _builtin, _const_vector_axis, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
                     TEXT_BANKS, TextStore, Unsupported, stable_index, tcvar_text_destination,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 65
-COMPILER = 'n01.76'
+IR_VERSION = 66
+COMPILER = 'n01.77'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -731,6 +731,16 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     elif type(step) is not int or not 0 < abs(step) < 2**63:
         raise Unsupported('for-step')
     return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), step)
+
+
+def _foreground_choice(value: Choice, symbols: Symbols) -> bool:
+    # One packed operand, not a component list. Leave both arms lazy.
+    test = value.test
+    return (symbols.headers_known and type(test) is Expr and test.op == '==' and len(test.args) == 2
+            and direct_int_cell(test.args[0], symbols)
+            and (type(test.args[1]) is int and test.args[1] >= 0 or direct_int_cell(test.args[1], symbols))
+            and all(type(arm) is int and 0 <= arm <= 0xffffff or direct_int_cell(arm, symbols)
+                    for arm in (value.yes, value.no)))
 
 
 def color(arg: str, *, native: bool = False, background: bool = False) -> int:
@@ -1476,6 +1486,18 @@ def _text_assignment(line: str, symbols: Symbols):
     match = TEXT_ASSIGN.fullmatch(line)
     if match:
         bank = match[1]
+        if bank == 'MASTERNAME':
+            # A character scalar, never a 1D text array. Classify before
+            # stripping comments: ordinary string SET consumes the entire form.
+            if (symbols.native and match[3] == '=' and match[2].startswith(':')
+                    and NUMBER.fullmatch(match[2][1:]) and symbols.headers_known
+                    and symbols.macro_names is not None and bank not in symbols.macro_names
+                    and bank not in symbols.private and bank not in symbols.reserved
+                    and bank not in symbols.constant_keys and bank.casefold() not in symbols.methods
+                    and not any(n.casefold() == 'mastername' for n in symbols.shared)
+                    and not any(n.casefold() == 'mastername' for n, *_ in symbols.alias_rows)):
+                return match  # _text_target -> _write_slot checks the Int32 actor.
+            return None
         decl = symbols.shared.get(bank)
         if bank.upper() in symbols.private_text or (bank.isascii() and bank.upper() in TEXT_BANKS) or (decl and decl.kind == 'str'):
             return match
@@ -1604,6 +1626,30 @@ def _character_cell(dest: Slot) -> Slot:
     if any(type(i) is int and not 0 <= i <= 2147483647 for i in indices):
         raise Invalid('destination-index')
     return dest._replace(indices=indices)
+
+
+def _joined_cflag_store(op: Op, symbols: Symbols) -> bool:
+    # A join is one SET, not a new kind of update. Keep both live axes on
+    # the original destination; only the column has a VariableSize bound.
+    if (op.kind != 'store' or not isinstance(op.value, Store) or not stable_index(op.value.value)
+            or not symbols.headers_known or symbols.macro_names is None
+            or 'CFLAG' in symbols.reserved or 'CFLAG' in symbols.macro_names
+            or 'CFLAG' in symbols.private or 'CFLAG' in symbols.shared):
+        return False
+    dest = op.value.dest
+    size = symbols.sum_sizes.get('CFLAG')
+    if not size or type(dest) is not Slot or dest.bank != 'CFLAG' or len(dest.indices) != 2:
+        return False
+    live = False
+    for pos, axis in enumerate(dest.indices):
+        if type(axis) is Index and _const_vector_axis(axis.value, symbols):
+            live = True
+        elif type(axis) is int:
+            if not 0 <= axis < (size if pos else 2**31):
+                return False
+        elif type(axis) is not str or axis not in ARRAYS or axis in symbols.reserved or axis in symbols.macro_names:
+            return False
+    return live
 
 
 def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
@@ -2292,18 +2338,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         point, jump = ('case-point', 'case-goto') if author else ('local-label', 'local-goto')
         points, edges, rows, arms = [], [], {}, []
         depth = 0
-        scope = None
+        if_paths = {}
+        cases, paths = [], {}
         for i, op in enumerate(ops):
             k = op.kind
             if k in (point, jump):
-                # Nearest IF arm PC identifies all enclosing IF arms. Only
-                # SELECT scopes may differ, never a loop or a handler.
-                arm = arms[-1] if arms else -1
-                if (scope is not None and scope != arm or op.at.line in rows or len(rows) >= 256
+                if (op.at.line in rows or len(rows) >= 256
                         or op.value.upper() in symbols.macro_names or len(op.value) > 512
                         or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', op.value)):
                     return None
-                scope = arm
+                if_paths[i] = tuple(arms)
+                paths[i] = tuple(cases)
                 rows[op.at.line] = op
                 if k == point:
                     if i + 1 >= len(ops) or ops[i + 1].kind in (point, 'case', 'end-select', 'else', 'elseif', 'end'):
@@ -2317,7 +2362,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 return None
             elif k == 'select':
                 depth += 1
+                cases.append(i)
+            elif k == 'case':
+                cases[-1] = i
             elif k == 'end-select':
+                cases.pop()
                 depth -= 1
             elif k in ('if', 'if-flag'):
                 arms.append(i)
@@ -2328,10 +2377,37 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if len(points) != 2 or not edges:
             return None
         (a, inner, deep), (b, outer, shallow) = points
-        if (deep <= shallow or inner.upper() == outer.upper() or inner.casefold() == outer.casefold()
-                or not edges[0][0] < a < b < edges[-1][0]
-                or any(target != (outer if pc < b else inner) for pc, target in edges)):
+        if inner.upper() == outer.upper() or inner.casefold() == outer.casefold():
             return None
+        mixed = (deep > shallow and edges[0][0] < a < b < edges[-1][0]
+                 and all(target == (outer if pc < b else inner) for pc, target in edges))
+        if not mixed:
+            # Only outward CASE exits. Strict crossing iff
+            # an earlier edge to a precedes a later edge to b on one side.
+            if not (edges[-1][0] < a or b < edges[0][0]):
+                return None
+            seen = crossed = False
+            for pc, target in edges:
+                if target == inner:
+                    dest = a
+                    seen = True
+                elif target == outer:
+                    dest = b
+                    crossed |= seen
+                else:
+                    return None
+                if paths[pc][:len(paths[dest])] != paths[dest]:
+                    return None
+            if not crossed:
+                return None
+        # Both crossing proofs above bind every edge to one exact point.
+        # IF/ELSEIF/ELSE PCs identify arms, not just nesting depth. Only a
+        # forward edge may shed IF scopes; a retry must keep the whole path.
+        for pc, target in edges:
+            dest = a if target == inner else b
+            source_if, dest_if = if_paths[pc], if_paths[dest]
+            if source_if != dest_if and (pc > dest or source_if[:len(dest_if)] != dest_if):
+                return None
         for n, raw in enumerate(physical_lines[header.line:stop], header.line + 1):
             line = raw.removesuffix('\r').strip(' \t')
             if '[[' in raw or ';!;' in raw or ';#;' in raw or line.lstrip().startswith(('[', '{', '}')):
@@ -2625,6 +2701,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         # excludes live loops; closed loops re-enter through their own headers.
         restart = next((o for o in ops if o.kind in RESTART_WORDS), None) if returns != 'int' else None
         if restart and any(o.kind.startswith(('try', 'debug-')) for o in ops):
+            reject('restart-context', restart.at)
+        # Check the entire numbered entry before any local edge can be rewritten.
+        if restart and SYSTEM_NUMBER.fullmatch(name) and (transfer or any(o.kind in LOOPS for o in ops)):
             reject('restart-context', restart.at)
         return_kind = 'return-text-method' if returns == 'str' else 'return-method'
         if transfer:
@@ -3266,9 +3345,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             value = symbols.constant(arg) if symbols.native else None
             if value is not None:
                 value = color(str(value), native=True)
-            elif symbols.native and ('(' in arg or re.fullmatch(r'[^\W\d]\w*(?::\w+)*', arg)):
+            elif symbols.native and ('(' in arg or re.fullmatch(r'[^\W\d]\w*(?::\w+)*', arg)
+                                     or key == 'SETCOLOR' and '?' in arg):
                 value = expression(arg, symbols)
-                if not isinstance(value, (Builtin, StyleRead, Method, Slot)):
+                if not (isinstance(value, (Builtin, StyleRead, Method, Slot)) or
+                        key == 'SETCOLOR' and not method and type(value) is Choice
+                        and _foreground_choice(value, symbols)):
                     raise Unsupported('color-value')
             else:
                 value = color(arg, native=symbols.native, background=key == 'SETBGCOLOR')
@@ -3558,11 +3640,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     'restart-text-method' if returns == 'str' else 'restart-procedure')
             # SELECT evaluates its selector on entry; an active arm holds no
             # loop counter or catch state. Keep the integer method gate intact.
+            if SYSTEM_NUMBER.fullmatch(name) and (
+                    method or returns is not None or params or not blocks or any(b.kind != 'if' for b in blocks)):
+                raise Invalid('restart-context')
             if (arg.strip() or (transfer and method)
                     or any(b.kind != 'if' and not (returns != 'int' and b.kind == 'select' and b.has_case)
                            for b in blocks)
                     or author and token != RESTART_WORDS[kind]
-                    or returns != 'int' and (not name or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)
+                    or returns != 'int' and (not name or name in SYSTEM
                                              or any(isinstance(d, PrivateRef) for d in private))):
                 raise Invalid('restart-context')
             op = Op(kind, None, at)
@@ -3579,7 +3664,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 # Accept the host's 24-bit hex literals in color-returning methods.
                 result = (int(arg, 16) if symbols.native and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', arg)
-                          else expression(arg, symbols))
+                          else expression(arg, symbols, return_root=True))
                 op = Op('return-method', result, at)
         elif key in ('RETURN', 'CALL', 'JUMP') or (
                 (author or exact_target or symbols.native) and key in ('TRYCALL', 'TRYJUMP')):
@@ -3780,7 +3865,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     opening = None
                     line = ''.join(joined).lstrip(' \t')
                     joined.clear()
-                    if not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I):
+                    # Require both axes in source (before implicit TARGET insertion).
+                    # Reuse statement() below, then check the single lowered store.
+                    if (not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I)
+                            and not (line.startswith('CFLAG:') and not data_block
+                                     and not any(c in line for c in ';[]{}"\\')
+                                     and (store := ASSIGN.fullmatch(line)) and store[2] in ('=', '+=', '-=')
+                                     and '(' in store[1]
+                                     and re.fullmatch(r'CFLAG(?::(?:\w+|' + _PAREN + r')){2}', store[1]))):
                         reject('unsupported-join', at)
                         continue
                     # Only complete parenthesized calls; pass the joined line
@@ -4015,6 +4107,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         before = len(ops)
         try:
             statement(line, at)
+            if (not errors and at.line != number and line.startswith('CFLAG:')
+                    and (len(ops) != before + 1 or not _joined_cflag_store(ops[-1], symbols))):
+                reject('unsupported-join', at)
             if marked_debug is not None and blocks and blocks[-1] is marked_debug:
                 statement('[ENDIF]', at)
                 marked_debug = None

@@ -244,7 +244,21 @@ internal sealed partial class ErbLoader
     private (FunctionIdentifier, SpSetArgument) TextStore(J value, string kind)
     {
         Typed(value, "TextStore", "dest", "value");
-        var dest = Slot(value.GetProperty("dest"), textDestination: true);
+        J target = value.GetProperty("dest");
+        VariableTerm dest;
+        if (target.GetProperty("bank").ValueEquals("MASTERNAME"))
+        {
+            // Unlike CSTR this is a character scalar. Check only the wire
+            // index here; SET resolves the roster after evaluating the form.
+            Require(kind == "text-store" && !Config.SystemIgnoreStringSet
+                    && !privateNames.Contains("MASTERNAME") && !sharedNames.Contains("MASTERNAME"), "master name SET");
+            Number(Items(target.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+            dest = Slot(target);
+            Require(dest.Identifier is { Code: VariableCode.MASTERNAME, IsCharacterData: true, IsString: true,
+                        IsArray1D: false, IsPrivate: false, IsReference: false, IsConst: false, IsCalc: false,
+                        IsForbid: false }, "master name destination");
+        }
+        else dest = Slot(target, textDestination: true);
         J source = value.GetProperty("value");
         var rhs = kind == "text-store" ? Form(source) : Operand(source);
         Require(rhs.GetEraType() == EraType.String, "string assignment");
@@ -1060,7 +1074,8 @@ internal sealed partial class ErbLoader
         int rootAnchors = 0;
         List<(int Pc, string Name, int Depth)> casePoints = null;
         List<(int Pc, string Name)> caseEdges = null;
-        int? caseOwner = null;
+        Dictionary<int, int[]> casePaths = null;
+        Dictionary<int, int[]> caseIfPaths = null;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -1334,9 +1349,11 @@ internal sealed partial class ErbLoader
                     Require(!label.IsMethod && !label.IsEvent && !writer, "case transfer owner");
                     casePoints ??= new();
                     caseEdges ??= new();
-                    int ownerArm = blocks.FirstOrDefault(b => b.Kind == "if")?.Arm ?? -1;
-                    caseOwner ??= ownerArm;
-                    Require(caseOwner == ownerArm && casePoints.Count + caseEdges.Count < 256, "case transfer scope");
+                    Require(casePoints.Count + caseEdges.Count < 256, "case transfer scope");
+                    caseIfPaths ??= new();
+                    caseIfPaths.Add(index, blocks.Reverse().Where(b => b.Kind == "if").Select(b => b.Arm).ToArray());
+                    casePaths ??= new();
+                    casePaths.Add(index, blocks.Reverse().Where(b => b.Kind == "select").Select(b => b.Arm).ToArray());
                     string spelling = Id(v);
                     Require(Regex.IsMatch(spelling, @"\A[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+\z"), "case identifier");
                     string keyName = Config.ICVariable ? spelling.ToUpper() : spelling;
@@ -1458,7 +1475,21 @@ internal sealed partial class ErbLoader
                         (int)(VariableCode.RESULT & VariableCode.__LOWERCASE__)].Length, "RESULT capacity");
                     Emit("RETURN", new ExpressionArrayArgument(returned.Select(Integer).ToList())); break;
                 case "restart-procedure": case "restart-text-method":
-                    Require(!label.IsEvent && !label.IsSystem && !ReferenceMethod(label)
+                    // Never reclassify a system label. The host resumes this exact
+                    // ParentLabelLine; neither the caller nor its budget is reset.
+                    bool numbered = Regex.IsMatch(label.LabelName, @"\A(?:COM|COM_ABLE|ABLUP)[0-9]+\z",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                    if (numbered)
+                    {
+                        Require(label.IsSystem && kind == "restart-procedure" && Nil(v) && label.Arg.Length == 0
+                                && blocks.Count > 0 && blocks.All(b => b.Kind == "if"), "numbered restart");
+                        // One scan per unit, including closed loops and later edges.
+                        if (!extendedRestart)
+                            Require(!ops.Any(o => Text(o.GetProperty("kind")) is "for" or "repeat" or "while" or "do"
+                                    or "forward" or "local-anchor" or "case-point" or "case-goto" or "debug-sif"),
+                                    "numbered restart scope");
+                    }
+                    Require(!label.IsEvent && (!label.IsSystem || numbered) && !ReferenceMethod(label)
                             && (kind == "restart-procedure" ? !label.IsMethod
                                 : label.IsMethod && label.MethodType == EraType.String)
                             && blocks.All(b => b.Kind == "if" || b is { Kind: "select", HasCase: true }), "restart context");
@@ -1470,7 +1501,7 @@ internal sealed partial class ErbLoader
                     // Native RESTART jumps to the parent label without pushing a frame or resetting the line budget.
                     Emit("RESTART"); break;
                 case "return-method": case "return-text-method":
-                    var result = Operand(v);
+                    var result = BindOperand(v, returnRoot: kind == "return-method");
                     Require(label.IsMethod && label.MethodType == (kind == "return-method" ? EraType.Integer : EraType.String)
                             && result.GetEraType() == label.MethodType, "method result");
                     Emit("RETURNF", new ExpressionArgument(result)); break;
@@ -1601,7 +1632,7 @@ internal sealed partial class ErbLoader
                     }
                     Emit(kind.ToUpperInvariant(), new BitArgument(Slot(v.GetProperty("dest"), true),
                         Items(v.GetProperty("bits"), 64, 1).Select(BitPosition).ToArray())); break;
-                case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v))); break;
+                case "foreground": Emit("SETCOLOR", new SpColorArgument(ColorValue(v, foreground: !label.IsMethod))); break;
                 case "background": Emit("SETBGCOLOR", new SpColorArgument(ColorValue(v))); break;
                 case "reset-background": Emit("RESETBGCOLOR"); break;
                 case "reset-foreground": Emit("RESETCOLOR"); break;
@@ -1615,7 +1646,7 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
-        if (caseOwner != null)
+        if (caseIfPaths != null)
         {
             Require(casePoints.Count == 2 && caseEdges.Count >= 2 && !ops.Any(x => {
                 string k = Text(x.GetProperty("kind"));
@@ -1626,9 +1657,34 @@ internal sealed partial class ErbLoader
             }), "case transfer boundary");
             var innerPoint = casePoints[0];
             var outerPoint = casePoints[1];
-            Require(innerPoint.Depth > outerPoint.Depth && caseEdges[0].Pc < innerPoint.Pc
-                && outerPoint.Pc < caseEdges[^1].Pc && !StringComparer.OrdinalIgnoreCase.Equals(innerPoint.Name, outerPoint.Name)
-                && caseEdges.All(e => e.Name == (e.Pc < outerPoint.Pc ? outerPoint.Name : innerPoint.Name)), "case transfer link");
+            Require(!StringComparer.OrdinalIgnoreCase.Equals(innerPoint.Name, outerPoint.Name), "case names");
+            bool mixedCrossing = innerPoint.Depth > outerPoint.Depth && caseEdges[0].Pc < innerPoint.Pc
+                && outerPoint.Pc < caseEdges[^1].Pc
+                && caseEdges.All(e => e.Name == (e.Pc < outerPoint.Pc ? outerPoint.Name : innerPoint.Name));
+            if (!mixedCrossing)
+            {
+                Require(caseEdges[^1].Pc < innerPoint.Pc || outerPoint.Pc < caseEdges[0].Pc, "case direction");
+                bool seenFirst = false, crossed = false;
+                foreach (var edge in caseEdges)
+                {
+                    bool first = edge.Name == innerPoint.Name;
+                    Require(first || edge.Name == outerPoint.Name, "case target");
+                    seenFirst |= first;
+                    crossed |= seenFirst && !first;
+                    int[] destPath = casePaths[first ? innerPoint.Pc : outerPoint.Pc];
+                    Require(casePaths[edge.Pc].Take(destPath.Length).SequenceEqual(destPath), "case arm entry");
+                }
+                Require(crossed, "case crossing");
+            }
+            // Resolve against the same two exact names as the direction proof.
+            // Never enter another IF arm, including on a mixed SELECT retry.
+            foreach (var edge in caseEdges)
+            {
+                int landing = edge.Name == innerPoint.Name ? innerPoint.Pc : outerPoint.Pc;
+                int[] fromIf = caseIfPaths[edge.Pc], toIf = caseIfPaths[landing];
+                Require((edge.Pc < landing || fromIf.Length == toIf.Length)
+                    && fromIf.Take(toIf.Length).SequenceEqual(toIf), "case IF arm entry");
+            }
         }
         // RESTART cannot leave an active loop. Completed loops re-enter through
         // their headers; all local edges must still pass the forward proof below.

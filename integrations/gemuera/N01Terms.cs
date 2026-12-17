@@ -272,7 +272,15 @@ namespace MinorShift.Emuera.GameProc
             return term;
         }
 
-        private IOperandTerm ColorValue(J value)
+        private VariableTerm DirectIntCell(J value)
+        {
+            Number(Items(value.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+            var cell = Slot(value);
+            Require(cell.IsInteger && !cell.Identifier.IsReference, "direct integer cell");
+            return cell;
+        }
+
+        private IOperandTerm ColorValue(J value, bool foreground = false)
         {
             if (value.ValueKind == JsonValueKind.Number)
             {
@@ -280,6 +288,18 @@ namespace MinorShift.Emuera.GameProc
                 long packed = value.GetInt64();
                 Require(packed != long.MinValue, "color decimal magnitude");
                 return new SingleTerm(packed);
+            }
+            if (foreground && value.GetProperty("type").ValueEquals("Choice"))
+            {
+                Typed(value, "Choice", "test", "yes", "no");
+                Require(PricePair(value.GetProperty("test"), "==", out var pair), "color equality");
+                IOperandTerm Arm(J arm) => arm.ValueKind == JsonValueKind.Number
+                    ? new SingleTerm(Number(arm, 0xffffff)) : DirectIntCell(arm);
+                IOperandTerm right = pair[1].ValueKind == JsonValueKind.Number
+                    ? new SingleTerm(pair[1].GetInt64()) : DirectIntCell(pair[1]);
+                Require(right is not SingleTerm literal || literal.Int >= 0, "color test");
+                var test = OperatorMethodManager.ReduceBinaryTerm(Binary("=="), DirectIntCell(pair[0]), right);
+                return OperatorMethodManager.ReduceTernaryTerm(test, Arm(value.GetProperty("yes")), Arm(value.GetProperty("no")));
             }
             Require(Text(value.GetProperty("type")) is "Builtin" or "StyleRead" or "Method" or "Slot", "color operand");
             return Integer(value);
@@ -588,7 +608,9 @@ namespace MinorShift.Emuera.GameProc
             return Cell(args[0]) && PricePair(args[1], op, out var delta) && delta.All(Cell);
         }
 
-        private IOperandTerm Operand(J x)
+        private IOperandTerm Operand(J x) => BindOperand(x, returnRoot: false);
+
+        private IOperandTerm BindOperand(J x, bool returnRoot)
         {
             if (x.ValueKind == JsonValueKind.Number) return new SingleTerm(x.GetInt64());
             switch (Text(x.GetProperty("type")))
@@ -646,7 +668,7 @@ namespace MinorShift.Emuera.GameProc
                     Typed(x, "RandomRange", "low", "high");
                     Require(!Config.CompatiRAND && nativeBuiltins.Contains("RAND"), "random policy");
                     J lowValue = x.GetProperty("low"), highValue = x.GetProperty("high");
-                    IOperandTerm low;
+                    IOperandTerm low, upperSum = null;
                     if (lowValue.ValueKind == JsonValueKind.Number)
                         low = new SingleTerm(Number(lowValue, 1));
                     else if (RangeExtreme(lowValue, "MIN", "-"))
@@ -655,13 +677,21 @@ namespace MinorShift.Emuera.GameProc
                                 && sum[1].ValueKind == JsonValueKind.Number && sum[1].GetInt64() >= 0, "min/max bounds");
                         low = Integer(lowValue);
                     }
+                    else if (returnRoot && PricePair(highValue, "+", out var upperParts))
+                    {
+                        low = DirectIntCell(lowValue);
+                        long delta = upperParts[1].GetInt64();
+                        Require(delta >= 0, "upper offset");
+                        upperSum = OperatorMethodManager.ReduceBinaryTerm(Binary("+"),
+                            DirectIntCell(upperParts[0]), new SingleTerm(delta));
+                    }
                     else
                     {
                         Require(lowValue.GetProperty("type").ValueEquals("Slot") && AllowedIndex(lowValue)
                                 && highValue.GetProperty("type").ValueEquals("Slot") && AllowedIndex(highValue), "live bounds");
                         low = Integer(lowValue);
                     }
-                    var high = Integer(highValue);
+                    var high = upperSum ?? Integer(highValue);
                     Require(high is not SingleTerm fixedHigh || low is SingleTerm fixedLow && fixedHigh.Int > fixedLow.Int,
                             "random interval");
                     if (highValue.ValueKind == JsonValueKind.Object && highValue.GetProperty("type").ValueEquals("Expr"))
