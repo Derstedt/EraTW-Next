@@ -407,6 +407,24 @@ class NativeFormatTests(unittest.TestCase):
                     'CALLF Emit("[[Seed]]")', 'CALLF Emit(TOSTR([[Seed]]))', 'CALLF Emit[[Seed]]()'):
             self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
 
+    def test_granted_rename_method_and_form_fields(self):
+        from tools.n01.terms import resolve_conditional_renames
+
+        symbols = Symbols(native=True, methods={'gate2on'})
+        symbols.table('CSV/_Rename.csv', b'2,007\n5,Other\n')
+        for line, expected in (
+                ('SIF Gate[[007]]On() == ARG^[[Other]]', 'SIF Gate2On() == ARG^5'),
+                ('SIF ARGS == @"%NAME:[[007]]%"', 'SIF ARGS == @"%NAME:2%"'),
+                ('PRINTFORML n=%NAME:[[007]]% {FLAG:[[Other]]}', 'PRINTFORML n=%NAME:2% {FLAG:5}'),
+                ('LOCALS = %NAME:[[007]]%', 'LOCALS = %NAME:2%')):
+            self.assertEqual(resolve_conditional_renames(line, symbols), expected)
+        for bad in ('SIF Gate[[Other]]On() == 0', 'SIF Gate[[007]]On == 2', 'SIF 3[[007]] == 2',
+                    'SIF ARGS == "[[007]]"', 'SIF ARGS == @"[[007]]"', 'SIF Gate[007]On() == 2',
+                    'PRINTFORML [[007]] {[[Other]]}', 'PRINTFORML {[[007]]} %NAME:[[7]]%',
+                    'PRINTFORML %NAME:[[[007]]]%', 'PRINTFORML %NAME:[[007]]', 'PRINTL %NAME:[[007]]%',
+                    'CALLFORM Gate[[007]]On()', 'SIF ARG^[[007]] ;#; WAIT'):
+            self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
+
     def test_conditional_numeric_rename_boundaries(self):
         from tools.n01.terms import ConditionalText, resolve_conditional_renames
 

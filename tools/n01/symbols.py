@@ -486,7 +486,9 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
 
 # ff3ce7e ConstantData: integer vectors start at 1000 except FLAG.
 # ITEMNAME changes ITEMPRICE, not ITEM. The other three pairs synchronize.
-_SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000)
+# Frozen lengths only; ITEMPRICE is not a legal SUMARRAY head.
+_SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000,
+                     ITEMPRICE=1000)
 _SUM_PAIRS = {'FLAGNAME': 'FLAG', 'TFLAGNAME': 'TFLAG', 'GLOBALNAME': 'GLOBAL'}
 
 
@@ -503,7 +505,9 @@ def _sum_sizes(lines: list[str] | None) -> dict[str, int]:
             continue
         fields = line.split(',', 2)
         key = fields[0].strip()
-        bank = _SUM_PAIRS.get(key.upper(), key.upper())
+        # ConstantData handles ITEMNAME and ITEMPRICE in the same switch arm:
+        # the last row wins, unlike the max used by the three synchronized pairs.
+        bank = 'ITEMPRICE' if key.upper() == 'ITEMNAME' else _SUM_PAIRS.get(key.upper(), key.upper())
         if bank not in _SUM_DEFAULTS:
             continue
         # Unknown spelling, disabled bank or unverified field: no grant for that bank.
@@ -512,7 +516,7 @@ def _sum_sizes(lines: list[str] | None) -> dict[str, int]:
                 or not (1 if bank in ('ARG', 'LOCAL') else 100) <= int(fields[1]) <= 1_000_000):
             unknown.add(bank)
             continue
-        changed[key] = int(fields[1])  # Last declaration for the same code wins.
+        changed[bank if bank == 'ITEMPRICE' else key] = int(fields[1])
     for name, bank in _SUM_PAIRS.items():
         if name in changed:
             changed[bank] = max(changed.get(bank, 0), changed[name])

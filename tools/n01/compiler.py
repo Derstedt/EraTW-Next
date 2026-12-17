@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 50
-COMPILER = 'n01.61'
+IR_VERSION = 51
+COMPILER = 'n01.62'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -793,11 +793,23 @@ def _retry_with_exit(ops: list[Op]) -> list[Op] | None:
     if retry.upper() == done.upper() or retry.casefold() == done.casefold():
         return None
     depth = 0
+    loops = []
     used = set()
     result = []
     for i, op in enumerate(ops):
         kind = op.kind
-        if kind in LOOPS or kind in CATCH_OPS or kind in ('break', 'continue'):
+        if kind in CATCH_OPS:
+            return None
+        # Original loops are opaque: neither endpoint may split one, and even
+        # a counted BREAK must still advance its original counter, not our DO.
+        if kind in LOOPS:
+            loops.append(kind)
+        elif kind.upper() in LOOP_END:
+            if not loops or loops.pop() != LOOP_END[kind.upper()]:
+                return None
+        elif loops and kind in ('local-label', 'local-goto'):
+            return None
+        elif kind in ('break', 'continue') and (not loops or op.value != loops[-1]):
             return None
         if kind in ('if', 'if-flag', 'select'):
             depth += 1
@@ -818,7 +830,40 @@ def _retry_with_exit(ops: list[Op]) -> list[Op] | None:
             result.append(Op('continue' if op.value == retry else 'break', 'do', op.at))
         else:
             result.append(op)
-    return _bounded_structure(result) if used == {retry, done} else None
+    return _bounded_structure(result) if not loops and used == {retry, done} else None
+
+
+def _guarded_skip(ops: list[Op]) -> list[Op] | None:
+    """IF x; GOTO L; ENDIF; body; $L -> IF x; ELSE; body; ENDIF.
+
+    No new loop or numeric PC. Keep the original condition (including effects)
+    and the binding of every BREAK/CONTINUE in the surrounding loop.
+    """
+    edges = [i for i, op in enumerate(ops) if op.kind in ('local-goto', 'local-label')]
+    if len(edges) != 2 or any(op.kind in CATCH_OPS or op.kind == 'forward' for op in ops):
+        return None
+    jump, label = edges
+    if (not jump or jump + 2 >= label or ops[jump].kind != 'local-goto'
+            or ops[label].kind != 'local-label' or ops[label].value != ops[jump].value
+            or ops[jump - 1].kind not in ('if', 'if-flag') or ops[jump + 1].kind != 'end'):
+        return None
+    # Only a whole same-arm slice. Never enter/leave a loop or jump over one.
+    depth = 0
+    for op in ops[jump + 2:label]:
+        kind = op.kind
+        if kind in LOOPS or kind.upper() in LOOP_END:
+            return None
+        if kind in ('if', 'if-flag', 'select'):
+            depth += 1
+        elif kind in ('elseif', 'else', 'case', 'default', 'end', 'end-select'):
+            if not depth:
+                return None
+            if kind in ('end', 'end-select'):
+                depth -= 1
+    if depth:
+        return None
+    return _bounded_structure(ops[:jump] + [Op('else', None, ops[jump].at)] + ops[jump + 2:label]
+                              + [Op('end', None, ops[label].at)] + ops[label + 1:])
 
 
 def _forward_ops(ops: list[Op]) -> list[Op] | None:
@@ -1673,6 +1718,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         structured = _structure_exit(ops)
                         if structured is None:
                             structured = _retry_with_exit(ops)
+                        if structured is None:
+                            structured = _guarded_skip(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -1880,11 +1927,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not author and returns == 'int' and blocks and all(b.kind == 'if' for b in blocks):
                     blocks.append(Block('empty-debug', at))
                     return
-                # Only the guarded CALLF/output shorthand and its editable draft may
-                # open a guard directly in an active, top-level SELECT arm.
-                if blocks and not ((debug_statement or author) and len(blocks) == 1
-                                   and top.kind == 'select' and top.has_case):
-                    raise Invalid('debug-boundary')
+                if blocks:
+                    if len(blocks) != 1 or top.kind != 'select' or not top.has_case:
+                        raise Invalid('debug-boundary')
+                    if not (debug_statement or author):
+                        # An explicit guard may surround one physical CALL in this
+                        # arm. Inspect boundaries only: lower all three lines in
+                        # place, preserving spans, argument checks and target binding.
+                        i = at.line - 1
+                        if (method or i + 2 >= len(physical_lines)
+                                or physical_lines[i].removesuffix('\r').strip(' \t') != '[IF_DEBUG]'
+                                or physical_lines[i + 2].removesuffix('\r').strip(' \t') != '[ENDIF]'):
+                            raise Invalid('debug-boundary')
+                        body = physical_lines[i + 1].removesuffix('\r').strip(' \t')
+                        if ('[[' in body or ';' in body or not re.match(r'(?ai:CALL)[ \t]+', body)):
+                            raise Invalid('debug-boundary')
                 blocks.append(Block('debug', at))
                 kind = 'debug-if'
             else:
@@ -2100,6 +2157,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not author and (key == 'GOTO' or line.startswith('$')):
             label = line.startswith('$')
             target = line[1:] if label else arg
+            if label and symbols.native:
+                # LogicalLineParser passes the remainder after '$' to Analyse.
+                target = target.lstrip(' \t')
             if (method or (label and single) or not symbols.headers_known
                     or not re.fullmatch(r'[^\W\d]\w*', target, 0 if symbols.native else re.ASCII)
                     or target.upper() in symbols.reserved or target.upper() in symbols.private):

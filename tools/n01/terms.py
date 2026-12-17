@@ -623,21 +623,47 @@ def _price_cell(cell, symbols: Symbols) -> bool:
 _HOST_ARRAY_LIMIT = 1_000_000
 
 
+def _name_cell_axis(axis: str | Index, symbols: Symbols) -> Index:
+    # ReduceVariableArgument binds a bare declared variable before CSV keywords.
+    # The draft spells the same live first cell as (bank:0), not its sampled value.
+    if isinstance(axis, Index):
+        if type(axis.value) is not Slot or axis.value.indices != (0,) or is_text(axis.value):
+            raise Unsupported('index')
+        name = axis.value.bank
+    else:
+        name = axis
+    key = name.upper()
+    if (not NAME.fullmatch(name) or key in symbols.macro_names or key in symbols.constant_keys
+            or name.casefold() in symbols.methods or key in ARRAYS | READONLY | CHAR_ARRAYS | STRINGS
+            or key in _NAME_READS | NAMES | {'CSTR', 'NO', 'RAND'}):
+        raise Unsupported('index')
+    if shared := symbols.shared.get(name):
+        if shared.kind != 'int' or shared.chara or shared.second is not None or key in symbols.private:
+            raise Unsupported('index')
+    elif (type(symbols.private.get(key)) is not int or key in symbols.private_text
+          or key in symbols.const_int or key in symbols.reserved):
+        raise Unsupported('index')
+    return Index(_resolve_slot(name, [], symbols, False))
+
+
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool,
                   *, price_field: bool = False) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
     if bank in _NAME_READS:
-        # Reuse a live Slot, not a folded CSV label. Admit only a decimal
-        # index or a bare integer bank, never a keyword or effectful index.
+        # Reuse a live Slot, not a folded CSV label or an effectful index.
         if (not string or token != bank or len(parts) > 1 or not symbols or not symbols.native
                 or not symbols.headers_known or symbols.macro_names is None):
             raise Unsupported('symbol')
         axis = parts[0] if parts else '0'
-        if not isinstance(axis, str) or not (axis in ARRAYS or NUMBER.fullmatch(axis)):
-            raise Unsupported('index')
-        if any(k in symbols.reserved or k in symbols.private or k in symbols.shared
-               or k in symbols.macro_names or k in symbols.constant_keys or k.casefold() in symbols.methods
-               for k in (bank, axis)):
+        def shadowed(k: str) -> bool:
+            return (k in symbols.reserved or k in symbols.private or k in symbols.shared
+                    or k in symbols.macro_names or k in symbols.constant_keys or k.casefold() in symbols.methods)
+
+        if shadowed(bank):
+            raise Unsupported('symbol')
+        if isinstance(axis, Index) or not (axis in ARRAYS or NUMBER.fullmatch(axis)):
+            return _NameReadSlot(bank, (_name_cell_axis(axis, symbols),))
+        if shadowed(axis):
             raise Unsupported('symbol')
         if axis in ARRAYS:
             return _NameReadSlot(bank, (axis,))
@@ -1514,10 +1540,40 @@ def _conditional_parts(text: str, start: int, level: int = 0) -> tuple[list[str]
 
 _CONDITIONAL_STORE = re.compile(r'([^\W\d]\w*)(?::\w+)*[ \t]*=(?!=)[ \t]*(%?)\\@')
 _CONDITIONAL_NUMBER = re.compile(
-    r'(?<![^ \t(,=<>!&|+*/%:-])\[\[([^\[\]";\\\r\n]+)\]\](?=$|[ \t),=<>!&|+*/%:-])')
+    r'(?<![^ \t(,=<>!&|^+*/%:-])\[\[([^\[\]";\\\r\n]+)\]\](?=$|[ \t),=<>!&|^+*/%:-])')
+# Only a complete call token may contain a numeric infix; a bare identifier,
+# dynamic dispatch, a host built-in or an ungranted method is not evidence.
+_RENAME_METHOD = re.compile(
+    r'(?<![^ \t(,=<>!&|^+*/%-])([^\W\d]\w*)\[\[([\w\u200b]+)\]\](\w*)(?=[ \t]*\()')
+_RENAME_FORM = re.compile(r'(?ai:PRINTFORM[LW]?)[ \t]+|(?:LOCALS|RESULTS)(?::[0-9]+)?[ \t]*=(?!=)[ \t]*')
+_RENAME_KEY = re.compile(r'\[\[[\w\u200b]+\]\]')
 _NUMERIC_CONDITION = re.compile(r'(?ai:IF|ELSEIF|SIF|CASE)[ \t]+')
 _NUMERIC_STORE = re.compile(r'([^\W\d]\w*(?::\w+)*)[ \t]*[+\-*/%]?=(?!=)[ \t]*')
 _NUMERIC_CALL = re.compile(r'(?ai:CALLF|SELECTCASE)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
+
+
+def _rename_fields(text: str, symbols: Symbols) -> str:
+    # EraStreamReader substitutes before AnalyseFormattedString. Mask simple keys
+    # at equal width for delimiter scanning only; emit only checked operands from
+    # the original spans. Literal buffers, escapes and nested forms are not grants.
+    if '"' in text or '\\' in text or ';' in text:
+        raise Unsupported('rename')
+    scan = _RENAME_KEY.sub(lambda m: '0' * len(m[0]), text)
+    pieces = []
+    start = pos = 0
+    while pos < len(text):
+        if text[pos] in '%{':
+            end = interpolation_end(scan, pos)
+            body = text[pos + 1:end]
+            if '[[' in body:
+                pieces.extend((text[start:pos + 1], _rename_operands(body, symbols)))
+                start = end
+            pos = end + 1
+        elif text[pos] in '[]':
+            raise Unsupported('rename')
+        else:
+            pos += 1
+    return ''.join(pieces) + text[start:]
 
 
 def _rename_operands(text: str, symbols: Symbols) -> str:
@@ -1525,12 +1581,26 @@ def _rename_operands(text: str, symbols: Symbols) -> str:
     # points. Neither a quoted operand nor a replacement is searched again.
     pieces = []
     start = pos = 0
+    scan = _RENAME_KEY.sub(lambda m: '0' * len(m[0]), text) if '@"' in text else text
     while pos < len(text):
         if text[pos] == '"' or text.startswith(_FORM_START, pos):
-            end = _quoted_end(text, pos)
+            end = _quoted_end(scan, pos)
             if '[[' in text[pos:end] or ']]' in text[pos:end]:
-                raise Unsupported('rename')
+                if not text.startswith('@"', pos) or ';' in text:
+                    raise Unsupported('rename')
+                pieces.extend((text[start:pos + 2], _rename_fields(text[pos + 2:end - 1], symbols)))
+                start = end - 1
             pos = end
+        elif method := _RENAME_METHOD.match(text, pos):
+            prefix, key, suffix = method.groups()
+            if key not in symbols.numeric_renames:
+                raise Unsupported('rename')
+            name = prefix + symbols.numeric_renames[key] + suffix
+            if (name.casefold() not in symbols.methods or name.casefold() in symbols.text_methods
+                    or name.upper() in BUILTINS or name.upper() in symbols.private or name.upper() in symbols.reserved):
+                raise Unsupported('rename')
+            pieces.extend((text[start:pos], name))
+            start = pos = method.end()
         elif text[pos] in '[]':
             match = _CONDITIONAL_NUMBER.match(text, pos)
             if not match or match[1] not in symbols.numeric_renames:
@@ -1558,6 +1628,9 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
             if (line[end:].rstrip(' \t') != wrapper or any('[[' in arm or ']]' in arm for arm in parts[1:])):
                 return line
             return line[:start] + _rename_operands(parts[0], symbols) + line[start + len(parts[0]):]
+
+        if form := _RENAME_FORM.match(line):
+            return line[:form.end()] + _rename_fields(line[form.end():], symbols)
 
         # A semicolon is ordinary commentary only in the statement contexts
         # below. Preserve the suffix verbatim for the compiler's comment policy.
@@ -1618,6 +1691,32 @@ def _conditional(text: str, start: int, symbols: Symbols, *, dialogue: bool) -> 
     return ConditionalText(test, yes, no), end
 
 
+def _price_comparison(text: str, value: Expr, axis, fixed: int, symbols: Symbols) -> bool:
+    # Keep the index live. A bare bank denotes cell zero; an Index must name
+    # one literal cell. No draw, method, private or reference can supply it.
+    if isinstance(axis, str):
+        bank, cell = axis, 0
+    elif isinstance(axis, Index) and _price_cell(axis.value, symbols):
+        bank, (cell,) = axis.value
+    else:
+        return False
+    if (bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL', 'ITEM')
+            or symbols.macro_names is None or any(k in symbols.reserved or k in symbols.private
+            or k in symbols.shared or k in symbols.macro_names or k in symbols.constant_keys
+            or k.casefold() in symbols.methods for k in ('ITEMPRICE', bank))):
+        return False
+    size = symbols.sum_sizes.get(bank, 0)
+    if bank == 'LOCAL':
+        size = symbols.local_sizes.get('#LOCALSIZE', size)
+    if not (0 <= cell < size and 0 <= fixed < symbols.sum_sizes.get('ITEMPRICE', 0)):
+        return False
+    # Approved numeric renames are resolved before parsing and checked above
+    # like literal indices. Only canonical drafts add outer parentheses here.
+    spelling = ''.join(text.split())
+    canonical = ''.join(render(value).split())
+    return spelling in (canonical, canonical[1:-1])
+
+
 def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = False) -> Operand:
     # The caller has proved MONEY:0 += or SIF (an IF in the canonical draft).
     # Only grant the table while parsing the complete, side-effect-free operand.
@@ -1626,8 +1725,9 @@ def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = 
     if not price or not _contains_node(value, _PriceSlot):
         return value
     match value:
-        case Expr('>', (_PriceSlot(indices=('LOCAL',)), _PriceSlot(indices=(int(),)))) if comparison:
-            return value
+        case Expr('>', (_PriceSlot(indices=(axis,)), _PriceSlot(indices=(int(fixed),)))) if comparison:
+            if _price_comparison(text, value, axis, fixed, symbols):
+                return value
         case Expr('/', (Expr('*', (_PriceSlot(indices=('RESULT',)), int(scale))), int(divisor))) if not comparison:
             # Preserve even a zero divisor for the native operator, not Python arithmetic.
             if scale >= 0 and divisor >= 0:

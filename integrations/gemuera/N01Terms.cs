@@ -184,8 +184,18 @@ namespace MinorShift.Emuera.GameProc
             }).ToArray();
             if (DirectNameTable(bank))
             {
-                Require(!write && !parameter && !textDestination && !priceField && !shared && args.Length == 1
-                        && indices[0].ValueKind is JsonValueKind.Number or JsonValueKind.String, "name table cell");
+                Require(!write && !parameter && !textDestination && !priceField && !shared && args.Length == 1,
+                        "name table cell");
+                if (indices[0].ValueKind == JsonValueKind.Object)
+                {
+                    // Integer() has bound the nested slot. Check its shape without reading it.
+                    J sourceCell = indices[0].GetProperty("value");
+                    Require(sourceCell.GetProperty("type").ValueEquals("Slot") && args[0] is VariableTerm {
+                        IsInteger: true, Identifier: UserDefinedVariableToken { IsArray1D: true,
+                            IsConst: false, IsCharacterData: false, IsReference: false, IsForbid: false }
+                    }, "name table axis");
+                    Number(Items(sourceCell.GetProperty("indices"), 1, 1)[0], 0);
+                }
                 var table = NameTable(bank);
                 if (args[0] is SingleTerm column)
                     Require(column.Int < 1_000_000 && column.Int < table.GetLength(), "name table index");
@@ -740,7 +750,8 @@ namespace MinorShift.Emuera.GameProc
             string tableName = kind == "Slot" ? Text(raw.GetProperty("bank")) : null;
             if (DirectNameTable(tableName))
             {
-                Require(constant, "name table width");
+                Require(constant && Items(raw.GetProperty("indices"), 1, 1)[0].ValueKind
+                        is JsonValueKind.Number or JsonValueKind.String, "name table width");
                 return PaddedPart(part, Slot(raw));
             }
             VariableCode? tableCode = tableName switch {

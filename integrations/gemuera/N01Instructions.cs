@@ -307,8 +307,21 @@ internal sealed partial class ErbLoader
     private IOperandTerm PriceComparison(J raw)
     {
         if (!PricePair(raw, ">", out var pair) || !PriceSlot(pair[0])) return Integer(raw);
-        Require(PriceSlot(pair[1]) && Items(pair[0].GetProperty("indices"), 1, 1)[0].ValueEquals("LOCAL")
-                && Items(pair[1].GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number, "price comparison");
+        Require(PriceSlot(pair[1]) && Items(pair[1].GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
+                "price comparison");
+        J axis = Items(pair[0].GetProperty("indices"), 1, 1)[0];
+        if (axis.ValueKind == JsonValueKind.Object)
+        {
+            Typed(axis, "Index", "value");
+            J cell = axis.GetProperty("value");
+            Typed(cell, "Slot", "bank", "indices");
+            Require(Items(cell.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number, "price cell");
+            axis = cell.GetProperty("bank");
+        }
+        string bank = Id(axis);
+        Require((bank is "LOCAL" or "ARG" or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL" or "ITEM")
+                && !privateNames.Contains(bank) && !sharedNames.Contains(bank), "price index bank");
+        // Slot verifies both fixed bounds and the live Int1DConstantToken identity.
         return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater,
             Slot(pair[0], priceField: true), Slot(pair[1], priceField: true));
     }
