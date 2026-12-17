@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 55
-COMPILER = 'n01.66'
+IR_VERSION = 56
+COMPILER = 'n01.67'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1149,6 +1149,50 @@ def _structure_exit(ops: list[Op]) -> list[Op] | None:
     return _bounded_structure(result)
 
 
+def _ancestor_exit(ops: list[Op]) -> list[Op] | None:
+    """One forward join out of IF arms; isolate it from unrelated loops."""
+    first = label = None
+    for i, op in enumerate(ops):
+        if op.kind == 'forward' or op.kind.startswith(('try', 'debug-', 'restart-')):
+            return None
+        if op.kind == 'local-goto':
+            if label is not None:
+                return None
+            if first is None:
+                first = i
+        elif op.kind == 'local-label':
+            if first is None or label is not None:
+                return None
+            label = i
+    if label is None:
+        return None
+
+    # Walk back to the opening IF enclosing the first source at the join's
+    # depth. A separator without its END would enter a sibling arm. Neither
+    # split a loop nor capture any existing BREAK/CONTINUE in the new DO.
+    depth = 0
+    for start in range(label - 1, -1, -1):
+        kind = ops[start].kind
+        if (kind in LOOPS or kind.upper() in LOOP_END
+                or kind in ('select', 'end-select', 'case', 'default', 'break', 'continue')):
+            return None
+        if kind == 'end':
+            depth += 1
+        elif kind in ('if', 'if-flag', 'else', 'elseif', 'local-goto'):
+            if not depth:
+                return None
+            if kind in ('if', 'if-flag'):
+                depth -= 1
+                if start < first and not depth:
+                    # The slice has only one root label. _structure_exit checks
+                    # exact spelling and emits DO / BREAK per edge / LOOP 0.
+                    region = _structure_exit(ops[start:label + 1])
+                    if region is None:
+                        return None
+                    return _bounded_structure(ops[:start] + region + ops[label + 1:])
+    return None
+
+
 def _bounded_structure(result: list[Op]) -> list[Op] | None:
     if len(result) > 1_000_000:
         return None
@@ -1898,6 +1942,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             structured = _guarded_skip(ops)
                         if structured is None:
                             structured = _ancestor_retry(ops)
+                        if structured is None:
+                            structured = _ancestor_exit(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -2982,6 +3028,26 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             continue
                         marked_debug = blocks[-1]
                     line = body
+                elif (single and not method and not blocks and not transfer and ops
+                      and ops[-1].kind == 'debug-sif' and single.line + 1 == number
+                      and head in ('PRINT', 'PRINTL', 'PRINTFORM', 'PRINTFORML') and '[[' not in body):
+                    # Both physical lines disappear outside debug. Nest the already
+                    # checked test inside the runtime guard, including any newline.
+                    # An unmarked SIF must never be paired with a debug-only body.
+                    test = ops.pop()
+                    single = None
+                    try:
+                        statement('[IF_DEBUG]', test.at, debug_statement=True)
+                        ops.append(Op('if', test.value, test.at))
+                        try:
+                            statement(body, at)
+                        finally:
+                            if not errors:
+                                ops.append(Op('end', None, test.at))
+                            statement('[ENDIF]', at)
+                    except (Invalid, Unsupported) as exc:
+                        reject(str(exc), at)
+                    continue
                 elif not single and not transfer and '[[' not in body and (printing or head == 'CALLF' and ';' not in body):
                     pure_body = False
                     try:

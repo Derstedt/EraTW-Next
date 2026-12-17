@@ -75,13 +75,13 @@ def _check_pack(raw: bytes) -> list[dict]:
     package = _decode(raw)
     units = package.get('units')
     sources = package.get('sources')
-    if (package.get('format') != 'n01-native-1' or package.get('compiler') != 'n01.66'
-            or type(package.get('ir')) is not int or package['ir'] != 55 or not isinstance(package.get('shared'), list)
+    if (package.get('format') != 'n01-native-1' or package.get('compiler') != 'n01.67'
+            or type(package.get('ir')) is not int or package['ir'] != 56 or not isinstance(package.get('shared'), list)
             or not all(isinstance(d, dict) and type(d.get('chara')) is bool for d in package['shared'])
             or not isinstance(sources, list) or not sources or not isinstance(units, list)
             or not all(isinstance(u, dict) and isinstance(u.get('name'), str) for u in units)
             or sum(u['name'].upper() == 'SYSTEM_TITLE' for u in units) != 1):
-        raise ValueError('Expected n01-native-1 / n01.66 / IR 55 with one SYSTEM_TITLE')
+        raise ValueError('Expected n01-native-1 / n01.67 / IR 56 with one SYSTEM_TITLE')
     return sources
 
 
