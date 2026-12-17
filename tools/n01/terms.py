@@ -609,6 +609,36 @@ def slot(text: str, symbols: Symbols | None = None, *, string: bool = False) -> 
     return _resolve_slot(base, parts, symbols, string)
 
 
+def tcvar_text_destination(text: str, symbols: Symbols, owners: set[str]) -> Slot | None:
+    # SET only. The draft encloses each nested live cell in parentheses.
+    match = re.fullmatch(r'TCVAR:(\w+|\(\w+:0\)):(\w+|\(\w+:0\))', text)
+    if not match:
+        return None
+    actor, column = (part[1:-3] if part.startswith('(') else part for part in match.groups())
+    if column.upper() not in symbols.private_text:
+        return None  # Leave literal columns and ordinary integer axes alone.
+    if (not symbols.headers_known or symbols.macro_names is None or not symbols.sum_sizes.get('TCVAR')
+            or 'TCVAR' in symbols.private or column in symbols.const_text
+            or symbols.private_text[column.upper()] != column):
+        raise Unsupported('tcvar-keyword')
+    for word in ('TCVAR', actor, column):
+        key = word.upper()
+        if (key in symbols.reserved or key in symbols.macro_names or key in symbols.constant_keys
+                or word.casefold() in symbols.methods or any(n.casefold() == word.casefold() for n in symbols.shared)):
+            raise Unsupported('tcvar-keyword')
+    if actor == 'ARG' and match[1] == actor:
+        if 'ARG' in symbols.private or not symbols.sum_sizes.get('ARG'):
+            raise Unsupported('tcvar-keyword')
+        row = actor
+    elif actor in owners:
+        row = Index(slot(actor, symbols))
+    else:
+        raise Unsupported('tcvar-keyword')
+    if type(symbols.private.get(column.upper())) is not int:
+        raise Unsupported('tcvar-keyword')  # A borrowed text vector has no local capacity.
+    return Slot('TCVAR', (row, KeywordIndex(slot(column, symbols, string=True))))
+
+
 def _declared_index(indices, size, symbols, *, text=False):
     if isinstance(size, tuple):
         if len(indices) != len(size):
@@ -891,7 +921,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
-               call_head: bool = False) -> Operand | Format:
+               call_head: bool = False, format_field: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
@@ -909,7 +939,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
     pos = 0
     hex_point = None
 
-    def parse(minimum: int, *, choice: bool = True) -> Operand:
+    def parse(minimum: int, *, choice: bool = True, radix: bool = False) -> Operand:
         nonlocal pos, hex_point
         token = tokens[pos]
         if not token or token == ')':
@@ -917,7 +947,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         pos += 1
         left: Operand
         if token == '(':
-            left = parse(1)
+            left = parse(1, radix=radix)
             if tokens[pos] != ')':
                 raise Invalid('parentheses')
             pos += 1
@@ -954,6 +984,19 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = Literal(_unquote(token))
         elif token.isascii() and token.isdigit():
             left = unsigned(token)
+        elif (radix and token.startswith(('0x', '0X', '0b', '0B'))
+              and re.fullmatch(r'0(?:[xX][0-9a-fA-F]{1,16}|[bB][01]{1,64})', token)):
+            # ff3ce7e ReadInt64 consumes one literal. Convert.ToInt64 treats
+            # bit 63 as a sign; never draft that pattern as a positive value.
+            key = token.upper()
+            if (not symbols or not symbols.headers_known or symbols.macro_names is None
+                    or key in symbols.macro_names or key in symbols.macros or key in symbols.private
+                    or key in symbols.reserved or key in symbols.constant_keys or token in symbols.constants
+                    or token in symbols.shared or token.casefold() in symbols.methods):
+                raise Unsupported('operator')
+            left = int(token, 0)
+            if left >= 2**63:
+                raise Unsupported('operator')
         elif (symbols and symbols.native and not NAME.fullmatch(token)
               and (literal := symbols.constant(token)) is not None):
             # An ERH symbol containing punctuation is an integer operand only;
@@ -1187,7 +1230,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if operator in ('^^', '!&', '!|') and not (symbols and symbols.native):
                 raise Unsupported('trailing')
             pos += 1
-            right = parse(LEVEL[operator] + 1)
+            right = parse(LEVEL[operator] + 1, radix=radix)
             left_text, right_text = is_text(left), is_text(right)
             if left_text != right_text:
                 # ff3ce7e MultStrInt evaluates both sides in source order, then checks
@@ -1207,17 +1250,22 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         # the host evaluates only the selected value, linking checks both.
         if choice and minimum == 1 and tokens[pos] == '?' and symbols and symbols.native:
             pos += 1
-            yes = parse(1, choice=False)
+            yes = parse(1, choice=False, radix=radix)
             if tokens[pos] != '#':
                 raise Invalid('choice')
             pos += 1
-            no = parse(1, choice=False)
+            no = parse(1, choice=False, radix=radix)
             if is_text(left) or is_text(yes) != is_text(no):
                 raise Invalid('choice-type')
             left = TextChoice(left, yes, no) if is_text(yes) else Choice(left, yes, no)
         return left
 
-    tree = parse(1)
+    # Grant only integer expressions. Calls, variable subscripts and RAND
+    # enter parse() with their original, separate literal policies. A form
+    # (including one nested in a string operand) starts fresh expressions:
+    # keep its condition, braces and width off this path, just like actuals.
+    tree = parse(1, radix=bool(symbols and symbols.native and not (
+        actual or callf or call_head or author_condition or percent_field or price_field or format_field)))
     if tokens[pos]:
         raise Unsupported('trailing')
     if percent_field and hex_point is not None:
@@ -1795,7 +1843,7 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
 
 def _conditional(text: str, start: int, symbols: Symbols, *, dialogue: bool) -> tuple[ConditionalText, int]:
     parts, end = _conditional_parts(text, start)
-    test = expression(parts[0], symbols)
+    test = expression(parts[0], symbols, format_field=True)
     # AnalyseYenAt uses the enclosing form rules in both arms, never in the test.
     yes = formatted(parts[1], symbols, trim=True, dialogue=dialogue)
     no = formatted(parts[2], symbols, trim=True, dialogue=dialogue) if len(parts) == 3 else ''
@@ -1909,7 +1957,7 @@ def _integer_field(body: str, symbols: Symbols | None) -> Operand | PaddedIntege
     # Split only outer commas: a nested method's arguments belong to the value.
     args = arguments(',' + body) if symbols and symbols.native and ',' in body else (body,)
     price = len(args) == 1 and 'ITEMPRICE' in body.upper()
-    value = expression(args[0], symbols, price_field=price)
+    value = expression(args[0], symbols, price_field=price, format_field=True)
     if price and _contains_node(value, _PriceSlot):
         # Only a direct read or price * integer cell / positive literal.
         match value:
@@ -2002,7 +2050,7 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols, *, ordinary: bool = Fa
             return PaddedText(value, int(args[1]), align)
     if len(args) == 3 and args[2] != 'LEFT':
         raise Unsupported('format-mode')
-    width = expression(args[1], symbols)
+    width = expression(args[1], symbols, format_field=True)
     left = len(args) == 3
     if type(width) is int:
         if not 0 <= width <= 4096:

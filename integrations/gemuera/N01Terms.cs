@@ -140,7 +140,7 @@ namespace MinorShift.Emuera.GameProc
         }
 
         private VariableTerm Slot(J value, bool write = false, bool parameter = false, bool textDestination = false,
-                                  bool expUpdate = false, bool priceField = false)
+                                  bool expUpdate = false, bool priceField = false, bool tcvarSet = false)
         {
             Typed(value, "Slot", "bank", "indices");
             string bank = Id(value.GetProperty("bank"));
@@ -162,6 +162,31 @@ namespace MinorShift.Emuera.GameProc
                 if (i.GetProperty("type").ValueEquals("KeywordIndex"))
                 {
                     Typed(i, "KeywordIndex", "value");
+                    if (bank == "TCVAR")
+                    {
+                        Require(tcvarSet && write && !shared && position == 1 && !privateNames.Contains(bank), "TCVAR destination");
+                        // The actor is ARG:0 or an exact private integer cell. Never
+                        // evaluate either axis here, even to validate a column name.
+                        J actor = indices[0];
+                        if (actor.ValueKind == JsonValueKind.String)
+                            Require(actor.ValueEquals("ARG") && !privateNames.Contains("ARG") && !sharedNames.Contains("ARG"),
+                                    "TCVAR ARG");
+                        else
+                        {
+                            Typed(actor, "Index", "value");
+                            J row = actor.GetProperty("value");
+                            Typed(row, "Slot", "bank", "indices");
+                            Require(privateNames.Contains(Id(row.GetProperty("bank"))), "TCVAR private actor");
+                            Number(Items(row.GetProperty("indices"), 1, 1)[0], 0);
+                        }
+                        Typed(expr, "Slot", "bank", "indices");
+                        Number(Items(expr.GetProperty("indices"), 1, 1)[0], 0);
+                        var column = Slot(expr);
+                        Require(column.IsString && column.Identifier is UserDefinedVariableToken {
+                            IsPrivate: true, IsArray1D: true, IsReference: false, IsCharacterData: false,
+                            IsConst: false, IsForbid: false }, "TCVAR private key");
+                        return new VariableStrArgTerm(VariableCode.TCVAR, column, position, bank);
+                    }
                     var code = (bank, position) switch {
                         ("FLAG", 0) => VariableCode.FLAG,
                         ("EQUIP", 1) => VariableCode.EQUIP,
@@ -214,6 +239,15 @@ namespace MinorShift.Emuera.GameProc
                 return new VariableTerm(price, args);
             }
             var term = Variable(bank, args, write, parameter, shared);
+            if (bank == "TCVAR" && args.Length == 2 && args[1] is VariableStrArgTerm)
+            {
+                Require(term.Identifier is { Code: VariableCode.TCVAR, IsCharacterData: true, IsArray1D: true,
+                            IsReference: false, IsForbid: false } && term.Identifier.GetLength() > 0, "TCVAR table");
+                Require(args[0] is VariableTerm { IsInteger: true, Identifier: { IsArray1D: true, IsCharacterData: false,
+                            IsReference: false, IsForbid: false, IsConst: false } } owner
+                        && (indices[0].ValueKind == JsonValueKind.String ? owner.Identifier.Code == VariableCode.ARG
+                            : owner.Identifier is UserDefinedVariableToken { IsPrivate: true }), "TCVAR actor");
+            }
             if (shared && term.Identifier.IsConst && indices.Length == 1 && indices[0].ValueKind == JsonValueKind.Object)
             {
                 // Validate only the wire bound. Integer already bound RAND as a live VariableTerm.

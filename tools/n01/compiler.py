@@ -12,12 +12,12 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     _builtin, _quoted_end, _unquote, PaddedText, price_read,
-                    TEXT_BANKS, TextStore, Unsupported, stable_index,
+                    TEXT_BANKS, TextStore, Unsupported, stable_index, tcvar_text_destination,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 64
-COMPILER = 'n01.75'
+IR_VERSION = 65
+COMPILER = 'n01.76'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -207,6 +207,7 @@ AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘'
 RESTART_WORDS = {'restart-method': '重启方法', 'restart-procedure': '重启过程',
                  'restart-text-method': '重启字符串方法'}
 AUTHOR['局部标记'] = 'LOCAL_ANCHOR'
+AUTHOR.update({'选择定点': 'CASE_POINT', '选择转往': 'CASE_GOTO'})
 AUTHOR.update(dict.fromkeys(RESTART_WORDS.values(), 'RESTART'))
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
@@ -1493,8 +1494,13 @@ def _exp_axis(value: Operand) -> bool:
     return stable_index(value)
 
 
-def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: str | None = None) -> Slot:
-    if '(' in text:
+def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: str | None = None,
+                tcvar_owners: set[str] | None = None) -> Slot:
+    keyword = (tcvar_text_destination(text, symbols, tcvar_owners)
+               if tcvar_owners is not None and symbols.native and update == '=' and text.startswith('TCVAR:') else None)
+    if keyword is not None:
+        target = keyword
+    elif '(' in text:
         if not symbols.native or not re.fullmatch(r'\w+' + _SUBS, text):
             raise Unsupported('computed-target')
         target = expression(text, symbols, actual=True)
@@ -2170,6 +2176,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     signature: tuple[_NativeParam, ...] = ()
     lengths = symbols.local_sizes
     frozen_sum_sizes = symbols.sum_sizes
+    tcvar_owners: set[str] = set()  # Exact spellings of this unit's private integer vectors.
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -2275,6 +2282,73 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         # bind_parameter already proved the types; finish still has to prove
         # the ordered remove/decrement pair before either operation can escape.
         return returns == 'int' and len(params) == 3 and params[0].default is params[2].default is None
+
+    def case_transfers(stop: int) -> list[Op] | None:
+        # Native constant GOTO resumes after its dollar line. Keep the CASE
+        # separators, selectors and all source positions exactly where they are.
+        if (not symbols.native or method or name in EVENTS or not symbols.headers_known
+                or symbols.macro_names is None or any(isinstance(d, PrivateRef) for d in private)):
+            return None
+        point, jump = ('case-point', 'case-goto') if author else ('local-label', 'local-goto')
+        points, edges, rows, arms = [], [], {}, []
+        depth = 0
+        scope = None
+        for i, op in enumerate(ops):
+            k = op.kind
+            if k in (point, jump):
+                # Nearest IF arm PC identifies all enclosing IF arms. Only
+                # SELECT scopes may differ, never a loop or a handler.
+                arm = arms[-1] if arms else -1
+                if (scope is not None and scope != arm or op.at.line in rows or len(rows) >= 256
+                        or op.value.upper() in symbols.macro_names or len(op.value) > 512
+                        or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', op.value)):
+                    return None
+                scope = arm
+                rows[op.at.line] = op
+                if k == point:
+                    if i + 1 >= len(ops) or ops[i + 1].kind in (point, 'case', 'end-select', 'else', 'elseif', 'end'):
+                        return None
+                    points.append((i, op.value, depth))
+                else:
+                    edges.append((i, op.value))
+            elif (k in LOOPS or k.upper() in LOOP_END or k in ('break', 'continue', 'forward', 'default',
+                    'local-anchor', 'local-label', 'local-goto', 'catch', 'end-catch', 'placeholder', 'fallthrough')
+                    or k.startswith(('try', 'debug-', 'restart-'))):
+                return None
+            elif k == 'select':
+                depth += 1
+            elif k == 'end-select':
+                depth -= 1
+            elif k in ('if', 'if-flag'):
+                arms.append(i)
+            elif k in ('elseif', 'else'):
+                arms[-1] = i
+            elif k == 'end':
+                arms.pop()
+        if len(points) != 2 or not edges:
+            return None
+        (a, inner, deep), (b, outer, shallow) = points
+        if (deep <= shallow or inner.upper() == outer.upper() or inner.casefold() == outer.casefold()
+                or not edges[0][0] < a < b < edges[-1][0]
+                or any(target != (outer if pc < b else inner) for pc, target in edges)):
+            return None
+        for n, raw in enumerate(physical_lines[header.line:stop], header.line + 1):
+            line = raw.removesuffix('\r').strip(' \t')
+            if '[[' in raw or ';!;' in raw or ';#;' in raw or line.lstrip().startswith(('[', '{', '}')):
+                return None
+            edge = rows.pop(n, None)
+            if edge is None:
+                if line.lstrip().upper().startswith(('$', 'GOTO', 'TRYGOTO', 'TRYCGOTO', '选择定点', '选择转往')):
+                    return None
+                continue
+            prefix = (r'选择定点[ \t]+' if author else r'\$[ \t]*') if edge.kind == point else (
+                r'选择转往[ \t]+' if author else r'GOTO[ \t]+')
+            if not re.fullmatch(prefix + re.escape(edge.value), strip_comment(line).rstrip(' \t')):
+                return None
+        if rows:
+            return None
+        kinds = {point: 'case-point', jump: 'case-goto'}
+        return _bounded_structure([op._replace(kind=kinds[op.kind]) if op.kind in kinds else op for op in ops])
 
     def anchored_retry(stop: int) -> list[Op] | None:
         # Called only for a complete non-REF procedure with two labels. No
@@ -2559,6 +2633,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # ff3ce7e GOTO is METHOD_SAFE; the native forward opcode is not.
                 if not errors and not any(isinstance(d, PrivateRef) for d in private):
                     structured = _method_guarded_skip(ops, return_kind)
+            elif author and not errors and any(op.kind in ('case-point', 'case-goto') for op in ops):
+                structured = case_transfers(stop)
             elif (not errors and symbols.native and not author and not restart
                   and any(op.kind == 'debug-if' for op in ops)):
                 structured = debug_after_guard(stop)
@@ -2585,6 +2661,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     structured = isolated_anchor(stop)
                     if structured is None and not author:
                         structured = _local_regions(ops, symbols)
+                        if structured is None:
+                            structured = case_transfers(stop)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -2621,6 +2699,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE')))
         lengths.clear()
+        tcvar_owners.clear()
         symbols.sum_sizes = frozen_sum_sizes
         symbols.private.clear()
         symbols.private_text.clear()
@@ -2745,6 +2824,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
                 return
             spelling = bank_name(dim[2], pending)
+            if (symbols.native and second is None and not const
+                    and bank not in SYSTEM_VARIABLES | PRIVATE_RESERVED | HOST_FUNCTIONS
+                    and dim[2].casefold().upper() not in SYSTEM_VARIABLES | PRIVATE_RESERVED | HOST_FUNCTIONS):
+                tcvar_owners.add(dim[2])
             if second is not None:
                 if (dynamic or size * second > 1_000_000 or bank in SYSTEM_VARIABLES | PRIVATE_RESERVED | BUILTINS
                         or dim[2].casefold() in symbols.methods or len(spelling) > 512):
@@ -3061,13 +3144,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             key = FORM_TRANSFERS[key]
             arg = exact_target + rest
         anchor = author and symbols.native and key == 'LOCAL_ANCHOR'
-        if anchor or not author and (key == 'GOTO' or line.startswith('$')):
+        case_edge = author and symbols.native and key in ('CASE_POINT', 'CASE_GOTO')
+        if case_edge and method:
+            raise Invalid('unsupported-transfer')
+        if case_edge or anchor or not author and (key == 'GOTO' or line.startswith('$')):
             if anchor and (method or transfer and not physical_lines[transfer.line - 1].lstrip(' \t').startswith('局部标记')
                            or blocks and not (len(blocks) == 1 and blocks[0].kind == 'do'
                                               or any(b.kind == 'if' for b in blocks))):
                 raise Invalid('unsupported-transfer')
-            label = anchor or line.startswith('$')
-            target = line[1:] if label and not anchor else arg
+            label = anchor or (case_edge and key == 'CASE_POINT') or line.startswith('$')
+            target = line[1:] if line.startswith('$') else arg
             if label and symbols.native:
                 # LogicalLineParser passes the remainder after '$' to Analyse.
                 target = target.lstrip(' \t')
@@ -3082,7 +3168,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or target.upper() in symbols.reserved or target.upper() in symbols.private):
                 raise Invalid('unsupported-transfer')
             transfer = transfer or at
-            op = Op('local-label' if label else 'local-goto', target, at)
+            if case_edge:
+                op = Op('case-point' if label else 'case-goto', target, at)
+            else:
+                op = Op('local-label' if label else 'local-goto', target, at)
         elif author and symbols.native and key == 'FORWARD':
             if method or not NUMBER.fullmatch(arg) or len(arg) > 9:
                 raise Invalid('unsupported-transfer')
@@ -3608,7 +3697,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if symbols.native and not author and operator == '=':
                     target = _digit_cell(target, symbols)
                     source = _digit_cell(source, symbols)
-                dest = _write_slot(target, symbols, update=operator)
+                dest = _write_slot(target, symbols, update=operator, tcvar_owners=tcvar_owners)
                 if operator == '+=' and dest == Slot('MONEY', (0,)):
                     rhs = price_read(source, symbols, comparison=False)
                 else:

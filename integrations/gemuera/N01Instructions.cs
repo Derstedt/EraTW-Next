@@ -409,8 +409,8 @@ internal sealed partial class ErbLoader
     {
         Typed(value, "Store", "dest", "value", "operator");
         J target = value.GetProperty("dest"), source = value.GetProperty("value");
-        var dest = Slot(target, true);
         string op = Text(value.GetProperty("operator"));
+        var dest = Slot(target, true, tcvarSet: op == "=");
         var rhs = op == "+=" && dest.Identifier.Code == VariableCode.MONEY
                 && target.GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first && first.GetInt32() == 0
             ? MoneyDelta(source) : Integer(source);
@@ -1058,6 +1058,9 @@ internal sealed partial class ErbLoader
         bool forbidForward = false, hasFor = false, legacyExit = false;
         bool extendedRestart = false, hasDebugSif = false;
         int rootAnchors = 0;
+        List<(int Pc, string Name, int Depth)> casePoints = null;
+        List<(int Pc, string Name)> caseEdges = null;
+        int? caseOwner = null;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -1324,6 +1327,35 @@ internal sealed partial class ErbLoader
                     var loop = blocks.FirstOrDefault(b => b.Kind is "for" or "repeat" or "while" or "do");
                     Require(loop != null && loop.Kind == Text(v), "loop target");
                     Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
+                case "case-point": case "case-goto":
+                {
+                    // No synthetic loop or dispatch: the host resolves the same
+                    // constant dollar label in this procedure at setJumpTo().
+                    Require(!label.IsMethod && !label.IsEvent && !writer, "case transfer owner");
+                    casePoints ??= new();
+                    caseEdges ??= new();
+                    int ownerArm = blocks.FirstOrDefault(b => b.Kind == "if")?.Arm ?? -1;
+                    caseOwner ??= ownerArm;
+                    Require(caseOwner == ownerArm && casePoints.Count + caseEdges.Count < 256, "case transfer scope");
+                    string spelling = Id(v);
+                    Require(Regex.IsMatch(spelling, @"\A[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+\z"), "case identifier");
+                    string keyName = Config.ICVariable ? spelling.ToUpper() : spelling;
+                    if (kind == "case-point")
+                    {
+                        Require(casePoints.Count < 2 && index + 1 < ops.Length && Text(ops[index + 1].GetProperty("kind"))
+                            is not ("case-point" or "case" or "end-select" or "else" or "elseif" or "end"), "case landing");
+                        casePoints.Add((index, spelling, blocks.Count(b => b.Kind == "select")));
+                        var dollar = new GotoLabelLine(pos, keyName) { ParentLabelLine = label };
+                        Require(labelDic.AddLabelDollar(dollar), "duplicate case point");
+                        last = addLine(dollar, last);
+                    }
+                    else
+                    {
+                        caseEdges.Add((index, spelling));
+                        Emit("GOTO", new VoidArgument { IsConst = true, ConstStr = keyName });
+                    }
+                    break;
+                }
                 case "local-anchor":
                 {
                     // Keep an actual logical line and its position. Only forward
@@ -1583,6 +1615,21 @@ internal sealed partial class ErbLoader
             }
         }
         Require(blocks.Count == 0, "unterminated block");
+        if (caseOwner != null)
+        {
+            Require(casePoints.Count == 2 && caseEdges.Count >= 2 && !ops.Any(x => {
+                string k = Text(x.GetProperty("kind"));
+                return k is "for" or "next" or "repeat" or "rend" or "while" or "wend" or "do" or "loop"
+                    or "break" or "continue" or "forward" or "local-anchor" or "default" or "catch" or "end-catch"
+                    or "placeholder" or "fallthrough" || k.StartsWith("try", StringComparison.Ordinal)
+                    || k.StartsWith("debug-", StringComparison.Ordinal) || k.StartsWith("restart-", StringComparison.Ordinal);
+            }), "case transfer boundary");
+            var innerPoint = casePoints[0];
+            var outerPoint = casePoints[1];
+            Require(innerPoint.Depth > outerPoint.Depth && caseEdges[0].Pc < innerPoint.Pc
+                && outerPoint.Pc < caseEdges[^1].Pc && !StringComparer.OrdinalIgnoreCase.Equals(innerPoint.Name, outerPoint.Name)
+                && caseEdges.All(e => e.Name == (e.Pc < outerPoint.Pc ? outerPoint.Name : innerPoint.Name)), "case transfer link");
+        }
         // RESTART cannot leave an active loop. Completed loops re-enter through
         // their headers; all local edges must still pass the forward proof below.
         if (extendedRestart)

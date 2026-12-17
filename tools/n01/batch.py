@@ -253,6 +253,8 @@ class Build:
                     lines.append('调试单若 ' + render(value))
                 elif op.kind == 'local-anchor':
                     lines.append('局部标记 ' + value)
+                elif op.kind in ('case-point', 'case-goto'):
+                    lines.append(('选择定点 ' if op.kind == 'case-point' else '选择转往 ') + value)
                 elif op.kind == 'sif-line':
                     lines.append('插值说 ' + value.render() if isinstance(value, Format) else '说 ' + value)
                 elif op.kind in value_words:
