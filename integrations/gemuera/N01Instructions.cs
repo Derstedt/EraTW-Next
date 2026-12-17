@@ -1135,8 +1135,26 @@ internal sealed partial class ErbLoader
                 {
                     // Keep an actual logical line and its position. Only forward
                     // can emit a local jump; never mix its targets with this label.
-                    Require(!label.IsMethod && !writer && top == null && ops.Length > 1
-                            && ops.Count(x => Text(x.GetProperty("kind")) == "local-anchor") == 1
+                    string AnchorKind(J x) => Text(x.GetProperty("kind"));
+                    int anchorCount = ops.Count(x => AnchorKind(x) == "local-anchor");
+                    if (anchorCount == 2)
+                    {
+                        // Only one counter-free retry. No raw branch targets or
+                        // original loops can coexist with this anchor pair.
+                        var anchorNames = ops.Where(x => AnchorKind(x) == "local-anchor")
+                            .Select(x => Id(x.GetProperty("value"))).ToArray();
+                        int opening = Array.FindIndex(ops, x => AnchorKind(x) == "do");
+                        int closing = Array.FindIndex(ops, x => AnchorKind(x) == "loop");
+                        Require(!StringComparer.OrdinalIgnoreCase.Equals(anchorNames[0], anchorNames[1])
+                                && (top == null || blocks.Count == 1 && top.Kind == "do")
+                                && opening > 0 && closing > opening && AnchorKind(ops[opening - 1]) == "local-anchor"
+                                && AnchorKind(ops[closing - 1]) == "break" && ops[closing].GetProperty("value").GetInt64() == 1
+                                && ops.Select(AnchorKind).Where(k => k is "do" or "continue" or "break" or "loop"
+                                    or "for" or "repeat" or "while" or "select")
+                                    .SequenceEqual(new[] { "do", "continue", "break", "loop" }), "anchored retry");
+                    }
+                    else Require(anchorCount == 1 && top == null, "single local label");
+                    Require(!label.IsMethod && !writer && ops.Length > 1
                             && !ops.Any(x => {
                                 string k = Text(x.GetProperty("kind"));
                                 return k == "forward" || k.StartsWith("try", StringComparison.Ordinal)

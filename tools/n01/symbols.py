@@ -319,6 +319,12 @@ _CONST_VECTOR = re.compile(
     r'=[ \t]*([\w(),+* \t-]+)')
 
 
+# HeaderFileLoader retries unresolved DIM lines. Keep the identifier until
+# all headers have been read; never install a placeholder extent.
+_SAVED_TEXT = re.compile(
+    r'#DIMS[ \t]+(?:CHARADATA[ \t]+SAVEDATA|SAVEDATA[ \t]+CHARADATA)[ \t]+'
+    r'([^\W\d]\w{0,511})[ \t]*,[ \t]*([^\W\d]\w{0,511})')
+
 # A character owner is a runtime axis, not a second declared dimension.
 # Only a single unmodified integer cell can carry a decimal initializer.
 _SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?|GLOBAL[ \t]+SAVEDATA)[ \t]+)?'
@@ -576,6 +582,7 @@ class Symbols:
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     const_vectors: list[ConstVector] = field(default_factory=list)
+    saved_text_rows: list[tuple[str, str, str, int, int]] = field(default_factory=list)
     # None denotes a required one-dimensional REF, sized by its caller.
     private: dict[str, int | tuple[int, int] | None] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
@@ -732,6 +739,19 @@ class Symbols:
                     self.macros.pop(key, None)
                     self.constants.pop(self.constant_keys.pop(key, ''), None)
                     self.const_vectors.append(ConstVector(name, extent, values, path, source, row))
+                    continue
+            elif not merged and shared_ok and (saved := _SAVED_TEXT.fullmatch(code)):
+                name, extent = saved.groups()
+                if (_declared(code) == name and name.upper() not in _MODIFIERS
+                        and name.casefold() == name.lower()
+                        and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_') for c in name)):
+                    key = name.upper()
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    self.saved_text_rows.append((name, extent, path, source, row))
                     continue
             elif not merged and shared_ok and (decl := _SHARED.fullmatch(code)):
                 modifiers = (decl[2] or '').split()

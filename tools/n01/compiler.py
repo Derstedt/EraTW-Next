@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 58
-COMPILER = 'n01.69'
+IR_VERSION = 59
+COMPILER = 'n01.70'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1250,6 +1250,76 @@ def _ancestor_exit(ops: list[Op]) -> list[Op] | None:
     return None
 
 
+def _paired_if_guards(ops: list[Op]) -> list[Op] | None:
+    """One exit and one retry, each leaving exactly one IF for its parent arm."""
+    # The enclosing arm's own PC proves its whole ancestry. Keep the IF
+    # opener separately: an ELSE/ELSEIF source still needs the entire IF.
+    stack = []
+    labels = {}
+    jumps = {}
+    ends = {}
+    for i, op in enumerate(ops):
+        kind = op.kind
+        if (kind in LOOPS or kind in ('select', 'break', 'continue', 'forward')
+                or kind.startswith(('try', 'debug-', 'restart-'))):
+            return None
+        if kind in ('if', 'if-flag'):
+            stack.append((i, i))
+        elif kind in ('else', 'elseif'):
+            stack[-1] = (stack[-1][0], i)
+        elif kind == 'end':
+            ends[stack.pop()[0]] = i
+        elif kind == 'local-label':
+            if not stack or op.value in labels or len(labels) == 2:
+                return None
+            labels[op.value] = i, stack[-1][1]
+        elif kind == 'local-goto':
+            if len(stack) < 2 or op.value in jumps or len(jumps) == 2:
+                return None
+            jumps[op.value] = i, stack[-1][0], stack[-2][1]
+    if len(labels) != 2 or labels.keys() != jumps.keys():
+        return None
+    a, b = labels
+    if a.upper() == b.upper() or a.casefold() == b.casefold():
+        return None
+    exit_edge = retry_edge = None
+    for name, (jump, opening, parent) in jumps.items():
+        label, arm = labels[name]
+        if parent != arm:
+            return None
+        if label > jump:
+            exit_edge = opening, jump, label
+        else:
+            retry_edge = label, jump, ends[opening]
+    if exit_edge is None or retry_edge is None:
+        return None
+    start, leave, done = exit_edge
+    again, retry, stop = retry_edge
+    # Check expanded intervals, not just the two GOTO edges. Even properly
+    # nested intervals are unsafe if the inner DO captures the outer jump.
+    if not (done < again or stop < start
+            or start < again < stop < done and not again < leave < stop
+            or again < start < done < stop and not start < retry < done):
+        return None
+    result = []
+    for i, op in enumerate(ops):
+        if i == start:
+            result.append(Op('do', None, op.at))
+        if i == again:
+            result.append(Op('do', None, op.at))
+        elif i == leave:
+            result.append(Op('break', 'do', op.at))
+        elif i == done:
+            result.append(Op('loop', 0, op.at))
+        elif i == retry:
+            result.append(Op('continue', 'do', op.at))
+        else:
+            result.append(op)
+        if i == stop:
+            result.extend((Op('break', 'do', op.at), Op('loop', 1, op.at)))
+    return _bounded_structure(result)
+
+
 def _bounded_structure(result: list[Op]) -> list[Op] | None:
     if len(result) > 1_000_000:
         return None
@@ -1979,6 +2049,66 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         # the ordered remove/decrement pair before either operation can escape.
         return returns == 'int' and len(params) == 3 and params[0].default is params[2].default is None
 
+    def anchored_retry(stop: int) -> list[Op] | None:
+        # Called only for a complete non-REF procedure with two labels. No
+        # original loop: the only DO in its draft must be the generated retry.
+        labels = [i for i, o in enumerate(ops) if o.kind == 'local-label']
+        a, b = (ops[i].value for i in labels)
+        if (a.upper() == b.upper() or a.casefold() == b.casefold()
+                or any(word.upper() in symbols.macro_names or len(word) > 512
+                       or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', word)
+                       for word in (a, b))):
+            return None
+        depth = 0
+        jump = None
+        result = ops.copy()
+        for i, op in enumerate(ops):
+            kind = op.kind
+            if (kind in ('forward', 'select') or kind.startswith(('try', 'debug-', 'restart-'))
+                    or kind in LOOPS and not (author and kind == 'do')):
+                return None
+            if kind in ('if', 'if-flag'):
+                depth += 1
+            elif kind == 'end':
+                depth -= 1
+            elif kind == 'local-label':
+                if depth:
+                    return None
+                result[i] = op._replace(kind='local-anchor')
+            elif kind == 'local-goto':
+                if jump is not None or author:
+                    return None
+                jump = op
+        if author:
+            # Both labels are inert. Only the structured DO owns the edge.
+            shape = [(i, o) for i, o in enumerate(ops) if o.kind in ('do', 'continue', 'break', 'loop')]
+            if ([o.kind for _, o in shape] != ['do', 'continue', 'break', 'loop']
+                    or shape[0][0] - 1 not in labels or shape[-2][0] + 1 != shape[-1][0]
+                    or shape[-1][1].value != 1):
+                return None
+            return result
+        if jump is None or jump.value not in (a, b):
+            return None
+        target = labels[0 if jump.value == a else 1]
+        if ops[target].at.line >= jump.at.line:
+            return None
+        # Every physical transfer must be the exact one seen in IR. Exclude
+        # conditional text, renames, joins, list/FORM lookups and skipped rows.
+        for number, row in enumerate(physical_lines[header.line:stop], header.line + 1):
+            text = row.removesuffix('\r').strip(' \t')
+            if ('[[' in row or ';!;' in row or ';#;' in row
+                    or text.lstrip().upper().startswith(('[', '{', '}', 'TRYGOTO', 'TRYCGOTO'))):
+                return None
+            if number == jump.at.line:
+                if not re.fullmatch(r'GOTO[ \t]+' + jump.value, text):
+                    return None
+            elif text.lstrip().upper().startswith('GOTO'):
+                return None
+        # Retain the named line before DO, including its original span. Only
+        # the synthetic copy is consumed by the existing retry proof.
+        result.insert(target + 1, ops[target])
+        return _structure_retries(result, native=True)
+
     def isolated_anchor(stop: int) -> list[Op] | None:
         # Only a fully parsed procedure can prove absence of references. The
         # host resolves even GOTOFORM and TRYGOTOLIST under CurrentLabel.
@@ -1986,6 +2116,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if (len(ops) < 2 or not symbols.headers_known or symbols.macro_names is None
                 or any(isinstance(d, PrivateRef) for d in private)):
             return None
+        if sum(o.kind == 'local-label' for o in ops) == 2:
+            return anchored_retry(stop)
         index = None
         depth = 0
         for i, op in enumerate(ops):
@@ -2065,6 +2197,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             structured = _ancestor_retry(ops)
                         if structured is None:
                             structured = _ancestor_exit(ops)
+                        if structured is None:
+                            structured = _paired_if_guards(ops)
                 if structured is None and symbols.native and not restart:
                     structured = isolated_anchor(stop)
             if structured is None:
@@ -2532,7 +2666,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             arg = exact_target + rest
         anchor = author and symbols.native and key == 'LOCAL_ANCHOR'
         if anchor or not author and (key == 'GOTO' or line.startswith('$')):
-            if anchor and (method or transfer or blocks):
+            if anchor and (method or transfer and not physical_lines[transfer.line - 1].lstrip(' \t').startswith('局部标记')
+                           or blocks and not (len(blocks) == 1 and blocks[0].kind == 'do')):
                 raise Invalid('unsupported-transfer')
             label = anchor or line.startswith('$')
             target = line[1:] if label and not anchor else arg

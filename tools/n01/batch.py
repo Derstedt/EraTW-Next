@@ -1311,14 +1311,33 @@ class Session:
             resolve_aliases(symbols, package, forbidden, strict=native)
             symbols.resolve_time_macros(package, forbidden, strict=native)
             _resolve_const_vectors(symbols, strict=native)
-            for name, decl in list(symbols.shared.items()):
+            def shared_conflict(name: str) -> bool:
                 key = name.casefold().upper()
-                if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
-                        or key in label_keys or package.declarations[key] != 1):
+                return (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
+                        or key in label_keys or package.declarations[key] != 1)
+
+            for name, decl in list(symbols.shared.items()):
+                if shared_conflict(name):
                     if native:
                         source = tuple(snapshot)[decl.source]
                         raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
                     del symbols.shared[name]
+            # Process disables macro expansion in ERH. Only a conflict-checked
+            # integer CONST can restructure into a size; a bare vector reads [0].
+            for name, extent, path, source, line in symbols.saved_text_rows:
+                size = symbols.constant(extent)
+                vector = symbols.shared.get(extent)
+                if vector is not None and vector.const_values:
+                    size = vector.const_values[0]
+                if (shared_conflict(name) or shared_conflict(extent) or symbols.macro_names is None
+                        or any(n.upper() in symbols.macro_names or n.casefold() in symbols.methods
+                               or n in symbols.numeric_renames for n in (name, extent))
+                        or size is None or not 1 <= size <= 65536):
+                    if native:
+                        raise ValueError(f'{path}:{line}: unresolved or conflicting character text size')
+                    continue
+                symbols.shared[name] = Shared(name, 'str', size, True, source, line, chara=True)
+            symbols.saved_text_rows.clear()
             symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES,
                                               macro_names=symbols.macro_names if symbols.headers_known else None)
             symbols.text_methods = symbols.methods & package.strings

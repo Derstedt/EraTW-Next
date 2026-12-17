@@ -1136,7 +1136,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.69', 58))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.70', 59))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -1181,6 +1181,48 @@ RETURNF ARG'''
                              + target, encoding='utf-8')
             unit = Session().build(source, profile).files[entry.name][0]
             self.assertIn(code, {issue.code for issue in unit.issues})
+
+    def test_character_saved_text_named_extent(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        header = self.root / 'ink.erh'
+        entry = self.root / 'ink.erb'
+        declarations = (b'#DIMS CHARADATA SAVEDATA PageInk,LeafCount\n'
+                        b'#DIMS SAVEDATA CHARADATA MarginInk,Widths\n'
+                        b'#DIM CONST LeafCount = 3\n#DIM CONST Widths,2 = 4,1')
+        raw = (b'@SYSTEM_TITLE\nPageInk:0:0 = first\nPageInk:1:1 = second\nPageInk:1:2 = last\n'
+               b'MarginInk:1:3 = text\nPRINTFORML %MarginInk:1:3%\n'
+               b'MarginInk:0:1 = blue\nPRINTFORML %MarginInk:0:1%')
+        header.write_bytes(declarations)
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        packet = json.loads(_pack(build))
+        rows = [d for d in packet['shared'] if d['chara']]
+        for d, (name, width, line) in zip(rows, [('PageInk', 3, 1), ('MarginInk', 4, 2)], strict=True):
+            self.assertEqual(packet['sources'][d['source']]['path'], header.name)
+            self.assertEqual(d, dict(name=name, kind='str', size=width, save=True, chara=True,
+                                     second=None, source=d['source'], line=line))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([o['kind'] for o in ops].count('text-store'), 5)
+        for i in (3, 6):  # PRINTFORML emits format, newline.
+            self.assertEqual(ops[i + 1]['value']['fragments'], [ops[i]['value']['dest']])
+        for op in ops:
+            line, begin, end = op['at']
+            self.assertEqual(raw[begin:end].strip(), raw.splitlines()[line - 1])
+        self.assertIn('#DIMS CHARADATA SAVEDATA MarginInk, 4\n', build.shared_header())
+        self.assertIn('MarginInk:1:3', build.draft(entry.name))
+        for replacement in (b'#DEFINE LeafCount 3', b'#DIM LeafCount = 3', b'#DIM CONST LeafCount = 0',
+                            b'#DIM CONST LeafCount = 65537', b'#DIM CONST leafCount = 3',
+                            b'#DIM CONST LeafCount = 3\n#DIM pageink'):
+            header.write_bytes(declarations.replace(b'#DIM CONST LeafCount = 3', replacement))
+            with self.assertRaises(ValueError, msg=replacement):
+                compile_pack(self.root, profile=profile)
+        header.write_bytes(declarations)
+        for bad in (b'PageInk:2147483648:0 = bad', b'PRINTFORML %PageInk:0:3%', b'RETURN MarginInk:1:0'):
+            entry.write_bytes(b'@SYSTEM_TITLE\n' + bad)
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
 
     def test_n0134_character_shared_and_exact_constant(self):
         source, draft = self.root / 'source', self.root / 'draft'
@@ -1369,7 +1411,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.69', 58))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.70', 59))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1540,7 +1582,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.69', 58))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.70', 59))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1584,7 +1626,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.69', 58))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.70', 59))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -2179,7 +2221,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.69', 58))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.70', 59))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])
