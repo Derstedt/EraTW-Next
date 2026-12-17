@@ -386,8 +386,16 @@ internal sealed partial class ErbLoader
             Require(source.IsInteger && !source.Identifier.IsCharacterData, "loop step slot");
             step = source;
         }
-        if (repeat) Require(counter.Identifier.Name == "COUNT" && counter.getEl1forArg == 0 && step is SingleTerm { Int: 1 }
-                && start is SingleTerm a && a.Int == 0 && limit is SingleTerm b && b.Int > 0, "repeat");
+        if (repeat)
+        {
+            // The host reads End once after resetting COUNT. A live nonpositive limit skips the body.
+            bool live = limit is VariableTerm { isAllConst: true, Identifier: { Code: VariableCode.ARG or VariableCode.LOCAL,
+                IsPrivate: false, IsReference: false, IsForbid: false } }
+                && Items(value.GetProperty("limit").GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number;
+            Require(counter.Identifier.Name == "COUNT" && counter.getEl1forArg == 0 && step is SingleTerm { Int: 1 }
+                    && start is SingleTerm { Int: 0 } && (limit is SingleTerm { Int: > 0 }
+                        || live && counter.Identifier.Code == VariableCode.COUNT), "repeat");
+        }
         return new SpForNextArgment(counter, start, limit, step);
     }
 

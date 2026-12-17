@@ -203,7 +203,7 @@ class RandomIndex:
 @dataclass(frozen=True, slots=True)
 class RandomRange:
     # The host reads low, then high, then checks the interval and draws once.
-    low: int | Slot
+    low: int | Slot | Builtin
     high: Operand
 
 
@@ -277,7 +277,7 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE'})
+                           'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'})
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 _SIGNATURES = {
     'STRFINDU': ('ss', 'ssi'), 'UNICODE': ('i',), 'SPRITEHEIGHT': ('s',), 'SPRITEWIDTH': ('s',),
@@ -285,6 +285,7 @@ _SIGNATURES = {
     'SQRT': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
+    'MESSKIP': ('',),
     'CURRENTREDRAW': ('',), 'GETFONT': ('',), 'GETDEFCOLOR': ('',), 'TOUPPER': ('s',), 'CHARATU': ('si',), 'STRLENSU': ('s',),
     'STRCOUNT': ('ss',), 'STRLENS': ('s',), 'STRFIND': ('ss', 'ssi'), 'TOSTR': ('i', 'is'),
     'SUBSTRING': ('s', 'si', 'sii'), 'SUBSTRINGU': ('s', 'si', 'sii'),
@@ -326,6 +327,26 @@ def _check_builtin_bound(value: Operand | None, maximum: int) -> None:
         raise Invalid('builtin-arguments')
 
 
+_LAYOUT_KEYS = {
+    'GETCONFIG': {'ウィンドウ幅', 'フォントサイズ', '一行の高さ', 'PRINTCを並べる数', 'PRINTCの文字数',
+                  'WINDOW WIDTH', 'FONT SIZE', 'LINE HEIGHT', 'ITEMS PER LINE FOR PRINTC',
+                  'NUMBER OF ITEM CHARACTERS FOR PRINTC'},
+    'GETCONFIGS': {'フォント名', '描画インターフェース', 'FONT NAME', 'DRAWING INTERFACE'},
+}
+
+
+def _talent_lookup(value: Operand, symbols: Symbols) -> bool:
+    if not isinstance(value, GetNum) or value.bank != 'TALENT' or not symbols.headers_known:
+        return False
+    for name in ('GETNUM', 'TALENT'):
+        if (name in symbols.reserved or name in symbols.private or name in symbols.shared
+                or name.casefold() in symbols.methods):
+            return False
+    key = value.key
+    return isinstance(key, Literal) or (isinstance(key, Slot) and is_text(key)
+            and all(type(i) is int for i in key.indices) and symbols.private.get(key.bank.upper(), 0) is not None)
+
+
 def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
@@ -333,6 +354,16 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         raise Invalid('builtin-arguments')
     if name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
+    elif name in ('GETCONFIG', 'GETCONFIGS'):
+        # Only the public layout metrics of the running host, never a computed key.
+        valid = (symbols.headers_known and kinds == 's' and type(args[0]) is Literal
+                 and args[0].text in _LAYOUT_KEYS[name])
+    elif name == 'CSVTALENT':
+        # The first argument is a template number, never a live character index.
+        valid = (kinds == 'ii' and name.casefold() not in symbols.methods and _talent_lookup(args[1], symbols)
+                 and (type(args[0]) is int or type(args[0]) is Slot
+                      and all(type(i) is int for i in args[0].indices)
+                      and symbols.private.get(args[0].bank.upper(), 0) is not None))
     elif name == 'SUMCARRAY':
         # Pass the live character head. GetArraySumChara walks axis 0 and
         # keeps the resolved column; the host supplies [0, CHARANUM).
@@ -501,6 +532,18 @@ def stable_index(value) -> bool:
     if isinstance(value, Choice):
         return all(map(stable_index, (value.test, value.yes, value.no)))
     return False
+
+
+def _range_extreme(value, name: str, op: str) -> bool:
+    # MIN(cell, cell - cell) / MAX(cell, cell + cell). Only direct integer
+    # reads: a computed axis could hide a call, draw or negative literal.
+    if not (type(value) is Builtin and value.name == name and len(value.args) == 2):
+        return False
+    first, delta = value.args
+    return (type(delta) is Expr and delta.op == op and len(delta.args) == 2
+            and all(type(cell) is Slot and not is_text(cell)
+                    and all(type(i) in (int, str) for i in cell.indices)
+                    for cell in (first, *delta.args)))
 
 
 def _price_cell(cell, symbols: Symbols) -> bool:
@@ -730,6 +773,16 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     if tokens[pos] != ')':
                         raise Invalid('index-expression')
                     subs.append(Index(value))
+                elif (symbols and symbols.native and token == 'TALENT' and len(subs) == 1
+                      and tokens[pos] == 'GETNUM' and tokens[pos + 1] == '('):
+                    # ReduceVariableArgument consumes one primary, not the following binary operator.
+                    lookup = parse(8)
+                    if (not _talent_lookup(lookup, symbols) or not isinstance(subs[0], str)
+                            or subs[0].upper() not in ARRAYS or subs[0].upper() in symbols.reserved
+                            or subs[0].upper() in symbols.private or subs[0] in symbols.shared):
+                        raise Unsupported('talent-index')
+                    subs.append(Index(lookup))
+                    continue
                 else:
                     subs.append(tokens[pos])
                 pos += 1
@@ -745,7 +798,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     limit = parse(1)
                     if tokens[pos] == ',':
                         if not (type(limit) is int and limit in (0, 1) or
-                                type(limit) is Slot and not is_text(limit) and stable_index(limit)):
+                                type(limit) is Slot and not is_text(limit) and stable_index(limit) or
+                                symbols.headers_known and _range_extreme(limit, 'MIN', '-')):
                             raise Invalid('random-bound')
                         low = limit
                         pos += 1
@@ -763,6 +817,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     limit = symbols.constant(subs[0])
                     if limit is None:
                         limit = _resolve_slot(subs[0], [], symbols, False)
+                if isinstance(low, Builtin) and not (
+                        type(limit) is Expr and limit.op == '+' and len(limit.args) == 2
+                        and _range_extreme(limit.args[0], 'MAX', '+')
+                        and type(limit.args[1]) is int and limit.args[1] >= 0):
+                    raise Invalid('random-bound')
                 if isinstance(low, Slot) and not (type(limit) is Slot and stable_index(limit)):
                     raise Invalid('random-bound')
                 if is_text(limit) or (isinstance(limit, int) and limit <= (low or 0)) or (
@@ -1520,9 +1579,24 @@ def _padding_cell(cell: Slot, symbols: Symbols) -> bool:
 def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
     # Only outer commas specify a width. Never fold a live width into the
     # draft or synthesize a second evaluation of the string expression.
-    if not symbols.headers_known or len(args) not in (2, 3) or len(args) == 3 and args[2] != 'LEFT':
+    if not symbols.headers_known or len(args) not in (2, 3):
         raise Unsupported('format-mode')
     value = expression(args[0], symbols, actual=True)
+    if type(value) is Slot and value.bank == 'ITEMNAME':
+        # Keep the item index live. Only the width is a decimal literal.
+        align = args[2] if len(args) == 3 else None
+        if (align not in (None, 'LEFT', 'RIGHT') or not NUMBER.fullmatch(args[1]) or int(args[1]) > 4096
+                or len(value.indices) != 1 or value.bank in symbols.reserved or value.bank in symbols.private
+                or value.bank in symbols.shared or value.bank in symbols.macros):
+            raise Unsupported('format-mode')
+        axis = value.indices[0]
+        if not (type(axis) is int and 0 <= axis <= 2147483647
+                or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved
+                and axis not in symbols.private and axis not in symbols.shared and axis not in symbols.macros):
+            raise Unsupported('format-mode')
+        return PaddedText(value, int(args[1]), align)
+    if len(args) == 3 and args[2] != 'LEFT':
+        raise Unsupported('format-mode')
     width = expression(args[1], symbols)
     left = len(args) == 3
     if type(width) is int:

@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 42
-COMPILER = 'n01.53'
+IR_VERSION = 43
+COMPILER = 'n01.54'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -493,6 +493,19 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     return expression(item, symbols, actual=True)
 
 
+def _direct_call_value(item: str, symbols: Symbols) -> Operand:
+    # ff3ce7e ReadInt64 uses Convert.ToInt64 for radix literals. High-bit
+    # patterns become negative there, not a positive decimal draft operand.
+    if re.fullmatch(r'0(?:[xX][0-9a-fA-F]+|[bB][01]+)', item):
+        value = int(item, 0)
+        if value >= 2**64:
+            raise Invalid('integer')
+        if value >= 2**63:
+            raise Unsupported('integer')
+        return value
+    return call_value(item, symbols)
+
+
 def _padded_assignment(text: str, symbols: Symbols) -> Format:
     # Keep the quoted form and the suffix separate. A literal suffix (including
     # repetition) is one string-valued fragment, not another pass through FORM.
@@ -592,7 +605,14 @@ def _form_method(arg: str, symbols: Symbols) -> FormMethod:
 def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if key == 'REPEAT':
         count = expression(arg, symbols)
-        if not isinstance(count, int) or count <= 0:
+        # Keep a direct local cell live until REPEAT has reset COUNT:0.
+        if type(count) is Slot and symbols.native and symbols.headers_known:
+            if (not re.fullmatch(r'(?:ARG|LOCAL)[ \t]*:[ \t]*[0-9]+', arg)
+                    or count.bank not in ('ARG', 'LOCAL') or len(count.indices) != 1 or type(count.indices[0]) is not int
+                    or any(name in symbols.reserved or name in symbols.private or name in symbols.shared
+                           or name in symbols.macros or name in symbols.constants for name in (count.bank, 'COUNT'))):
+                raise Unsupported('repeat-bound')
+        elif not isinstance(count, int) or count <= 0:
             raise Unsupported('repeat-bound')
         return Counted(Slot('COUNT', (0,)), 0, count, 1)
     # A single trailing separator terminates the list; internal holes and
@@ -1232,8 +1252,8 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
     if not 1 <= len(items) <= 256:
         raise Invalid('arity')
     # Only a required argument: entry assigns the real global cell, never ARG.
-    if items == ('TARGET',) and symbols.headers_known and 'TARGET' not in symbols.reserved:
-        return (('TARGET', 0, None, True),)
+    if items in (('TARGET',), ('PLAYER',)) and symbols.headers_known and items[0] not in symbols.reserved:
+        return ((items[0], 0, None, True),)
     slots = set()
     result = []
     reserved = PRIVATE_RESERVED | BUILTINS | SYSTEM_VARIABLES
@@ -1341,11 +1361,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if signature:
             specs, signature = signature, ()
             names, pending = pending, ()
-            if specs[0][0] == 'TARGET':
+            if specs[0][0] in ('TARGET', 'PLAYER'):
                 if returns != 'int' or private or lengths:
                     reject('signature', header)
                     return
-                params = (Parameter(Slot('TARGET', (0,)), None),)
+                params = (Parameter(Slot(specs[0][0], (0,)), None),)
                 return
             declared = {d.name: d for d in private}
             refs = {d.name: d for d in private if isinstance(d, PrivateRef)}
@@ -1534,9 +1554,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             text_decl = key == '#DIMS'
             left, sep, initial = arg.partition('=') if symbols.native else (arg, '', '')
             left = left.strip(' \t')
-            if symbols.native and (ref := re.fullmatch(r'(?ai:REF)[ \t]+([^\W\d]\w*)', left)):
-                # The exact parameter name has already passed _native_header.
-                # No size, initializer, OUT modifier or implicit local storage.
+            if symbols.native and (ref := re.fullmatch(r'(?ai:REF)[ \t]+([^\W\d]\w*)(?:[ \t]*,[ \t]*0)?', left)):
+                # ff3ce7e: omitted size and a single ,0 both yield a rank-one
+                # reference. Neither declares storage or a default element.
                 spelling = ref[1]
                 bank = spelling.upper()
                 if (sep or spelling not in pending or len(spelling) > 512 or not symbols.headers_known
@@ -2220,7 +2240,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     match = (_PROCEDURE_NAME if symbols.native else NAME).match(arg)
                     if not match:
                         raise Invalid('call-name')
-                    args = tuple(call_value(item, symbols) if item else None
+                    direct = symbols.native and not author and key == 'CALL' and exact_target is None
+                    parse_actual = _direct_call_value if direct else call_value
+                    args = tuple(parse_actual(item, symbols) if item else None
                                  for item in arguments(arg[match.end():], holes=symbols.native))
                     if not author and key in ('TRYCALL', 'TRYJUMP'):
                         # As for a constant TRYFORM, require an exact closed

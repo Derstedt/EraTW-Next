@@ -177,6 +177,9 @@ namespace MinorShift.Emuera.GameProc
                     return new VariableStrArgTerm(code, key, position, bank);
                 }
                 Typed(i, "Index", "value");
+                if (!write && !shared && bank == "TALENT" && position == 1 && expr.ValueKind == JsonValueKind.Object
+                    && expr.GetProperty("type").ValueEquals("GetNum") && expr.GetProperty("bank").ValueEquals("TALENT"))
+                    return GetNum(expr, talentColumn: true);
                 return Integer(expr);
             }).ToArray();
             if (priceField)
@@ -235,14 +238,28 @@ namespace MinorShift.Emuera.GameProc
 
         private static readonly string[] PureBuiltins = {
             "STRLENS", "STRFIND", "STRFINDU", "UNICODE", "SUBSTRING", "SUBSTRINGU", "REPLACE", "TOSTR", "TOINT", "ISNUMERIC",
-            "SPRITEHEIGHT", "SPRITEWIDTH",
+            "SPRITEHEIGHT", "SPRITEWIDTH", "MESSKIP", "GETCONFIG", "GETCONFIGS",
             "MAX", "MIN", "LIMIT", "ABS", "INRANGE", "GETBIT", "FINDELEMENT", "GROUPMATCH", "STRCOUNT",
             "GETDEFCOLOR", "GETFONT", "CURRENTREDRAW", "TOUPPER", "CHARATU", "STRLENSU",
-            "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
+            "GETPALAMLV", "CHKFONT", "SPRITECREATED", "CSVEXP", "CSVABL", "CSVBASE", "CSVCFLAG", "CSVTALENT", "CSVCALLNAME", "POWER", "SQRT", "MATCH",
             "FINDCHARA", "CMATCH", "SUMCARRAY", "EXISTCSV", "NOSAMES", "ALLSAMES", "LINEISEMPTY", "GETNUM", "ESCAPE", "TOFULL", "MONEYSTR"
         };
 
-        private IOperandTerm GetNum(J x)
+        // Native Restructure checks a foldable GETNUM column via CheckElement. Bound IR
+        // keeps the lookup live; do the same check on that single result, not on
+        // dynamic keys (which go through the host's SparseArray indexer).
+        private sealed class TalentColumn(IOperandTerm lookup, VariableToken table) : IOperandTerm(EraType.Integer)
+        {
+            public override long GetIntValue(ExpressionMediator exm)
+            {
+                long column = lookup.GetIntValue(exm);
+                if (column < 0 || column >= table.GetLength())
+                    table.CheckElement(new long[] { 0, column }, new[] { false, true });
+                return column;
+            }
+        }
+
+        private IOperandTerm GetNum(J x, bool talentColumn = false, bool csvTalent = false)
         {
             Typed(x, "GetNum", "bank", "key");
             string bank = Id(x.GetProperty("bank"));
@@ -253,10 +270,14 @@ namespace MinorShift.Emuera.GameProc
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
             var key = Operand(x.GetProperty("key"));
             Require(token is { IsArray1D: true, IsPrivate: false } && token.Code.ToString() == bank && key.IsString, "getnum arguments");
+            if (csvTalent)
+                Require(bank == "TALENT" && key is SingleTerm or VariableTerm { isAllConst: true, Identifier.IsReference: false },
+                        "csv talent key");
             var table = new VariableTerm(token, Array.Empty<IOperandTerm>());
             var result = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, "GETNUM", new IOperandTerm[] { table, key }, false);
             Require(result is FunctionMethodTerm && result.IsInteger, "getnum builtin");
-            return result;
+            bool fixedKey = key is SingleTerm or VariableTerm { isAllConst: true, Identifier.CanRestructure: true };
+            return talentColumn && fixedKey ? new TalentColumn(result, token) : result;
         }
 
         // Inspect only signed integer literals. A live endpoint (or omitted end) stays on the native call.
@@ -304,12 +325,24 @@ namespace MinorShift.Emuera.GameProc
             Typed(x, "Builtin", "name", "args");
             string name = Text(x.GetProperty("name"));
             Require(name is not ("GETNUM" or "RAND") && nativeBuiltins.Contains(name), "unsupported or shadowed builtin");
-            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY";
+            bool noArgs = name is "GETDEFCOLOR" or "GETFONT" or "CURRENTREDRAW" or "LINEISEMPTY" or "MESSKIP";
             var raw = Items(x.GetProperty("args"), noArgs ? 0 : 256, noArgs ? 0 : 1);
+            if (name is "GETCONFIG" or "GETCONFIGS")
+            {
+                Require(raw.Length == 1, "layout arguments");
+                Typed(raw[0], "Literal", "text");
+                string key = Text(raw[0].GetProperty("text"));
+                Require(name == "GETCONFIG"
+                    ? key is "ウィンドウ幅" or "フォントサイズ" or "一行の高さ" or "PRINTCを並べる数" or "PRINTCの文字数"
+                        or "WINDOW WIDTH" or "FONT SIZE" or "LINE HEIGHT" or "ITEMS PER LINE FOR PRINTC"
+                        or "NUMBER OF ITEM CHARACTERS FOR PRINTC"
+                    : key is "フォント名" or "描画インターフェース" or "FONT NAME" or "DRAWING INTERFACE", "layout key");
+            }
             // Only FINDELEMENT(array, match, start, , exact) may omit an operand. The
             // native method reads the current array length for the null end at execution.
             var args = raw.Select((arg, i) => name == "FINDELEMENT" && raw.Length == 5 && i == 3 && Nil(arg)
-                ? null : name == "FINDELEMENT" && i == 0 ? SearchHead(arg) : Operand(arg)).ToArray();
+                ? null : name == "FINDELEMENT" && i == 0 ? SearchHead(arg)
+                : name == "CSVTALENT" && i == 1 ? GetNum(arg, csvTalent: true) : Operand(arg)).ToArray();
             // Some dialect projections check only arity or also advertise non-scalar overloads.
             Require(name switch {
                 "ABS" or "LIMIT" => args.All(a => a.IsInteger),
@@ -321,6 +354,8 @@ namespace MinorShift.Emuera.GameProc
                 "MONEYSTR" => args[0].IsInteger && (args.Length == 1 || args.Length == 2 && args[1].IsString),
                 "EXISTCSV" or "SQRT" or "UNICODE" => args.Length == 1 && args[0].IsInteger,
                 "CSVEXP" or "CSVABL" or "CSVBASE" or "CSVCFLAG" => args.Length is 2 or 3 && args.All(a => a.IsInteger),
+                "CSVTALENT" => args.Length == 2 && args.All(a => a.IsInteger)
+                    && args[0] is SingleTerm or VariableTerm { isAllConst: true, Identifier.IsReference: false },
                 "CSVCALLNAME" => args.Length is 1 or 2 && args.All(a => a.IsInteger),
                 "NOSAMES" or "ALLSAMES" => args.Length >= 2 && args.All(a => a.GetEraType() == args[0].GetEraType()),
                 // Pass the live head, not its first value. Only FINDELEMENT admits named system banks.
@@ -364,11 +399,24 @@ namespace MinorShift.Emuera.GameProc
             // The active registry also checks arity, types and array arguments. Do not fold or evaluate here.
             var term = GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, name, args, false);
             Require(term is FunctionMethodTerm && (name switch {
-                "UNICODE" => term.IsString,
-                "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" or "SUMCARRAY" => term.IsInteger,
+                "UNICODE" or "GETCONFIGS" => term.IsString,
+                "GETCONFIG" or "MESSKIP" => term.IsInteger,
+                "STRFINDU" or "SPRITEHEIGHT" or "SPRITEWIDTH" or "MATCH" or "FINDELEMENT" or "SUMCARRAY" or "CSVTALENT" => term.IsInteger,
                 _ => term.GetEraType() is EraType.Integer or EraType.String
             }), "builtin contract");
             return term;
+        }
+
+        // Match the complete MIN/MAX pair before binding. PricePair checks only
+        // a typed binary Expr; it does not bind or authorize a price-table read.
+        private static bool RangeExtreme(J value, string name, string op)
+        {
+            if (value.ValueKind != JsonValueKind.Object || !value.GetProperty("type").ValueEquals("Builtin")
+                    || !value.GetProperty("name").ValueEquals(name)) return false;
+            var args = Items(value.GetProperty("args"), 2, 2);
+            static bool Cell(J x) => x.ValueKind == JsonValueKind.Object && x.GetProperty("type").ValueEquals("Slot")
+                && x.GetProperty("indices").EnumerateArray().All(i => i.ValueKind is JsonValueKind.Number or JsonValueKind.String);
+            return Cell(args[0]) && PricePair(args[1], op, out var delta) && delta.All(Cell);
         }
 
         private IOperandTerm Operand(J x)
@@ -432,6 +480,12 @@ namespace MinorShift.Emuera.GameProc
                     IOperandTerm low;
                     if (lowValue.ValueKind == JsonValueKind.Number)
                         low = new SingleTerm(Number(lowValue, 1));
+                    else if (RangeExtreme(lowValue, "MIN", "-"))
+                    {
+                        Require(PricePair(highValue, "+", out var sum) && RangeExtreme(sum[0], "MAX", "+")
+                                && sum[1].ValueKind == JsonValueKind.Number && sum[1].GetInt64() >= 0, "min/max bounds");
+                        low = Integer(lowValue);
+                    }
                     else
                     {
                         Require(lowValue.GetProperty("type").ValueEquals("Slot") && AllowedIndex(lowValue)
@@ -613,8 +667,19 @@ namespace MinorShift.Emuera.GameProc
             Typed(part, "PaddedText", "value", "width", "align");
             J raw = part.GetProperty("value"), size = part.GetProperty("width"), align = part.GetProperty("align");
             bool left = !Nil(align), constant = size.ValueKind == JsonValueKind.Number;
-            Require(!left || align.ValueEquals("LEFT"), "text alignment");
             string kind = Text(raw.GetProperty("type"));
+            if (kind == "Slot" && raw.GetProperty("bank").ValueEquals("ITEMNAME"))
+            {
+                // Slot binds a bare integer bank as bank:0, never as a sampled value.
+                J axis = Items(raw.GetProperty("indices"), 1, 1)[0];
+                Require(constant && axis.ValueKind is JsonValueKind.Number or JsonValueKind.String,
+                        "item padding axis");
+                var item = Slot(raw);
+                Require(item.Identifier is { Code: VariableCode.ITEMNAME, IsString: true, IsArray1D: true,
+                    IsConst: true, IsPrivate: false, IsReference: false, IsForbid: false }, "item name table");
+                return PaddedPart(part, item);
+            }
+            Require(!left || align.ValueEquals("LEFT"), "text alignment");
             if (kind == "Slot")
             {
                 string bank = Id(raw.GetProperty("bank"));

@@ -473,9 +473,11 @@ def _try_envelope(template: tuple[str, ...], index: list[tuple[str, str]]) -> tu
 def _explicit_methods(value, tails: dict[int, tuple]):
     """Rewrite only linked IR. Walk children first so outer calls keep completed inner arguments."""
     if isinstance(value, Call) and id(value) in tails:
-        _, _, holes = tails[id(value)]
-        return Call(value.name, tuple(holes[i] if arg is None else _explicit_methods(arg, tails)
-                                      for i, arg in enumerate(value.args)))
+        text_positions, _, holes = tails[id(value)]
+        args = (holes[i] if arg is None else _explicit_methods(arg, tails)
+                for i, arg in enumerate(value.args))
+        return Call(value.name, tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
+                                      for i, arg in enumerate(args)))
     if isinstance(value, tuple):
         items = tuple(_explicit_methods(item, tails) for item in value)
         if all(a is b for a, b in zip(items, value)):
@@ -671,7 +673,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         for slot, unit in enumerate(group):
             if unit.name:
                 names[unit.name].append((path, slot))
-            if (any(p.default is None and p.dest.bank != 'TARGET' for p in unit.params)
+            if (any(p.default is None and p.dest.bank not in ('TARGET', 'PLAYER') for p in unit.params)
                     or any(isinstance(d, PrivateRef) for d in unit.private)):
                 ref_targets.add((path, slot))
             if unit.issues:
@@ -942,7 +944,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 method = isinstance(call, Method)
                                 if method and package is None and len(call.args) != len(target.params):
                                     raise Invalid('arity')
-                                # Only native methods can opt into integer -> string.
+                                # A unique ordinary CALL may opt into the same explicit conversion
+                                # as a method. Never use conversion to select a dispatch target.
                                 # Validate a temporary signature, then apply conversions to the
                                 # rewritten children (not to stale pre-link operands).
                                 args = call.args
@@ -964,7 +967,11 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                             holes[i] = Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                     args = tuple(holes.get(i, arg) for i, arg in enumerate(args))
                                 text_positions = set()
-                                if method and package and 'TOSTR' in package.builtins and not package.opaque:
+                                direct = (op.kind == 'call' and call is op.value and op.exact_target is None
+                                          and package and package.labels[call.name] == 1
+                                          and call.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(call.name)
+                                          and (dest, index) not in ref_targets and loc not in ref_targets)
+                                if (method or direct) and package and 'TOSTR' in package.builtins and not package.opaque:
                                     text_positions = {i for i, (arg, param) in enumerate(zip(args, target.params))
                                                       if is_text(param.dest) and not is_text(arg)}
                                     if text_positions:
@@ -972,7 +979,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                                      for i, arg in enumerate(args))
                                 values = Call(call.name, args).values_for(target.params)
                                 bare = isinstance(call.args, BareFirst)
-                                if bare or holes or (method and (text_positions or len(values) > len(args))):
+                                if bare or holes or text_positions or (method and len(values) > len(args)):
                                     defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                                      for v in values[len(args):])
                                     # Consume source evidence only after signature validation.
