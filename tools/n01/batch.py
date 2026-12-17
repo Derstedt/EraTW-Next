@@ -356,7 +356,7 @@ class Build:
                     word = {'setbit': '置位', 'clearbit': '清位', 'invertbit': '翻位'}[op.kind]
                     lines.append(f'{word} {value.dest.render()}, ' + ', '.join(map(render, value.bits)))
                 elif op.kind == 'case':
-                    items = (render(v) if isinstance(v, (Literal, GetNum, Slot, Method)) else str(v) for v in value)
+                    items = (render(v) if isinstance(v, (Literal, GetNum, Slot, Method, Expr)) else str(v) for v in value)
                     lines.append('取值 ' + ', '.join(items))
                 elif op.kind in terms:
                     text = render(value)

@@ -229,7 +229,13 @@ namespace MinorShift.Emuera.GameProc
 
         private IOperandTerm ColorValue(J value)
         {
-            if (value.ValueKind == JsonValueKind.Number) return new SingleTerm(Number(value, 0xffffff));
+            if (value.ValueKind == JsonValueKind.Number)
+            {
+                // Packed operand, never a single component. Leave RGB extraction to the host.
+                long packed = value.GetInt64();
+                Require(packed != long.MinValue, "color decimal magnitude");
+                return new SingleTerm(packed);
+            }
             Require(Text(value.GetProperty("type")) is "Builtin" or "StyleRead" or "Method" or "Slot", "color operand");
             return Integer(value);
         }

@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 56
-COMPILER = 'n01.67'
+IR_VERSION = 57
+COMPILER = 'n01.68'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -103,7 +103,7 @@ class BitWrite(NamedTuple):
     bits: tuple[int | Slot, ...]
 
 
-CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method
+CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method | Expr
 
 
 class RowFill(NamedTuple):
@@ -285,7 +285,7 @@ class Block:
     fallback: bool = False
     has_case: bool = False
     counter: Slot | None = None
-    text_selector: bool = False
+    text_selector: bool | None = None  # None until the selector has parsed successfully.
 
 
 @dataclass
@@ -434,7 +434,31 @@ def _case_arithmetic(value: Operand) -> bool:
     return type(value) is int
 
 
-def case_values(arg: str, text: bool, symbols: Symbols, *, author: bool = False) -> tuple[CaseValue, ...]:
+_CASE_CELL = NAME.pattern + r'(?::[0-9]{1,19}){2}'
+_CASE_COMPARE = re.compile(_CASE_CELL + r'[ \t]*>=[ \t]*' + _CASE_CELL)
+
+
+def _case_comparison(item: str, symbols: Symbols) -> Expr | None:
+    # A normal CASE compares the selector to the integer result, not to
+    # either operand. On a miss leave the existing diagnostics unchanged.
+    if not symbols.headers_known or symbols.macro_names is None or not _CASE_COMPARE.fullmatch(item):
+        return None
+    try:
+        value = expression(item, symbols)
+    except (Invalid, Unsupported):
+        return None
+    if type(value) is not Expr or value.op != '>=' or len(value.args) != 2:
+        return None
+    for cell in value.args:
+        if (type(cell) is not Slot or is_text(cell) or len(cell.indices) != 2
+                or any(type(i) is not int or not 0 <= i <= 2147483647 for i in cell.indices)
+                or cell.bank.upper() in ('IS', 'TO') or cell.bank.upper() in symbols.macro_names
+                or cell.bank not in symbols.shared and cell.bank.upper() in symbols.reserved):
+            return None
+    return value
+
+
+def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool = False) -> tuple[CaseValue, ...]:
     values: list[CaseValue] = []
     # ReduceCaseExpressions stops at EOL after consuming the last separator.
     if symbols.native:
@@ -450,6 +474,12 @@ def case_values(arg: str, text: bool, symbols: Symbols, *, author: bool = False)
             low, high = bounds
             values.append(Inclusive(_case_bound(low, symbols), _case_bound(high, symbols)))
             continue
+        # Test the complete item before the shared-cell shortcut consumes its prefix.
+        if text is False and symbols.native and '>=' in item:
+            body = item[1:-1] if author and item.startswith('(') and item.endswith(')') else item
+            if comparison := _case_comparison(body, symbols):
+                values.append(comparison)
+                continue
         # A shared cell is read when this arm is tested, regardless of persistence.
         if symbols.native and symbols.headers_known and (decl := symbols.shared.get(item.partition(':')[0])):
             if decl.kind != 'int' or decl.chara or decl.second is not None:
@@ -671,15 +701,35 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     return Counted(dest, expression(fields[1], symbols), expression(fields[2], symbols), step)
 
 
-def color(arg: str) -> int:
+def color(arg: str, *, native: bool = False, background: bool = False) -> int:
     parts = arguments(',' + arg)
     if len(parts) not in (1, 3):
         raise Invalid('color-arity')
+    if native and len(parts) == 1:
+        # SP_COLOR passes the whole Int64. Process.ScriptProc extracts RGB;
+        # neither a negative decimal nor high bits are component errors.
+        token = parts[0]
+        if integer_literal(token):
+            return int(token)
+        if (packed := _source_call_integer(token)) is not None:
+            if packed >= 2**63:  # no unsigned-to-signed reinterpretation in the draft
+                raise Unsupported('color-range')
+            return packed
     if len(parts) == 1 and re.fullmatch(r'0[xX][0-9a-fA-F]{1,6}', parts[0]):
         return int(parts[0], 16)
     if not all(INTEGER.fullmatch(v) for v in parts):
         raise Unsupported('color-value')
     values = tuple(map(int, parts))
+    if native and background and len(values) == 3:
+        # Only SETBGCOLOR consumes SP_COLOR's IsConst fast path. All three
+        # decimal literals restructure to SingleTerm. Addition carries across
+        # bytes; refuse any overflow instead of wrapping, masking or clamping.
+        r, g, b = values
+        red, green = r << 16, g << 8
+        total = red + green + b
+        if any(abs(n) >= 2**63 for n in (red, green, b, red + green, total)):
+            raise Unsupported('color-range')
+        return total
     limit = 0xffffff if len(values) == 1 else 255
     if any(not 0 <= n <= limit for n in values):
         raise Unsupported('color-range')
@@ -1993,7 +2043,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         ops.clear()
         errors.clear()
 
-    def statement(line: str, at: Span, *, debug_statement: bool = False) -> None:
+    def debug_test(cond: Operand) -> bool:
+        return (isinstance(cond, Expr) and cond.op == '==' and len(cond.args) == 2
+                and all(type(v) is Slot and not is_text(v) and v.bank != 'NO'
+                        and len(v.indices) == 1 and type(v.indices[0]) is int
+                        and symbols.private.get(v.bank.upper(), 0) is not None for v in cond.args))
+
+    def statement(line: str, at: Span, *, debug_statement: bool = False, paired: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
@@ -2150,7 +2206,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not author and returns == 'int' and blocks and all(b.kind == 'if' for b in blocks):
                     blocks.append(Block('empty-debug', at))
                     return
-                if blocks:
+                # In a single IF arm only the paired expansion or its exact draft may enter.
+                pair_arm = len(blocks) == 1 and top.kind == 'if' and not method and (paired or author)
+                if blocks and not pair_arm:
                     if len(blocks) != 1 or top.kind != 'select' or not top.has_case:
                         raise Invalid('debug-boundary')
                     if not (debug_statement or author):
@@ -2170,6 +2228,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             else:
                 if not top or top.kind != 'debug':
                     raise Invalid('debug-boundary')
+                if author and not errors and len(blocks) == 2 and blocks[0].kind == 'if':
+                    # The draft contains guard, test, one line, END and guard close.
+                    row = ops[-5:]
+                    if (len(row) != 5 or row[0].at != top.at or row[2].kind not in ('text', 'format')
+                            or [o.kind for o in row] != ['debug-if', 'if', row[2].kind, 'newline', 'end']
+                            or not debug_test(row[1].value) or at.line != top.at.line + 4
+                            or [o.at.line - top.at.line for o in row] != [0, 1, 2, 2, 3]):
+                        raise Invalid('debug-boundary')
                 blocks.pop()
                 kind = 'debug-end'
             if not errors:
@@ -2500,13 +2566,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key in ('SETCOLOR', 'SETBGCOLOR'):
             value = symbols.constant(arg) if symbols.native else None
             if value is not None:
-                value = color(str(value))
+                value = color(str(value), native=True)
             elif symbols.native and ('(' in arg or re.fullmatch(r'[^\W\d]\w*(?::\w+)*', arg)):
                 value = expression(arg, symbols)
                 if not isinstance(value, (Builtin, StyleRead, Method, Slot)):
                     raise Unsupported('color-value')
             else:
-                value = color(arg)
+                value = color(arg, native=symbols.native, background=key == 'SETBGCOLOR')
             op = Op('foreground' if key == 'SETCOLOR' else 'background', value, at)
         elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
             # Replacement uses just the low four bits. Negative constants warn;
@@ -2990,10 +3056,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 bind_parameter()
                 try:
                     cond = expression(guard[1].strip(' \t'), symbols)
-                    if (not isinstance(cond, Expr) or cond.op != '==' or len(cond.args) != 2
-                            or not all(type(v) is Slot and not is_text(v) and v.bank != 'NO'
-                                       and len(v.indices) == 1 and type(v.indices[0]) is int
-                                       and symbols.private.get(v.bank.upper(), 0) is not None for v in cond.args)):
+                    if not debug_test(cond):
                         raise Invalid('debug-sif-condition')
                     if not errors:
                         ops.append(Op('debug-sif', cond, at))
@@ -3028,7 +3091,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             continue
                         marked_debug = blocks[-1]
                     line = body
-                elif (single and not method and not blocks and not transfer and ops
+                elif (single and not method and not transfer and ops
+                      # The pending test already requires an IF or an active CASE.
+                      and (not blocks or len(blocks) == 1 and head == 'PRINTFORML')
                       and ops[-1].kind == 'debug-sif' and single.line + 1 == number
                       and head in ('PRINT', 'PRINTL', 'PRINTFORM', 'PRINTFORML') and '[[' not in body):
                     # Both physical lines disappear outside debug. Nest the already
@@ -3037,7 +3102,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     test = ops.pop()
                     single = None
                     try:
-                        statement('[IF_DEBUG]', test.at, debug_statement=True)
+                        statement('[IF_DEBUG]', test.at, debug_statement=True, paired=True)
                         ops.append(Op('if', test.value, test.at))
                         try:
                             statement(body, at)

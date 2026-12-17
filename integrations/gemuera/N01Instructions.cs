@@ -451,6 +451,24 @@ internal sealed partial class ErbLoader
         if (v.ValueKind == JsonValueKind.Number) return new CaseExpression { LeftTerm = new SingleTerm(v.GetInt64()) };
         if (v.GetProperty("type").ValueEquals("GetNum")) return new CaseExpression { LeftTerm = GetNum(v) };
         if (v.GetProperty("type").ValueEquals("Method")) return new CaseExpression { LeftTerm = Integer(v) };
+        if (v.GetProperty("type").ValueEquals("Expr"))
+        {
+            Typed(v, "Expr", "op", "args");
+            Require(v.GetProperty("op").ValueEquals(">="), "case comparison");
+            var sides = Items(v.GetProperty("args"), 2, 2);
+            VariableTerm CaseCell(J raw)
+            {
+                Require(Items(raw.GetProperty("indices"), 2, 2).All(x => x.ValueKind == JsonValueKind.Number),
+                        "case comparison axes");
+                var cell = Slot(raw);
+                Require(cell.IsInteger && !cell.Identifier.IsReference && !cell.Identifier.IsForbid,
+                        "case comparison cell");
+                return cell;
+            }
+            // Keep Normal: GetBool compares the live 0/1 result to the cached selector.
+            var comparison = OperatorMethodManager.ReduceBinaryTerm(Binary(">="), CaseCell(sides[0]), CaseCell(sides[1]));
+            return new CaseExpression { LeftTerm = comparison };
+        }
         if (v.GetProperty("type").ValueEquals("Slot"))
         {
             Require(sharedNames.Contains(Id(v.GetProperty("bank")))
@@ -973,8 +991,25 @@ internal sealed partial class ErbLoader
                     Emit(v.ValueKind == JsonValueKind.String ? "PRINTL" : "PRINTFORML", new ExpressionArgument(Form(v)));
                     break;
                 case "debug-if":
-                    // A guard may live inside an active CASE, never between arms or under a lowered SIF.
-                    Require(Nil(v) && (top == null || blocks.Count == 1 && top is { Kind: "select", HasCase: true }), "debug boundary");
+                    // In an IF arm only admit the complete adjacent SIF + output line.
+                    // Both the inner END and the debug END must precede the next branch.
+                    if (blocks.Count == 1 && top.Kind == "if")
+                    {
+                        string KindAt(int n) => Text(ops[index + n].GetProperty("kind"));
+                        int Offset(int n) => Position(src, ops[index + n].GetProperty("at")).LineNo - pos.LineNo;
+                        Require(!label.IsMethod && !writer && index + 5 < ops.Length && KindAt(1) == "if"
+                                && KindAt(2) is ("text" or "format") && KindAt(3) == "newline"
+                                && KindAt(4) == "end" && KindAt(5) == "debug-end", "paired debug body");
+                        // Original two-line spans or the five-line author expansion.
+                        Require((Offset(1), Offset(2), Offset(3), Offset(4), Offset(5)) is
+                                (0, 1, 1, 0, 1) or (1, 2, 2, 3, 4), "paired debug spans");
+                        Require(PricePair(ops[index + 1].GetProperty("value"), "==", out var pairCells)
+                                && pairCells.All(c => c.GetProperty("type").ValueEquals("Slot")
+                                    && Items(c.GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number),
+                                "paired debug comparison");
+                    }
+                    else Require(top == null || blocks.Count == 1 && top is { Kind: "select", HasCase: true }, "debug boundary");
+                    Require(Nil(v), "debug guard");
                     blocks.Push(new Scope(kind));
                     Emit("IF", new ExpressionArgument(new SingleTerm(Program.DebugMode ? 1 : 0))); break;
                 case "debug-end":
