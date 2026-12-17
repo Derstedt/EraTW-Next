@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 54
-COMPILER = 'n01.65'
+IR_VERSION = 55
+COMPILER = 'n01.66'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -645,7 +645,7 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
     if len(fields) not in (3, 4):
         raise Invalid('for-arity')
     dest = slot(fields[0], symbols)
-    if (len(dest.indices) != 1 or dest.bank.upper() in symbols.const_int
+    if (len(dest.indices) != 1 or symbols.readonly_integer(dest.bank)
             or (dest.bank not in ARRAYS and symbols.private.get(dest.bank.upper()) is None)
             or not isinstance(dest.indices[0], int)):
         raise Unsupported('for-counter')
@@ -968,6 +968,28 @@ def _guarded_skip(ops: list[Op]) -> list[Op] | None:
     return None if active or depth or retries else _bounded_structure(result)
 
 
+def _method_guarded_skip(ops: list[Op], return_kind: str) -> list[Op] | None:
+    # statement() admits one root SIF/GOTO and only subsequent root labels.
+    # Require a typed RETURNF in the skipped region and in the continuation,
+    # not necessarily adjacent to the join or exhaustive on either path.
+    region = 0
+    returned = set()
+    for op in ops:
+        if op.kind in LOOPS or op.kind in RESTART_WORDS or op.kind.startswith(('try', 'debug-')):
+            return None
+        if op.kind == 'local-goto':
+            region = 1
+        elif op.kind == 'local-label':
+            region = 2
+        elif op.kind == return_kind:
+            returned.add(region)
+    if not {1, 2} <= returned:
+        return None
+    # Exact, unique join; IF keeps the one evaluation, ELSE the GOTO span,
+    # END the label span. No method forward opcode or synthetic loop.
+    return _guarded_skip(ops)
+
+
 def _forward_ops(ops: list[Op]) -> list[Op] | None:
     """Resolve exact, local forward labels after SIF and output expansion."""
     result = []
@@ -1172,7 +1194,7 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
         target = slot(text, symbols, string=string)
     if not isinstance(target, Slot) or is_text(target) != string or target.bank in READONLY:
         raise Invalid('destination')
-    if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text or target.bank.upper() in symbols.const_int:
+    if target.bank == 'EQUIPNAME' or target.bank in symbols.const_text or symbols.readonly_integer(target.bank):
         raise Invalid('const-write')
     if symbols.private.get(target.bank.upper(), 0) is None:
         raise Invalid('ref-write')
@@ -1248,6 +1270,8 @@ def _indexed_store(match: re.Match, symbols: Symbols) -> Store:
     # single axis. Never turn this into a read-modify-write or a second call.
     bank, _, text, number = match.groups()
     decl = symbols.shared[bank]
+    if decl.const_values is not None:
+        raise Invalid('const-write')
     if (not symbols.headers_known or decl.kind != 'int' or decl.chara or decl.second is not None
             or bank.upper() in symbols.private or not integer_literal(number)):
         raise Unsupported('indexed-store')
@@ -1300,7 +1324,7 @@ def _row_fill(arg: str, symbols: Symbols) -> RowFill:
 def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, str]:
     if not symbols.headers_known or not NAME.fullmatch(name):
         raise Unsupported('array-name')
-    if write and (name in symbols.const_text or name.upper() in symbols.const_int):
+    if write and (name in symbols.const_text or symbols.readonly_integer(name)):
         raise Invalid('const-write')
     if name in symbols.shared:
         if symbols.shared[name].chara:
@@ -1415,7 +1439,7 @@ def _writer_operand(text: str, vector: str) -> str:
     return text
 
 
-def _writer_extent(ops, params) -> tuple[int, ...]:
+def _writer_extent(ops, params, *, flag_size: int | None = None) -> tuple[int, ...]:
     """One minimum per REF in parameter order, including all live reads."""
     pair = _text_pair(params)
     banks = [p.dest.bank for p in params[:2 if pair else 1]]
@@ -1452,14 +1476,22 @@ def _writer_extent(ops, params) -> tuple[int, ...]:
         if op.kind == 'return' and index and index == len(ops) - 1 and (type(v) is int if text else read(v)):
             continue
         if text:
-            if pair and op.kind in ('if', 'elseif'):
+            # SIF also lowers to if/if-flag ... end. The compact payload is
+            # a live FLAG index, not an integer condition or a REF extent.
+            if op.kind == 'if-flag':
+                # lower() supplies the frozen size (zero if unknown); bind()
+                # only recounts REF extents on units already accepted by lower().
+                if type(v) is not int or not 0 <= v <= 2147483647 or flag_size is not None and v >= flag_size:
+                    return ()
+                continue
+            if op.kind in ('if', 'elseif'):
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
                 if (type(v) is not Expr or v.op not in ('==', '!=') or len(v.args) != 2
                         or not any(type(a) is SharedTextSlot for a in v.args) or not all(map(text_atom, v.args))):
                     return ()
                 continue
-            if pair and op.kind in ('else', 'end') and v is None:
+            if op.kind in ('else', 'end') and v is None:
                 continue
             if (op.kind == 'text-store' and cell(v.dest) and text_form(v.value)
                     or pair and op.kind == 'string-store' and cell(v.dest) and cell(v.value)):
@@ -1844,9 +1876,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         restart = next((o for o in ops if o.kind in RESTART_WORDS), None) if returns != 'int' else None
         if restart and any(o.kind.startswith(('try', 'debug-')) for o in ops):
             reject('restart-context', restart.at)
+        return_kind = 'return-text-method' if returns == 'str' else 'return-method'
         if transfer:
             structured = None
-            if not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
+            if method:
+                # ff3ce7e GOTO is METHOD_SAFE; the native forward opcode is not.
+                if not errors and not any(isinstance(d, PrivateRef) for d in private):
+                    structured = _method_guarded_skip(ops, return_kind)
+            elif not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
                 if symbols.native:
                     structured = _forward_ops(ops)
                 # Only verified native forward edges may coexist with RESTART.
@@ -1875,7 +1912,6 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('empty', header)
         if ops and ops[0].kind == 'fallthrough' and len(ops) != 1:
             reject('invalid-fallthrough', ops[0].at)
-        return_kind = 'return-text-method' if returns == 'str' else 'return-method'
         if ops and ops[0].kind == 'placeholder' and len(ops) != 1:
             reject('invalid-placeholder', ops[0].at)
         adapted_return = False
@@ -1890,7 +1926,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('method-fallthrough', method)
         if not errors and any(isinstance(d, PrivateRef) for d in private):
             if (not params or lengths or not (
-                    not method and returns is None and _writer_extent(ops, params)
+                    not method and returns is None and _writer_extent(ops, params, flag_size=frozen_sum_sizes.get('FLAG', 0))
                     or returns == 'str' and all(p.default is None for p in params) and _ref_debug_body(ops, private)
                     or returns == 'int' and _ref_integer_body(ops, params, private))):
                 reject('ref-body', header)
@@ -2315,7 +2351,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if label and symbols.native:
                 # LogicalLineParser passes the remainder after '$' to Analyse.
                 target = target.lstrip(' \t')
-            if (method or (label and single) or not symbols.headers_known
+            if method:
+                # Only a single native SIF GOTO from and to the empty stack.
+                # No unguarded jump, backward edge, second jump or arm crossing.
+                if (not symbols.native or blocks or (label and not transfer)
+                        or not label and (not single or transfer)):
+                    raise Invalid('unsupported-transfer')
+            if ((label and single) or not symbols.headers_known
                     or not re.fullmatch(r'[^\W\d]\w*', target, 0 if symbols.native else re.ASCII)
                     or target.upper() in symbols.reserved or target.upper() in symbols.private):
                 raise Invalid('unsupported-transfer')

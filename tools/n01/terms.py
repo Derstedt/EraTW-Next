@@ -406,7 +406,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             valid = type(size) is int and size > 0 and bank.upper() not in symbols.const_int
         elif (decl := symbols.shared.get(bank)) is not None:
             size = decl.size
-            valid = decl.kind == 'int' and not decl.chara and decl.second is None
+            valid = decl.kind == 'int' and not decl.chara and decl.second is None and decl.const_values is None
         else:
             valid = bank in ('FLAG', 'TFLAG', 'GLOBAL', 'ITEM', 'RESULT', 'LOCAL', 'ARG') and bank not in symbols.reserved
             # IsArrayRangeValid checks each supplied endpoint independently, even
@@ -461,7 +461,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         elif name == 'FINDELEMENT' and (decl := symbols.shared.get(head.bank)) is not None:
             # The bound shared token, not a copy of the first value, is searched.
             valid = (symbols.native and symbols.headers_known and decl.kind == 'int'
-                     and not decl.chara and decl.second is None and type(head) is Slot)
+                     and not decl.chara and decl.second is None and decl.const_values is None and type(head) is Slot)
             if valid:
                 for bound in args[2:4]:
                     _check_builtin_bound(bound, decl.size)
@@ -638,7 +638,8 @@ def _name_cell_axis(axis: str | Index, symbols: Symbols) -> Index:
             or key in _NAME_READS | NAMES | {'CSTR', 'NO', 'RAND'}):
         raise Unsupported('index')
     if shared := symbols.shared.get(name):
-        if shared.kind != 'int' or shared.chara or shared.second is not None or key in symbols.private:
+        if (shared.kind != 'int' or shared.chara or shared.second is not None
+                or shared.const_values is not None or key in symbols.private):
             raise Unsupported('index')
     elif (type(symbols.private.get(key)) is not int or key in symbols.private_text
           or key in symbols.const_int or key in symbols.reserved):
@@ -767,6 +768,11 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                 raise Invalid('shared-index')
         elif not _declared_index(indices, shared.size, symbols):
             raise Invalid('shared-index')
+        if shared.const_values is not None and isinstance(indices[0], Index):
+            # Preserve live named axes and their canonical draft spelling, not arbitrary calls.
+            axis = indices[0].value
+            if not (type(axis) is int or type(axis) is Slot and axis.indices == (0,) and not is_text(axis)):
+                raise Unsupported('index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
         if not indices:

@@ -606,7 +606,13 @@ internal sealed partial class ErbLoader
         void TextAtom(J part)
         {
             if (part.GetProperty("type").ValueEquals("Literal")) Literal(part);
-            else Cell(part, false); // Pair only: both banks are REF, never a scalar.
+            else
+            {
+                // A single text REF may have an integer second parameter.
+                // Never count that scalar as a text cell or a second borrow.
+                Require(pair || Id(part.GetProperty("bank")) == Bank(0), "writer text reference");
+                Cell(part, false);
+            }
         }
         bool wrote = false;
         var ops = Items(unit.GetProperty("ops"), 1000000, 1);
@@ -621,7 +627,14 @@ internal sealed partial class ErbLoader
             }
             if (textWriter)
             {
-                if (pair && kind is "if" or "elseif")
+                if (kind == "if-flag")
+                {
+                    // Assemble binds Variable("FLAG", ...) against the actual
+                    // token length, then the ordinary IF reads it at runtime.
+                    Number(v, int.MaxValue);
+                    continue;
+                }
+                if (kind is "if" or "elseif")
                 {
                     Typed(v, "Expr", "op", "args");
                     var sides = Items(v.GetProperty("args"), 2, 2);
@@ -630,7 +643,7 @@ internal sealed partial class ErbLoader
                     foreach (J side in sides) TextAtom(side);
                     continue;
                 }
-                if (pair && kind is "else" or "end") { Require(Nil(v)); continue; }
+                if (kind is "else" or "end") { Require(Nil(v)); continue; }
                 Require(kind == "text-store" || pair && kind == "string-store", "text writer body");
                 Typed(v, "TextStore", "dest", "value");
                 Cell(v.GetProperty("dest"), true);

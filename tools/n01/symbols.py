@@ -286,6 +286,7 @@ class Shared:
     chara: bool = False
     global_save: bool = False
     initial: int | None = None
+    const_values: tuple[int, ...] | None = None
 
     def wire(self) -> dict:
         # Preserve the shape of existing declarations, including source coordinates.
@@ -294,11 +295,28 @@ class Shared:
             del row['global_save']
         if self.initial is None:
             del row['initial']
+        if self.const_values is None:
+            del row['const_values']
         return row
 
     @property
     def cells(self) -> int:
         return self.size * (self.second or 1)
+
+
+class ConstVector(NamedTuple):
+    name: str
+    extent: str | None
+    values: str
+    path: str
+    source: int
+    line: int
+
+
+# Separate from scalar literal/alias folding. No joined lines or executable syntax.
+_CONST_VECTOR = re.compile(
+    r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w{0,511})[ \t]*(?:,[ \t]*([\w()+* \t-]+))?'
+    r'=[ \t]*([\w(),+* \t-]+)')
 
 
 # A character owner is a runtime axis, not a second declared dimension.
@@ -549,6 +567,7 @@ class Symbols:
     text_methods: frozenset[str] = frozenset()
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
+    const_vectors: list[ConstVector] = field(default_factory=list)
     # None denotes a required one-dimensional REF, sized by its caller.
     private: dict[str, int | tuple[int, int] | None] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
@@ -575,6 +594,10 @@ class Symbols:
     digit_columns: dict[tuple[str, str], Definition] = field(default_factory=dict)
     local_sizes: dict[str, int] = field(default_factory=dict)  # Unit-scoped explicit #LOCAL(S)SIZE only.
     sum_sizes: dict[str, int] = field(default_factory=_SUM_DEFAULTS.copy)
+
+    def readonly_integer(self, name: str) -> bool:
+        return (name.upper() in self.const_int
+                or name in self.shared and self.shared[name].const_values is not None)
 
     def constant(self, token: str) -> int | None:
         if self.headers_known and token in self.constants and token.upper() not in self.private:
@@ -679,6 +702,21 @@ class Symbols:
                     continue
                 if strict:
                     raise ValueError(f'{path}:{row}: unsupported TIME macro')
+            elif (shared_ok and (vector := _CONST_VECTOR.fullmatch(code))
+                  and (',' in vector[3] or vector[2] and re.fullmatch(r'-?[0-9]{1,19}', vector[3]))):
+                name, extent, values = vector.groups()
+                key = name.casefold().upper()
+                if (key not in _MODIFIERS and not name.startswith('_') and name.casefold() == name.lower()
+                        and re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name)
+                        and _declared(code) == name):
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    # Reserve now, evaluate after package-wide scalar/alias conflict filtering.
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    self.const_vectors.append(ConstVector(name, extent, values, path, source, row))
+                    continue
             elif shared_ok and (decl := _SHARED.fullmatch(code)):
                 modifiers = (decl[2] or '').split()
                 name = decl[3]

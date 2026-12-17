@@ -21,11 +21,11 @@ from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        BareTextPair, _ref_guard, _writer_extent, lower)
-from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
+from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Shared, Symbols, builtin_conflicts
 from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
-                    TOKEN, calls, is_text, render)
+                    TOKEN, calls, expression, integer_literal, is_text, render)
 
 
 @dataclass(frozen=True)
@@ -191,7 +191,9 @@ class Build:
 
     def shared_header(self) -> str:
         """Companion declarations for reimport of the complete editable draft set."""
-        return ''.join(('#DIMS ' if d.kind == 'str' else '#DIM ')
+        return ''.join(f"#DIM CONST {d.name}, {d.size} = {', '.join(map(str, d.const_values))}\n"
+                       if d.const_values is not None else
+                       ('#DIMS ' if d.kind == 'str' else '#DIM ')
                        + ('GLOBAL ' if d.global_save else 'CHARADATA ' if d.chara else '')
                        + ('SAVEDATA ' if d.save else '') + d.name
                        + (f' = {d.initial}' if d.initial is not None else f', {d.size}') + (f', {d.second}' if d.second is not None else '') + '\n'
@@ -1086,6 +1088,61 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     return {path: tuple(group) for path, group in linked.items()}
 
 
+def _const_integer(text: str, scope: Symbols) -> int:
+    """Reduce only exact scalar CONST reads and checked integer +, -, * trees."""
+    text = text.strip(' \t')
+    if integer_literal(text):
+        return int(text)
+    # Reject live slots, token rewrites, increments, calls and non-decimal literals.
+    tokens = TOKEN.findall(text)
+    if (not tokens or len(tokens) > 128 or any(
+            part not in ('(', ')', '+', '-', '*') and not integer_literal(part)
+            and scope.constant(part) is None for part in tokens)):
+        raise Invalid('const-expression')
+
+    def fold(node):
+        if type(node) is int:
+            return node
+        if type(node) is not Expr or node.op not in ('+', '-', '*'):
+            raise Invalid('const-expression')
+        left = fold(node.args[0])
+        if len(node.args) == 1:
+            value = -left if node.op == '-' else left
+        else:
+            right = fold(node.args[1])
+            value = left + right if node.op == '+' else left - right if node.op == '-' else left * right
+        # The draft must be representable as a signed decimal (magnitude first).
+        if abs(value) >= 2**63:
+            raise Invalid('const-range')
+        return value
+
+    return fold(expression(text, scope))
+
+
+def _resolve_const_vectors(symbols: Symbols, *, strict: bool) -> None:
+    if not symbols.const_vectors:
+        return
+    # HeaderFileLoader defers DIM. No row order selection or vector-to-vector chains.
+    scope = Symbols(native=True, constants=symbols.constants)
+    for row in symbols.const_vectors:
+        try:
+            if (not symbols.headers_known or symbols.macro_names is None
+                    or row.name.upper() in symbols.macro_names or row.name in symbols.numeric_renames
+                    or row.name.casefold() in symbols.methods or row.name in symbols.shared):
+                raise Invalid('const-name')
+            count = row.values.count(',') + 1
+            size = count if row.extent is None else _const_integer(row.extent, scope)
+            if not 1 <= size <= 1_000_000 or count != size:
+                raise Invalid('const-size')
+            values = tuple(_const_integer(item, scope) for item in row.values.split(','))
+        except ValueError as error:
+            if strict:
+                raise ValueError(f'{row.path}:{row.line}: unsupported constant vector') from error
+            continue  # Keep its reservation; never create a zero-filled stand-in.
+        symbols.shared[row.name] = Shared(row.name, 'int', size, False, row.source, row.line, const_values=values)
+    symbols.const_vectors.clear()
+
+
 class Session:
     """One-generation, in-memory cache of source-local lowering only."""
 
@@ -1227,6 +1284,7 @@ class Session:
                     symbols.constants.pop(name, None)
             resolve_aliases(symbols, package, forbidden, strict=native)
             symbols.resolve_time_macros(package, forbidden, strict=native)
+            _resolve_const_vectors(symbols, strict=native)
             for name, decl in list(symbols.shared.items()):
                 key = name.casefold().upper()
                 if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden

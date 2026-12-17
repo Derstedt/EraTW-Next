@@ -295,8 +295,10 @@ namespace MinorShift.Emuera.GameProc
             {
                 bool globalSave = d.TryGetProperty("global_save", out J globalFlag);
                 bool initialized = d.TryGetProperty("initial", out J initial);
+                bool constant = d.TryGetProperty("const_values", out J values);
                 // Each extension has exactly one extra field; Fields also rejects the pair.
                 if (globalSave) Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line", "global_save");
+                else if (constant) Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line", "const_values");
                 else if (initialized) Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line", "initial");
                 else Fields(d, "name", "kind", "size", "second", "save", "chara", "source", "line");
                 int source = Number(d.GetProperty("source"), sources.Length - 1);
@@ -308,18 +310,23 @@ namespace MinorShift.Emuera.GameProc
                 J second = d.GetProperty("second");
                 // CHARADATA has one declared dimension. Its owner is a live character, not a matrix row.
                 Require(kind is "int" or "str" && (Nil(second) || (kind == "int" && !save && !chara)), "shared declaration");
-                int size = Number(d.GetProperty("size"), chara && kind == "int" && Nil(second) ? 1_000_000 : 65536, 1);
+                int size = Number(d.GetProperty("size"), (chara || constant) && kind == "int" && Nil(second) ? 1_000_000 : 65536, 1);
                 int[] lengths = Nil(second) ? new[] { size } : new[] { size, Number(second, 65536, 1) };
                 long total = (long)size * (Nil(second) ? 1 : lengths[1]);
                 Require(total + cells <= 8000000, "shared limits");
                 cells += (int)total;
                 Require(!save || Config.SystemSaveInBinary, "shared save format");
-                if (globalSave || initialized)
+                if (globalSave || initialized || constant)
                     Require(kind == "int" && !chara && Nil(second), "shared integer vector");
                 if (globalSave)
                     Require(globalFlag.ValueKind == JsonValueKind.True && save, "global save declaration");
                 long[] defaults = null;
-                if (initialized)
+                if (constant)
+                {
+                    Require(!save, "shared constant save");
+                    defaults = Items(values, size, size).Select(n => n.GetInt64()).ToArray();
+                }
+                else if (initialized)
                 {
                     // Ordinary binary SAVEDATA overlays this default after SetDefaultLocalValue.
                     Require(!globalSave && size == 1 && initial.ValueKind == JsonValueKind.Number, "shared initializer");
@@ -336,12 +343,12 @@ namespace MinorShift.Emuera.GameProc
                 // seeds both construction and SetDefault; a one-time SET would lose the reset value.
                 var data = new UserDefinedVariableData {
                     Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = kind == "str", Dimension = lengths.Length,
-                    Lengths = lengths, Save = save, CharaData = chara, Global = globalSave, DefaultInt = defaults
+                    Lengths = lengths, Save = save, CharaData = chara, Global = globalSave, Const = constant, DefaultInt = defaults
                 };
                 // The character factory registers the definition for allocation and binary save/load per character.
                 VariableToken token = chara ? variables.CreateUserDefCharaVariable(data) : variables.CreateUserDefVariable(data);
                 Require((chara || token is UserDefinedVariableToken { IsStatic: true })
-                        && token.IsCharacterData == chara && !token.IsPrivate && token.IsGlobal == globalSave && token.IsSavedata == save
+                        && token.IsConst == constant && token.IsCharacterData == chara && !token.IsPrivate && token.IsGlobal == globalSave && token.IsSavedata == save
                         && token.GetEraType() == (kind == "str" ? EraType.String : EraType.Integer) && token.Dimension == lengths.Length
                         && token.GetLength(0) == size && (Nil(second) || token.GetLength(1) == lengths[1]), "shared storage");
                 ids.AddUseDefinedVariable(token);
@@ -365,8 +372,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.65"
-                        && root.GetProperty("ir").GetInt32() == 54, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.66"
+                        && root.GetProperty("ir").GetInt32() == 55, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
