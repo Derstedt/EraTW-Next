@@ -425,6 +425,22 @@ class NativeFormatTests(unittest.TestCase):
                     'CALLFORM Gate[[007]]On()', 'SIF ARG^[[007]] ;#; WAIT'):
             self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
 
+    def test_numeric_rename_decl_and_actuals(self):
+        from tools.n01.terms import resolve_conditional_renames
+
+        symbols = Symbols(native=True)
+        symbols.table('CSV/_Rename.csv', b'3,Blue\n5,Sky-2\n')
+        for line, expected in (
+                ('@Shade(ARG, ARG:1=[[Blue]])', '@Shade(ARG, ARG:1=3)'),
+                ('CALL Shade(1, [[Blue]])', 'CALL Shade(1, 3)'),
+                ('SIF ARGS == @"[x]%NAME:[[Sky-2]]%" ; ok', 'SIF ARGS == @"[x]%NAME:5%" ; ok'),
+                ('RETURN ARG + [[Blue]]', 'RETURN ARG + 3')):
+            self.assertEqual(resolve_conditional_renames(line, symbols), expected)
+        for bad in ('@Shade[[Blue]](ARG)', '@Shade(ARGS=[[Blue]])', '@Shade(ARG:[[Blue]])',
+                    '@Shade(ARG=[[Blue]],ARG:1=[[Missing]])', 'CALL Shade(1, "[[Blue]]")',
+                    'CALL Shade(1, x[[Blue]])', 'RETURN [[Blue]]1', 'SIF ARGS == @"[x][[Blue]]"'):
+            self.assertEqual(resolve_conditional_renames(bad, symbols), bad)
+
     def test_conditional_numeric_rename_boundaries(self):
         from tools.n01.terms import ConditionalText, resolve_conditional_renames
 

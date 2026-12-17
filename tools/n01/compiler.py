@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 51
-COMPILER = 'n01.62'
+IR_VERSION = 52
+COMPILER = 'n01.63'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -834,36 +834,91 @@ def _retry_with_exit(ops: list[Op]) -> list[Op] | None:
 
 
 def _guarded_skip(ops: list[Op]) -> list[Op] | None:
-    """IF x; GOTO L; ENDIF; body; $L -> IF x; ELSE; body; ENDIF.
+    """Structure noncrossing, same-arm IF x; GOTO L; ENDIF regions.
 
-    No new loop or numeric PC. Keep the original condition (including effects)
-    and the binding of every BREAK/CONTINUE in the surrounding loop.
+    Forward guards skip via ELSE; backward guards retry via counter-free DO.
+    The original IF (including any effects) always runs at the original site.
     """
-    edges = [i for i, op in enumerate(ops) if op.kind in ('local-goto', 'local-label')]
-    if len(edges) != 2 or any(op.kind in CATCH_OPS or op.kind == 'forward' for op in ops):
-        return None
-    jump, label = edges
-    if (not jump or jump + 2 >= label or ops[jump].kind != 'local-goto'
-            or ops[label].kind != 'local-label' or ops[label].value != ops[jump].value
-            or ops[jump - 1].kind not in ('if', 'if-flag') or ops[jump + 1].kind != 'end'):
-        return None
-    # Only a whole same-arm slice. Never enter/leave a loop or jump over one.
-    depth = 0
-    for op in ops[jump + 2:label]:
-        kind = op.kind
-        if kind in LOOPS or kind.upper() in LOOP_END:
+    labels: dict[str, int] = {}
+    last: dict[str, int] = {}
+    folded = set()
+    upper = set()
+    for i, op in enumerate(ops):
+        if op.kind in CATCH_OPS or op.kind == 'forward':
             return None
-        if kind in ('if', 'if-flag', 'select'):
-            depth += 1
-        elif kind in ('elseif', 'else', 'case', 'default', 'end', 'end-select'):
-            if not depth:
+        if op.kind == 'local-label':
+            if op.value.casefold() in folded or op.value.upper() in upper:
                 return None
-            if kind in ('end', 'end-select'):
-                depth -= 1
-    if depth:
+            folded.add(op.value.casefold())
+            upper.add(op.value.upper())
+            labels[op.value] = i
+        elif op.kind == 'local-goto':
+            last[op.value] = i
+    if not labels or labels.keys() != last.keys():
         return None
-    return _bounded_structure(ops[:jump] + [Op('else', None, ops[jump].at)] + ops[jump + 2:label]
-                              + [Op('end', None, ops[label].at)] + ops[label + 1:])
+
+    # Each open region records its unique label PC and original branch depth.
+    # No arm separator or loop boundary at that depth may be crossed, even
+    # when a different arm/loop would later restore the same numeric depth.
+    active: list[tuple[int, int]] = []
+    result = []
+    depth = retries = i = 0
+    while i < len(ops):
+        op = ops[i]
+        kind = op.kind
+        if (kind in ('if', 'if-flag') and i + 2 < len(ops)
+                and ops[i + 1].kind == 'local-goto' and ops[i + 2].kind == 'end'):
+            jump = ops[i + 1]
+            label = labels[jump.value]
+            result.append(op)
+            if label > i:
+                # A label cannot serve as both a forward join and a retry.
+                if label <= i + 3 or last[jump.value] > label:
+                    return None
+                active.append((label, depth))
+                result.append(Op('else', None, jump.at))
+            else:
+                if not active or active[-1] != (label, depth):
+                    return None
+                result.extend((Op('continue', 'do', jump.at), ops[i + 2]))
+                if i + 1 == last[jump.value]:
+                    active.pop()
+                    retries -= 1
+                    # False at the last guard falls through. CONTINUE tests
+                    # LOOP 1; neither path changes an enclosing counter.
+                    result.extend((Op('break', 'do', jump.at), Op('loop', 1, jump.at)))
+            i += 3
+            continue
+        if kind == 'local-goto':
+            return None  # not a whole guard
+        if kind == 'local-label':
+            if last[op.value] > i:
+                active.append((i, depth))
+                retries += 1
+                result.append(Op('do', None, op.at))
+            else:
+                if not active or active[-1] != (i, depth):
+                    return None
+                # Several guards can share this join. Close only the suffix
+                # of the stack; a crossing edge leaves an unclosed region.
+                while active and active[-1] == (i, depth):
+                    active.pop()
+                    result.append(Op('end', None, op.at))
+        else:
+            if active and (kind in LOOPS or kind.upper() in LOOP_END):
+                return None
+            if retries and kind in ('break', 'continue'):
+                return None  # never capture an original loop transfer
+            if kind in ('if', 'if-flag', 'select'):
+                depth += 1
+            elif kind in ('elseif', 'else', 'case', 'default', 'end', 'end-select'):
+                if not depth or active and active[-1][1] >= depth:
+                    return None
+                if kind in ('end', 'end-select'):
+                    depth -= 1
+            result.append(op)
+        i += 1
+    return None if active or depth or retries else _bounded_structure(result)
 
 
 def _forward_ops(ops: list[Op]) -> list[Op] | None:

@@ -386,6 +386,19 @@ def _without_disabled(lines: list[str], numeric_renames: dict[str, str] | None =
     return lines if skip or joined or conditional else active
 
 
+_ARG_DEFAULT_KEY = re.compile(
+    r'([,(][ \t]*ARG(?::[0-9]+)?[ \t]*=[ \t]*)\[\[([\w\u200b]+)\]\](?=[ \t]*(?:[,)]|$))')
+
+
+def rename_arg_defaults(line: str, values: dict[str, str]) -> str:
+    # The declaration scan and lowering must see the very same fixed label.
+    # No substitution in its name, a destination, a string or a joined header.
+    if (not line.startswith('@') or not _LABEL.match(line) or any(c in line for c in '";\\{}')):
+        return line
+    code = _ARG_DEFAULT_KEY.sub(lambda m: m[1] + values[m[2]] if m[2] in values else m[0], line)
+    return line if '[' in code or ']' in code else code
+
+
 def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: bool = False,
                       numeric_renames: dict[str, str] | None = None) -> set[str] | frozenset[str]:
     """Detect shadows before lowering, including declarations in rejected units."""
@@ -438,7 +451,10 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
             continue
         code = _header_code(line).strip()
         if '[[' in code:
-            return unknown()
+            if erb and numeric_renames and physical.strip(' \t') == line and line == code:
+                code = rename_arg_defaults(code, numeric_renames)
+            if '[[' in code:
+                return unknown()
         # The label defines only its name. Parameter destinations are existing
         # variables and defaults may reference a builtin without shadowing it.
         label = _LABEL.match(code)

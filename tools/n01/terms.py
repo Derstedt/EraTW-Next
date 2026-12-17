@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, fields, is_dataclass
 from typing import NamedTuple
 
-from .symbols import BUILTINS, INSTRUCTION_METHODS, PURE_BUILTINS, Symbols, _IDENTIFIER
+from .symbols import BUILTINS, INSTRUCTION_METHODS, PURE_BUILTINS, Symbols, _IDENTIFIER, rename_arg_defaults
 
 
 class Unsupported(ValueError):
@@ -1546,7 +1546,7 @@ _CONDITIONAL_NUMBER = re.compile(
 _RENAME_METHOD = re.compile(
     r'(?<![^ \t(,=<>!&|^+*/%-])([^\W\d]\w*)\[\[([\w\u200b]+)\]\](\w*)(?=[ \t]*\()')
 _RENAME_FORM = re.compile(r'(?ai:PRINTFORM[LW]?)[ \t]+|(?:LOCALS|RESULTS)(?::[0-9]+)?[ \t]*=(?!=)[ \t]*')
-_RENAME_KEY = re.compile(r'\[\[[\w\u200b]+\]\]')
+_RENAME_KEY = re.compile(r'\[\[[\w\u200b .\-·]+\]\]')
 _NUMERIC_CONDITION = re.compile(r'(?ai:IF|ELSEIF|SIF|CASE)[ \t]+')
 _NUMERIC_STORE = re.compile(r'([^\W\d]\w*(?::\w+)*)[ \t]*[+\-*/%]?=(?!=)[ \t]*')
 _NUMERIC_CALL = re.compile(r'(?ai:CALLF|SELECTCASE)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
@@ -1569,7 +1569,8 @@ def _rename_fields(text: str, symbols: Symbols) -> str:
                 pieces.extend((text[start:pos + 1], _rename_operands(body, symbols)))
                 start = end
             pos = end + 1
-        elif text[pos] in '[]':
+        elif text.startswith(('[[', ']]'), pos):
+            # A single display bracket is literal, never a key delimiter.
             raise Unsupported('rename')
         else:
             pos += 1
@@ -1618,6 +1619,8 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
             or '[[' not in line or ';!;' in line or ';#;' in line):
         return line
     try:
+        if line.startswith('@'):
+            return rename_arg_defaults(line, symbols.numeric_renames)
         if match := _CONDITIONAL_STORE.match(line):
             name, wrapper = match.groups()
             if not (name.upper() in TEXT_BANKS or name in symbols.private_text.values()
@@ -1634,23 +1637,27 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
 
         # A semicolon is ordinary commentary only in the statement contexts
         # below. Preserve the suffix verbatim for the compiler's comment policy.
-        code = strip_comment(line)
+        # Scan at original offsets: a key in a percent field would otherwise
+        # make interpolation_end stop before a following ordinary comment.
+        scan = _RENAME_KEY.sub(lambda m: '0' * len(m[0]), line) if '@"' in line else line
+        code = line[:len(strip_comment(scan))]
         if '[[' not in code:
             return line
-        # Replace one whole numeric token, never a procedure name, title,
-        # column or bit list. Ordinary lowering still validates the entire line.
-        direct = re.match(r'(?ai:CALL)[ \t]+[^\W\d]\w*[ \t]*[,(][ \t]*', code)
-        result = re.match(r'(?ai:RETURN)[ \t]+', code)
+        # Keep the static target and every separator. Only the normal argument
+        # parser and linker may decide omissions, types and target ownership.
+        direct = re.match(r'(?ai:CALL)[ \t]+[^\W\d]\w*[ \t]*(?=[,(])', code)
+        result = re.match(r'(?ai:RETURNF?)[ \t]+', code)
+        if head := direct or result:
+            return line[:head.end()] + _rename_operands(code[head.end():], symbols) + line[len(code):]
+        # Keep the narrower character and bit destination rule.
         field = re.match(r'(?:(?ai:SETBIT|CLEARBIT|INVERTBIT)[ \t]+CFLAG|'
                          r'(?:(?ai:SELECTCASE)[ \t]+)?(?:CFLAG|TCVAR|TALENT|EXP|SOURCE)):(?=\[\[)', code)
-        if head := direct or result or field:
+        if head := field:
             token = _CONDITIONAL_NUMBER.match(code, head.end())
             if not token or token[1] not in symbols.numeric_renames:
                 return line
             tail = code[token.end():].lstrip(' \t')
-            if ('[[' in tail or ']]' in tail or result and tail
-                    or direct and tail and not tail.startswith((',', ')'))
-                    or field and not code.startswith(':', token.end())):
+            if '[[' in tail or ']]' in tail or not code.startswith(':', token.end()):
                 return line
             return line[:token.start()] + symbols.numeric_renames[token[1]] + line[token.end():]
         call = _NUMERIC_CALL.match(code)
