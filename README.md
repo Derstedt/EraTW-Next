@@ -8,7 +8,7 @@
 
 ## 从这里开始
 
-- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md) → [测试治理 v3](docs/TESTING_GOVERNANCE.md)。
+- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md) → [测试治理](docs/TESTING_GOVERNANCE.md)（先定最低证据和共享硬上限，验够即停）。
 - **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [全周期总案](docs/product/README.md) → [实施计划](docs/IMPLEMENTATION_PLAN.md)。
 - **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置六个轻量 Skill，支持按文件读取，不要求购买某一模型。
 - **负责维护与招募**：[维护者手册](docs/MAINTAINER_GUIDE.md) → [路线图](docs/ROADMAP.md) → [全部文档](docs/README.md)。
