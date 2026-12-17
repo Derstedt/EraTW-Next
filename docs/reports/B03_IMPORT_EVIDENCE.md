@@ -1,5 +1,7 @@
 # B03: 已下载的 Godot CI 日志诊断
 
+> 候选记录，非主线实装。命令、相对路径与结果仅按原分支及文内指定的测试基线解读，不能替代[整体验收](../product/VERIFY.md)。 [#189 原稿 · a1b7845](https://github.com/EraTw-Next/EraTW-Next/blob/a1b7845f90a5b41fb0950eb83ac193636da61f62/docs/reports/B03_IMPORT_EVIDENCE.md)
+
 关联 [#97](https://github.com/Derstedt/EraTW-Next/issues/97)。这是只读分诊工具，不改变超时、重试、发行门槛和角色原生运行。
 
 下载 GitHub Actions 中**单个作业**的纯文本日志（不是工作流 ZIP），从仓库根运行：
