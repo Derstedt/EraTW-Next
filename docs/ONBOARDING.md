@@ -1,6 +1,6 @@
 # 新贡献者入口
 
-先读本页、[协作 SOP](COLLABORATION_SOP.md)，再读你认领的任务。无需把所有设计文档背下来。
+先读本页、[协作 SOP](COLLABORATION_SOP.md)和[测试治理](TESTING_GOVERNANCE.md)，再读你认领的任务。动手前确认文件白名单、最低证据、最小验证命令（或复用证据）和适用额度。无需把所有设计文档背下来。
 主线检查与游戏原型分开。接手原型时先看[候选接续手册](product/CANDIDATES.md)，确认对应分支和实际入口。
 
 ## 选择合适的第一项贡献
@@ -24,7 +24,7 @@
 1. 选一个 Ready 且无人认领的任务。先说清「只改什么、做哪一步、看到什么算通过」；不确定就先问。
 2. 有写权限就 clone 主仓库，否则先 Fork 再 clone 自己的 Fork。记下主仓库最新 `main` 的提交号（基准 SHA）。
 3. 再查最新评论，按[协作 SOP](COLLABORATION_SOP.md) 的模板评论认领。有写权限就自行指派并登记；否则等维护者确认。认领后从该基准建任务分支。
-4. 只改任务范围；本地验证；提交；推送自己的分支；打开 Draft PR。
+4. 只改任务范围；复用已有证据，只补适用的最短验证；提交；推送自己的分支；打开 Draft PR。
 5. 贴上实际命令、结果和不确定之处。回应审查，合并后在 Issue 收尾。
 
 使用 GitHub Desktop 也可以完成 Fork／clone、创建分支、查看 diff、提交和 Push；
@@ -51,7 +51,6 @@ git switch -c docs/Txx-clear-purpose
 
 ```sh
 python tools/check_repo.py
-python -m unittest discover -s tests -v
 git status --short
 git diff
 git add docs/ONBOARDING.md
@@ -59,7 +58,7 @@ git add docs/ONBOARDING.md
 git diff --cached
 ```
 
-正常情况下，仓库检查显示 `PASS`，单元测试列出测试数并以 `OK` 结束。若失败，保留报错并在 Draft PR 中说明。
+本例只改文档，仓库检查应显示 `PASS`。若失败，保留报错并在 Draft PR 中说明。
 核对暂存差异只有本任务的改动后，替换示例提交说明，再提交并推送：
 
 ```sh
@@ -68,21 +67,20 @@ git push -u origin docs/Txx-clear-purpose
 ```
 
 Fork 用户 clone 自己的仓库，并将原仓库设为 `upstream`；从最新 `upstream/main` 建分支，
-最终向 `Derstedt/EraTW-Next:main` 提 PR。不会处理冲突时暂停并求助，勿执行网上随机找到的强制重置命令。
+最终向 `EraTw-Next/EraTW-Next:main` 提 PR。不会处理冲突时暂停并求助，勿执行网上随机找到的强制重置命令。
 
 ## 当前实际需要的环境
 
 仓库管理工具：Git、Python 3.11 或更高；只用 Python 标准库，无 pip 安装步骤。
 Windows 上 `python` 不可用但已装 Python Launcher 时，可用 `py -3` 替代。
-第一次应运行：
+文档贡献可运行：
 
 ```sh
 python --version
 python tools/check_repo.py
-python -m unittest discover -s tests -v
 ```
 
-这些检查仅验证文档、契约样例与管理脚本，**不验证 ERB 或 Godot 游戏运行**。
+改管理工具时才选相关单测。仓库的 CI 照常运行；这些检查**不验证 ERB 或 Godot 游戏运行**。
 测试失败应附完整错误和 Python／操作系统版本，不要删测试。
 
 Godot、.NET、编辑器 Rust／Node 环境由技术探针确认后写入锁定版本表。
