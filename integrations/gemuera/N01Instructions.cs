@@ -350,7 +350,18 @@ internal sealed partial class ErbLoader
         bool less = PricePair(raw, "<", out var pair);
         if ((!less && !PricePair(raw, ">", out pair)) || !PriceSlot(pair[0])) return Integer(raw);
         J axis = Items(pair[0].GetProperty("indices"), 1, 1)[0];
-        CheckLivePriceAxis(axis);
+        if (less && axis.ValueKind == JsonValueKind.String && axis.ValueEquals("COUNT")
+                && pair[1].ValueKind == JsonValueKind.Number)
+        {
+            // Check identity and capacity only. Slot binds a live COUNT:0
+            // VariableTerm; REPEAT/REND may change it before every lookup.
+            var counter = GlobalStatic.IdentifierDictionary.GetVariableToken("COUNT", null, true);
+            Require(!privateNames.Contains("COUNT") && !sharedNames.Contains("COUNT")
+                    && counter is { Code: VariableCode.COUNT, IsInteger: true, IsArray1D: true,
+                        IsPrivate: false, IsCharacterData: false, IsReference: false, IsForbid: false }
+                    && counter.GetLength() > 0, "price count axis");
+        }
+        else CheckLivePriceAxis(axis);
         var price = Slot(pair[0], priceField: true);
         if (PriceSlot(pair[1]))
         {
@@ -701,23 +712,70 @@ internal sealed partial class ErbLoader
                 IsReference: false, IsForbid: false } && token.Code.ToString() == bank, "writer integer identity");
             Number(axis, token.GetLength() - 1);
         }
-        void Guard(J x)
+        bool PublicCell(J x, bool liveActor = false)
         {
-            if (x.GetProperty("type").ValueEquals("Slot")) { IntegerCell(x); return; }
+            if (x.ValueKind != JsonValueKind.Object || !x.GetProperty("type").ValueEquals("Slot")) return false;
+            string bank = Id(x.GetProperty("bank"));
+            bool character = bank is "CFLAG" or "TALENT";
+            if (!character && bank is not ("LOCAL" or "ARG") && !(bank.Length == 1 && bank[0] is >= 'A' and <= 'Z'))
+                return false;
+            Typed(x, "Slot", "bank", "indices");
+            int count = character ? 2 : 1;
+            var axes = Items(x.GetProperty("indices"), count, count);
+            Require(!Bank(0).Equals(bank) && (!pair || Bank(1) != bank) && !sharedNames.Contains(bank), "writer public slot");
+            // LOCAL and ARG are function-relative. Variable() checks their live
+            // length under the writer's own label during assembly, not here.
+            int limit = 1_000_000;
+            if (character)
+            {
+                if (axes[0].ValueKind == JsonValueKind.String)
+                {
+                    if (!liveActor) return false;
+                    Require(Id(axes[0]) is "MASTER" or "TARGET" or "PLAYER" or "ASSI", "writer actor");
+                }
+                else Number(axes[0], int.MaxValue);
+            }
+            if (bank is not ("LOCAL" or "ARG"))
+            {
+                var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
+                Require(token is { IsInteger: true, IsArray1D: true, IsPrivate: false, IsReference: false, IsForbid: false }
+                        && token.IsCharacterData == character && token.Code.ToString() == bank, "writer public identity");
+                limit = Math.Min(limit, token.GetLength());
+            }
+            Number(axes[^1], limit - 1);
+            return true;
+        }
+        void Guard(J x, bool compound)
+        {
+            void Scalar(J item)
+            {
+                if (!compound || !PublicCell(item, true)) IntegerCell(item);
+            }
+            if (x.GetProperty("type").ValueEquals("Slot")) { Scalar(x); return; }
+            if (compound && x.GetProperty("type").ValueEquals("Builtin"))
+            {
+                Typed(x, "Builtin", "name", "args");
+                string name = Text(x.GetProperty("name"));
+                Require(name != "RAND" && nativeBuiltins.Contains(name), "writer pure builtin");
+                // Integer -> Operand -> Builtin checks signature, result and shadowing at assembly.
+                foreach (J arg in Items(x.GetProperty("args"), 256, 1))
+                    if (arg.ValueKind == JsonValueKind.Number) arg.GetInt64(); else Scalar(arg);
+                return;
+            }
             Typed(x, "Expr", "op", "args");
             var sides = Items(x.GetProperty("args"), 2, 2);
             string op = Text(x.GetProperty("op"));
             if (op == "||")
             {
                 // Validate every borrow now. Only the host operator evaluates the arms.
-                Guard(sides[0]);
-                Guard(sides[1]);
+                Guard(sides[0], compound);
+                Guard(sides[1], compound);
                 return;
             }
             Require(op is "==" or "!=", "writer comparison");
             if (sides[1].ValueKind == JsonValueKind.Number)
             {
-                IntegerCell(sides[0]);
+                Scalar(sides[0]);
                 sides[1].GetInt64();
                 return;
             }
@@ -748,6 +806,26 @@ internal sealed partial class ErbLoader
                     // token length, then the ordinary IF reads it at runtime.
                     Number(v, int.MaxValue);
                     continue;
+                }
+                bool compound = false;
+                if (rootIf)
+                {
+                    if (pair && PublicCell(v)) continue;
+                    if (v.GetProperty("type").ValueEquals("Expr") && v.GetProperty("args").GetArrayLength() == 2)
+                    {
+                        J args = v.GetProperty("args");
+                        string guardOp = Text(v.GetProperty("op"));
+                        if (pair && guardOp is ("==" or "!=") && args[1].ValueKind == JsonValueKind.Number && PublicCell(args[0]))
+                        {
+                            Typed(v, "Expr", "op", "args");
+                            args[1].GetInt64();
+                            continue;
+                        }
+                        compound = guardOp == "||" && i + 2 < ops.Length && ops[i + 1].GetProperty("kind").ValueEquals("text-store")
+                            && ops[i + 2].GetProperty("kind").ValueEquals("end")
+                            && args[0].ValueKind == JsonValueKind.Object && args[0].GetProperty("type").ValueEquals("Expr")
+                            && args[1].ValueKind == JsonValueKind.Object && args[1].GetProperty("type").ValueEquals("Builtin");
+                    }
                 }
                 if (pair && rootIf && v.GetProperty("type").ValueEquals("Expr") && v.GetProperty("op").ValueEquals("!="))
                 {
@@ -784,7 +862,7 @@ internal sealed partial class ErbLoader
                 }
                 if (kind is "if" or "elseif")
                 {
-                    Guard(v);
+                    Guard(v, compound);
                     continue;
                 }
                 if (kind is "else" or "end") { Require(Nil(v)); continue; }
@@ -954,6 +1032,7 @@ internal sealed partial class ErbLoader
         Dictionary<int, int?> pending = null;
         bool forbidForward = false, hasFor = false, legacyExit = false;
         bool extendedRestart = false, hasDebugSif = false;
+        int rootAnchors = 0;
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
@@ -1226,7 +1305,34 @@ internal sealed partial class ErbLoader
                     // can emit a local jump; never mix its targets with this label.
                     string AnchorKind(J x) => Text(x.GetProperty("kind"));
                     int anchorCount = ops.Count(x => AnchorKind(x) == "local-anchor");
-                    if (anchorCount == 2)
+                    // A mixed root/arm set must use the same policy even when
+                    // its first label precedes the IF. Use real scopes for each
+                    // position below; nested DO alone is not an IF arm.
+                    bool HasArmAnchor()
+                    {
+                        int depth = 0;
+                        foreach (var entry in ops)
+                        {
+                            switch (AnchorKind(entry))
+                            {
+                                case "if": case "if-flag": depth++; break;
+                                case "end": depth--; break;
+                                case "local-anchor" when depth > 0: return true;
+                            }
+                        }
+                        return false;
+                    }
+                    Require(anchorCount <= 4, "local label count");
+                    if (HasArmAnchor())
+                    {
+                        Require(ops.Where(x => AnchorKind(x) == "local-anchor").Select(x => Id(x.GetProperty("value")))
+                                .Distinct(StringComparer.OrdinalIgnoreCase).Count() == anchorCount, "duplicate arm label");
+                        Require(top == null ? ++rootAnchors == 1 : blocks.Any(b => b.Kind == "if")
+                                && blocks.All(b => b.Kind != "select"), "local label arm");
+                        Require(ops.Any(x => (AnchorKind(x) is "break" or "continue")
+                                && Text(x.GetProperty("value")) == "do"), "structured arm transfer");
+                    }
+                    else if (anchorCount == 2)
                     {
                         // Only one counter-free retry. No raw branch targets or
                         // original loops can coexist with this anchor pair.

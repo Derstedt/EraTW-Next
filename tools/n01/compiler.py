@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import BUILTINS, FALLEN_DEFAULTS, HOST_FUNCTIONS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
+from .symbols import BUILTINS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 62
-COMPILER = 'n01.73'
+IR_VERSION = 63
+COMPILER = 'n01.74'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1360,7 +1360,7 @@ def _local_regions(ops: list[Op], symbols: Symbols) -> list[Op] | None:
     arm = -1
     for i, op in enumerate(ops):
         kind = op.kind
-        if (kind in ('forward', 'local-anchor', 'catch', 'end-catch')
+        if (kind in ('forward', 'catch', 'end-catch')
                 or kind.startswith(('try', 'debug-', 'restart-'))):
             return None
         if kind in ('if', 'if-flag', 'select') or kind in LOOPS:
@@ -1793,19 +1793,48 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
                         and name not in symbols.macro_names and name not in symbols.constant_keys
                         and name.casefold() not in symbols.methods for name in ('CFLAG', 'MASTER'))))
 
-    def guard(value):
+    def public_cell(value, *, live_actor=False):
+        # No private, shared or computed subscript. Unlike a table column, a
+        # character ID is not bounded by VariableSize; Slot binds it live.
+        if type(value) is not Slot:
+            return False
+        bank, axes = value
+        names = (bank,)
+        if bank in ('CFLAG', 'TALENT') and len(axes) == 2:
+            actor, column = axes
+            if live_actor and actor in ('MASTER', 'TARGET', 'PLAYER', 'ASSI'):
+                names += (actor,)
+            elif type(actor) is not int or not 0 <= actor <= 2147483647:
+                return False
+        elif bank in ('LOCAL', 'ARG', *LETTER_BANKS) and len(axes) == 1:
+            column, = axes
+        else:
+            return False
+        return (type(column) is int and 0 <= column < 1_000_000
+                and (symbols is None or symbols.macro_names is not None
+                     and column < symbols.sum_sizes.get(bank, 0)
+                     and all(name not in symbols.private and name not in symbols.shared and name not in symbols.reserved
+                             and name not in symbols.macro_names and name not in symbols.constant_keys
+                             and name.casefold() not in symbols.methods for name in names)))
+
+    def guard(value, *, compound=False):
         if type(value) is Slot:
-            return integer_cell(value)
+            return integer_cell(value) or compound and public_cell(value, live_actor=True)
+        if compound and type(value) is Builtin:
+            # Already signature-checked by _builtin. Only scalar integer leaves;
+            # no callbacks, REF arguments, random operands or omitted arguments.
+            return (value.name in PURE_BUILTINS and not is_text(value) and 1 <= len(value.args) <= 256
+                    and all(type(a) is int or integer_cell(a) or public_cell(a, live_actor=True) for a in value.args))
         if type(value) is not Expr or len(value.args) != 2:
             return False
         left, right = value.args
         if value.op == '||':
             # Inspect both branches for capacity, but emit the original lazy tree.
-            return guard(left) and guard(right)
+            return guard(left, compound=compound) and guard(right, compound=compound)
         if value.op not in ('==', '!='):
             return False
         if type(right) is int:
-            return integer_cell(left)
+            return integer_cell(left) or compound and public_cell(left, live_actor=True)
         return any(type(a) is SharedTextSlot for a in value.args) and all(map(text_atom, value.args))
 
     def text_form(value):
@@ -1840,7 +1869,15 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
             if op.kind in ('if', 'elseif'):
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
-                if not guard(v) and (not root_if or not master_guard(v) and _writer_predicate(op, params) is None):
+                if root_if and pair:
+                    if public_cell(v) or (type(v) is Expr and v.op in ('==', '!=') and len(v.args) == 2
+                                          and type(v.args[1]) is int and public_cell(v.args[0])):
+                        continue
+                # SIF is represented as IF / one write / END, including in drafts.
+                compound = (root_if and index + 2 < len(ops) and ops[index + 1].kind == 'text-store'
+                            and ops[index + 2].kind == 'end' and type(v) is Expr and v.op == '||'
+                            and len(v.args) == 2 and type(v.args[0]) is Expr and type(v.args[1]) is Builtin)
+                if not guard(v, compound=compound) and (not root_if or not master_guard(v) and _writer_predicate(op, params) is None):
                     return ()
                 continue
             if op.kind in ('else', 'end') and v is None:
@@ -2264,8 +2301,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return _structure_retries(result, native=True)
 
     def unused_anchor(stop: int) -> list[Op] | None:
-        # Native procedure, after the ordinary proofs. Only a single root
-        # anchor can coexist with structured flow (never with raw forward).
+        # Establish the full source inventory before retaining any unused
+        # label. A draft has only the retained labels and structured edges.
         labels = {}
         refs = set()
         rows = {}
@@ -2289,13 +2326,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', op.value)):
                         return None
                     labels[op.value] = i, depth
-        if (not refs or not refs <= labels.keys() or len(labels) != len(refs) + 1
+        if ((author and refs) or (not author and not refs) or not refs <= labels.keys()
+                or not 1 <= len(labels) - len(refs) <= 4
                 or len(set(map(str.upper, labels))) != len(labels)
                 or len(set(map(str.casefold, labels))) != len(labels)):
             return None
-        spare, = labels.keys() - refs
-        anchor, level = labels[spare]
-        if level or len(rows) == 3 and not any(depth for _, depth in labels.values()):
+        spare = labels.keys() - refs
+        guarded = any(labels[key][1] for key in spare)
+        if author and not guarded:
+            return None
+        if not guarded and (len(spare) != 1 or len(rows) == 3 and not any(d for _, d in labels.values())):
             return None
         # Require a bijection with physical transfers, not merely a set
         # difference on a view after skipping, joining or replacing rows.
@@ -2308,12 +2348,41 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if line.lstrip().upper().startswith(('$', 'GOTO', 'TRYGOTO', 'TRYCGOTO')):
                     return None
             else:
-                prefix = r'\$[ \t]*' if edge.kind == 'local-label' else r'GOTO[ \t]+'
+                prefix = r'局部标记[ \t]+' if author else r'\$[ \t]*' if edge.kind == 'local-label' else r'GOTO[ \t]+'
                 if not re.fullmatch(prefix + re.escape(edge.value), line):
                     return None
         if rows:
             return None
 
+        if guarded:
+            # Only unused labels become inert. Keep their PCs and spans; the
+            # existing proof still has to bind every remaining edge exactly.
+            body = ops.copy()
+            for key in spare:
+                i, _ = labels[key]
+                body[i] = body[i]._replace(kind='local-anchor')
+            if not author:
+                body = _local_regions(body, symbols)
+            if body is None or not any(o.kind in ('break', 'continue') and o.value == 'do' for o in body):
+                return None
+            # A generated DO can surround an arm, but cannot stand in for it.
+            # Reject loop-only anchors, SELECT, and more than one root label.
+            stack = []
+            roots = 0
+            for op in body:
+                kind = op.kind
+                if kind in LOOPS or kind in ('if', 'if-flag', 'select'):
+                    stack.append(kind)
+                elif kind.upper() in LOOP_END or kind in ('end', 'end-select'):
+                    stack.pop()
+                elif kind == 'local-anchor':
+                    if not stack:
+                        roots += 1
+                    elif 'select' in stack or not any(k in ('if', 'if-flag') for k in stack):
+                        return None
+            return body if roots <= 1 and roots < len(spare) else None
+
+        anchor, level = labels[next(iter(spare))]
         # Cut at the first used endpoint. Do not leave its arm or loop;
         # close every child block enclosing the final edge. In particular,
         # an outer WHILE remains outside the proof, and any BREAK/CONTINUE
@@ -2350,6 +2419,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if (len(ops) < 2 or not symbols.headers_known or symbols.macro_names is None
                 or any(isinstance(d, PrivateRef) for d in private)):
             return None
+        if author and (guarded := unused_anchor(stop)) is not None:
+            return guarded
         if sum(o.kind == 'local-label' for o in ops) == 2:
             pair = anchored_retry(stop)
             if pair is not None or author:
@@ -2952,7 +3023,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         anchor = author and symbols.native and key == 'LOCAL_ANCHOR'
         if anchor or not author and (key == 'GOTO' or line.startswith('$')):
             if anchor and (method or transfer and not physical_lines[transfer.line - 1].lstrip(' \t').startswith('局部标记')
-                           or blocks and not (len(blocks) == 1 and blocks[0].kind == 'do')):
+                           or blocks and not (len(blocks) == 1 and blocks[0].kind == 'do'
+                                              or any(b.kind == 'if' for b in blocks))):
                 raise Invalid('unsupported-transfer')
             label = anchor or line.startswith('$')
             target = line[1:] if label and not anchor else arg

@@ -529,7 +529,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
 # Frozen lengths only; neither ITEMPRICE nor the price index letters grant SUMARRAY.
 LETTER_BANKS = tuple('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 _SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000,
-                     ITEMPRICE=1000, **dict.fromkeys(LETTER_BANKS, 1000))
+                     ITEMPRICE=1000, COUNT=1000, **dict.fromkeys(LETTER_BANKS, 1000))
 _SUM_DEFAULTS.update(dict.fromkeys(('BASE MAXBASE ABL EXP MARK PALAM TCVAR RELATION EQUIP TEQUIP '
                                     'SOURCE EX STAIN NOWEX DOWNBASE CUP CDOWN').split(), 100),
                      CFLAG=1000, TALENT=1000, GOTJUEL=200, JUEL=200)

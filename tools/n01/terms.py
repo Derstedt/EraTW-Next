@@ -1821,7 +1821,7 @@ def _call_form(form: Format, symbols: Symbols) -> Format:
     return form
 
 
-def _live_price_axis(axis, symbols: Symbols) -> bool:
+def _live_price_axis(axis, symbols: Symbols, *, count_limit: bool = False) -> bool:
     # Keep the index live. A bare bank denotes cell zero; an Index must name
     # one literal cell. No draw, method, private or reference can supply it.
     if isinstance(axis, str):
@@ -1830,8 +1830,10 @@ def _live_price_axis(axis, symbols: Symbols) -> bool:
         bank, (cell,) = axis.value
     else:
         return False
-    if (bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL', 'ITEM', *LETTER_BANKS)
-            or symbols.macro_names is None or any(k in symbols.reserved or k in symbols.private
+    if bank not in ('LOCAL', 'ARG', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL', 'ITEM', *LETTER_BANKS):
+        if not count_limit or axis != 'COUNT':
+            return False
+    if (symbols.macro_names is None or any(k in symbols.reserved or k in symbols.private
             or k in symbols.shared or k in symbols.macro_names or k in symbols.constant_keys
             or k.casefold() in symbols.methods for k in ('ITEMPRICE', bank))):
         return False
@@ -1845,12 +1847,22 @@ def _price_comparison(text: str, value: Expr, axis, fixed: int | None, symbols: 
     # A threshold is not a table subscript. Require known live capacity even
     # without a second table cell; keep the actual lookup in the host.
     size = symbols.sum_sizes.get('ITEMPRICE', 0)
-    if not _live_price_axis(axis, symbols) or not size or fixed is not None and not 0 <= fixed < size:
+    # Only ITEMPRICE:COUNT < integer. Never grant COUNT as an explicit
+    # index expression, a threshold bank, a call fragment or a price pair.
+    right = value.args[1]
+    count_limit = value.op == '<' and type(right) is int and right >= 0
+    if (not _live_price_axis(axis, symbols, count_limit=count_limit) or not size
+            or fixed is not None and not 0 <= fixed < size):
         return False
     # Approved numeric renames are resolved before parsing and checked above
     # like literal indices. Only canonical drafts add outer parentheses here.
     spelling = ''.join(text.split())
     canonical = ''.join(render(value).split())
+    # _resolve_slot inserts cell zero for a bare 1D bank. Only its spelling
+    # differs: price_read already checked both cells, identities and bounds.
+    if (axis == 'LOCAL' and value.op == '>' and type(right) is Slot and right.indices == (0,)
+            and spelling == 'ITEMPRICE:LOCAL>' + right.bank):
+        return True
     return spelling in (canonical, canonical[1:-1])
 
 
