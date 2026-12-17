@@ -1,14 +1,11 @@
 ---
 name: eratw-compatibility
-description: Investigate ERB runtime, input, resource or save compatibility using a fixed baseline.
+description: Investigate an ERB or runtime compatibility difference using a pinned baseline and the smallest evidence.
 license: MIT
 ---
 
 # eratw-compatibility
 
-读取仓库根 docs/research/SOURCE_AUDIT.md、任务基准和相关运行时源码。
-先记录游戏、引擎、配置、资源、补丁的版本／摘要，区别活动语料与全包库存。
-构造最小中性复现，保留原引擎对照；分别记录加载、等待输入、状态与保存结果。
-未知随机性、未跑平台、作者声明和真实测试分开。不执行未知 EXE，不上传真实语料。
-差异可归为基准 bug、运行时缺口或表现差异；不能静默修正以掩盖不兼容。
-输出复现、证据、影响范围、建议和未验证项；只对实际测试范围作结论。
+先读 [测试治理 v3](../../../docs/TESTING_GOVERNANCE.md)、材料审计与任务基准。固定引擎、配置、输入和相关版本，复用已有对照；必要时用最小中性复现区分预期与实际。只检查本次受影响的加载、等待、状态或保存行为。
+
+批量同构问题用 [eratw-batch-kojo](../eratw-batch-kojo/SKILL.md)。未知随机性、未跑平台、作者声明与实测分别写。不执行未知 EXE，不上传真实语料。报告实际结果和未覆盖范围，不把静态结果写成实机。

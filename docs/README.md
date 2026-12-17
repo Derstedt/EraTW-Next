@@ -9,7 +9,7 @@
 | 第一次贡献 | [新人入口](ONBOARDING.md) → [模块与依赖](product/WORK.md) → [协作 SOP](COLLABORATION_SOP.md)；按旧 PR 找工作包用 [T01–T23 对照](TASK_CATALOG.md) |
 | 划定单次 PR | [实施计划](IMPLEMENTATION_PLAN.md) · [AI 协作指南](AI_WORKFLOW.md) · [维护者手册](MAINTAINER_GUIDE.md) |
 | 核对审批与授权 | [上游与授权](UPSTREAM_AND_LICENSING.md) · [第三方声明](../THIRD_PARTY_NOTICES.md) · [自动审核和队列提案](plans/PR_REVIEW_AND_MERGE_AUTOMATION.md)（非生效规则） |
-| 选择验收方法 | [证据等级与兼容矩阵](QUALITY_GATES.md) · [验证 V0–V9](product/VERIFY.md) · [发行与维护](product/RELEASE.md) |
+| 选择验收方法 | **[测试治理 v3](TESTING_GOVERNANCE.md)**（日常选择最小验证与批处理）· [证据等级与兼容矩阵](QUALITY_GATES.md) · [验证 V0–V9](product/VERIFY.md) · [发行与维护](product/RELEASE.md) |
 
 ## 产品与工程
 
@@ -28,4 +28,4 @@
 
 ## 规则优先级
 
-目标与硬约束 → 已接受 ADR → 已批准的任务 Plan → 实现细节。总案和候选建议不能冒充已接受决策。发现冲突回关联 Issue 说明，ADR 接受或替代须记录维护者确认链接。
+从 [AGENTS.md](../AGENTS.md) 和[协作 SOP](COLLABORATION_SOP.md)进入；日常验证按[测试治理 v3](TESTING_GOVERNANCE.md)，仍须遵守项目的批准范围、必需 CI 和发布门槛。冲突回原 Issue 说明，不默默改规则。
