@@ -1,13 +1,11 @@
 ---
 name: eratw-plan
-description: Plan a scoped EraTW-Next task before implementation or after scope changes.
+description: Plan the smallest coherent EraTW-Next change and its necessary evidence.
 license: MIT
 ---
 
 # eratw-plan
 
-读取仓库根 AGENTS.md、关联 Issue 和真实相关代码；确认分支、基准 SHA、已有未提交修改。
-输出目标、不做什么、允许文件、依赖、验收和最小步骤。区分事实、假设与未知。
-优先复用已有轮子；不把 README 声明当实测，不做全量重写或平行架构。
-公共接口、存档、授权、依赖或范围变化先请求维护者确认；普通任务 Plan 留 Issue 即可。
-模板见仓库根 docs/templates/PLAN.md；结束时指出下一项可验证动作。
+先读仓库根 AGENTS.md、[测试治理](../../../docs/TESTING_GOVERNANCE.md)、关联 Issue 和相关实现。核对基线、真实 Git 状态与未提交修改。
+
+普通任务在原 Issue 写目标、不做什么、范围、依赖、协作风险与最短验收。复用已有证据；只为本次改动未覆盖的行为选择检查。涉及公共接口、存档、授权、依赖或改变范围时按 SOP 确认。批量同构任务使用 [eratw-batch-kojo](../eratw-batch-kojo/SKILL.md)，不按对象数量强制拆席。

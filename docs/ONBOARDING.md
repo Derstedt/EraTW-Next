@@ -1,7 +1,7 @@
 # 新贡献者入口
 
-先读本页、[协作 SOP](COLLABORATION_SOP.md)，再读你认领的任务。无需把所有设计文档背下来。
-当前交付是协作骨架和技术探针计划，不是已能运行的 Godot 游戏。
+先读本页、[协作 SOP](COLLABORATION_SOP.md)和[测试治理](TESTING_GOVERNANCE.md)，再读你认领的任务。动手前确认文件白名单、最低证据、最小验证命令（或复用证据）和适用额度。无需把所有设计文档背下来。
+主线检查与游戏原型分开。接手原型时先看[候选接续手册](product/CANDIDATES.md)，确认对应分支和实际入口。
 
 ## 选择合适的第一项贡献
 
@@ -13,14 +13,18 @@
 | 熟悉 ERB／口上创作 | 事件梳理、真实使用场景、编辑体验验收、兼容用例 | 把有作者限制的作品直接上传 |
 | 不编程 | 授权整理、错误报告、招募文案、UI 测试、教程试读 | 不需要硬写代码来“证明参与” |
 
-具体可接任务见[任务目录](TASK_CATALOG.md)与 GitHub Issues。任务编号不是固定职位。
+用[模块工作卡](product/WORK.md)查依赖，用[旧任务号对照](TASK_CATALOG.md)追溯原职责。用工作包号在 [Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 中搜索，别把它当作 Issue 编号。例如 `T18` 对应的是 [#6](https://github.com/EraTw-Next/EraTW-Next/issues/6)，不是 #18。
+
+**标题写着 Ready 就能领吗？** 先看正文状态、Assignees（负责人）、最新评论和关联 PR。
+即使没人被指派，已有认领评论、进行中的分支或已交付的 PR 也不能重复开工。
+记录相互矛盾时在原 Issue 询问，没有合适任务时不要从目录自行占位。
 
 ## 第一轮贡献的操作
 
-1. 注册／登录 GitHub，打开仓库 Issues，选择 Ready 且未认领的任务。
-2. 按 SOP 评论认领。看不懂验收标准先说明，维护者应协助拆小，而不是让你猜。
-3. 有写权限：建立任务分支。没有写权限：先 Fork，再 clone 自己的 Fork。
-4. 只改任务范围；本地验证；提交；推送自己的分支；打开 Draft PR。
+1. 选一个 Ready 且无人认领的任务。先说清「只改什么、做哪一步、看到什么算通过」；不确定就先问。
+2. 有写权限就 clone 主仓库，否则先 Fork 再 clone 自己的 Fork。记下主仓库最新 `main` 的提交号（基准 SHA）。
+3. 再查最新评论，按[协作 SOP](COLLABORATION_SOP.md) 的模板评论认领。有写权限就自行指派并登记；否则等维护者确认。认领后从该基准建任务分支。
+4. 只改任务范围；复用已有证据，只补适用的最短验证；提交；推送自己的分支；打开 Draft PR。
 5. 贴上实际命令、结果和不确定之处。回应审查，合并后在 Issue 收尾。
 
 使用 GitHub Desktop 也可以完成 Fork／clone、创建分支、查看 diff、提交和 Push；
@@ -29,37 +33,54 @@
 ### 命令行示例（从主仓库读代码，有写权限时推同仓库）
 
 ```sh
-git clone https://github.com/Derstedt/EraTW-Next.git
+git clone https://github.com/EraTw-Next/EraTW-Next.git
 cd EraTW-Next
 git status
 git switch main
 git pull --ff-only
+git rev-parse HEAD
+```
+
+把最后一行命令输出的完整 SHA 和拟用分支名填进认领评论。完成认领后再继续，下面两处 `docs/Txx-clear-purpose` 换成同一个实际分支名。
+
+```sh
 git switch -c docs/Txx-clear-purpose
+```
+
+编辑并保存任务文件，再从仓库根目录运行检查。示例只改新人指南，请把 `git add` 后的路径换成自己实际修改的文件。
+
+```sh
 python tools/check_repo.py
-python -m unittest discover -s tests -v
+git status --short
 git diff
-# 把下行替换成你实际修改的路径，不要无脑 git add .
 git add docs/ONBOARDING.md
+# 未跟踪的新文件不会出现在上面的 git diff 中；在这里核对所有将提交的内容
+git diff --cached
+```
+
+本例只改文档，仓库检查应显示 `PASS`。若失败，保留报错并在 Draft PR 中说明。
+核对暂存差异只有本任务的改动后，替换示例提交说明，再提交并推送：
+
+```sh
 git commit -m "docs: clarify contributor onboarding"
 git push -u origin docs/Txx-clear-purpose
 ```
 
 Fork 用户 clone 自己的仓库，并将原仓库设为 `upstream`；从最新 `upstream/main` 建分支，
-最终向 `Derstedt/EraTW-Next:main` 提 PR。不会处理冲突时暂停并求助，勿执行网上随机找到的强制重置命令。
+最终向 `EraTw-Next/EraTW-Next:main` 提 PR。不会处理冲突时暂停并求助，勿执行网上随机找到的强制重置命令。
 
 ## 当前实际需要的环境
 
 仓库管理工具：Git、Python 3.11 或更高；只用 Python 标准库，无 pip 安装步骤。
 Windows 上 `python` 不可用但已装 Python Launcher 时，可用 `py -3` 替代。
-第一次应运行：
+文档贡献可运行：
 
 ```sh
 python --version
 python tools/check_repo.py
-python -m unittest discover -s tests -v
 ```
 
-这些检查仅验证文档、契约样例与管理脚本，**不验证 ERB 或 Godot 游戏运行**。
+改管理工具时才选相关单测。仓库的 CI 照常运行；这些检查**不验证 ERB 或 Godot 游戏运行**。
 测试失败应附完整错误和 Python／操作系统版本，不要删测试。
 
 Godot、.NET、编辑器 Rust／Node 环境由技术探针确认后写入锁定版本表。
