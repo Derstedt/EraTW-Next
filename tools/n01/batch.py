@@ -20,7 +20,7 @@ from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
-                       _ref_guard, _writer_extent, lower)
+                       BareTextPair, _ref_guard, _writer_extent, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
 from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
@@ -370,6 +370,8 @@ class Build:
         def operand(v):
             # lower() only has lexical evidence, not the linked callee. A bare
             # actual must round-trip as such; an explicit :0 must not compare equal.
+            if type(v) is Call and type(v.args) is BareTextPair:
+                return Call(v.name, tuple(BorrowedTextVector(a.bank) for a in v.args))
             if type(v) is Call and type(v.args) is BareFirst:
                 borrow = BorrowedTextVector if type(v.args[0]) is SharedTextSlot else BorrowedIntVector
                 return Call(v.name, (borrow(v.args[0].bank), *v.args[1:]))
@@ -973,21 +975,24 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif (dest, index) in writers:
                             # Only the owner can lend its static vector, never a cell or a forwarded REF.
-                            size = writers[dest, index]
+                            sizes = writers[dest, index]
                             text = type(target.params[0].dest) is SharedTextSlot
                             borrow = BorrowedTextVector if text else BorrowedIntVector
-                            if (not package or package.opaque or package.labels[call.name] != 1 or not size
+                            evidence = BareTextPair if len(sizes) == 2 else BareFirst
+                            if (not package or package.opaque or package.labels[call.name] != 1 or not sizes
                                     or loc in ref_targets or op.kind != 'call' or op.exact_target is not None
-                                    or call is not op.value or type(call) is not Call or type(call.args) is not BareFirst
+                                    or call is not op.value or type(call) is not Call or type(call.args) is not evidence
                                     or len(call.args) != len(target.params)
-                                    or type(call.args[0]) is not (SharedTextSlot if text else Slot)
-                                    or call.args[0].indices != (0,) or any(type(a) is not int for a in call.args[1:])
-                                    or not any(type(d) is (PrivateText if text else Private)
-                                               and d.name == call.args[0].bank and not d.const
-                                               and not d.dynamic and d.size >= size for d in unit.private)):
+                                    or any(type(a) is not int for a in call.args[len(sizes):])
+                                    or any(type(a) is not (SharedTextSlot if text else Slot) or a.indices != (0,)
+                                           or not any(type(d) is (PrivateText if text else Private)
+                                                      and d.name == a.bank and not d.const and not d.dynamic
+                                                      and d.size >= size for d in unit.private)
+                                           for a, size in zip(call.args, sizes))):
                                 fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                             else:
-                                tails[id(call)] = set(), (), {0: borrow(call.args[0].bank)}
+                                # Keep both positions even when they borrow the same backing array.
+                                tails[id(call)] = set(), (), {j: borrow(call.args[j].bank) for j in range(len(sizes))}
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.

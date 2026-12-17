@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 52
-COMPILER = 'n01.63'
+IR_VERSION = 53
+COMPILER = 'n01.64'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -783,6 +783,53 @@ def _structure_retries(ops: list[Op], *, native: bool = False) -> list[Op] | Non
     return _bounded_structure(result) if native else result
 
 
+def _ancestor_retry(ops: list[Op]) -> list[Op] | None:
+    """Two backward targets in an IF tree, with a terminal inner arm tail."""
+    labels = [i for i, op in enumerate(ops) if op.kind == 'local-label']
+    if len(labels) != 2 or any(op.kind in LOOPS or op.kind in ('select', 'forward', 'break', 'continue')
+                               or op.kind.startswith(('try', 'debug-', 'restart-')) for op in ops):
+        return None
+    outer, inner = (ops[i] for i in labels)
+    if outer.value.upper() == inner.value.upper() or outer.value.casefold() == inner.value.casefold():
+        return None
+
+    # End before the next arm/close of the IF containing the inner label.
+    # Keep every condition, including ELSEIF, in place. Only a nested IF
+    # can supply either edge, never a sibling branch or an external entry.
+    start = labels[1]
+    stop = len(ops)
+    depth = 0
+    used = set()
+    body = []
+    for i in range(start + 1, len(ops)):
+        op = ops[i]
+        if op.kind in ('if', 'if-flag'):
+            depth += 1
+        elif op.kind in ('elseif', 'else', 'end'):
+            if not depth:
+                stop = i
+                break
+            if op.kind == 'end':
+                depth -= 1
+        elif op.kind == 'local-goto':
+            if not depth or op.value not in (inner.value, outer.value):
+                return None
+            used.add(op.value)
+            op = Op('continue' if op.value == inner.value else 'break', 'do', op.at)
+        body.append(op)
+    # Only an outer retry may reach the instruction after LOOP. In particular
+    # a SIF without a terminal suffix is not proof of an exhaustive choice.
+    if depth or len(used) != 2 or not _returns_on_all_branches(
+            body, terminals=('return', 'return-values', 'break', 'continue')):
+        return None
+    # The ordinary retry proof checks that the outer label belongs to this
+    # exact arm or an ancestor, and rejects any other reference to the now
+    # private inner entry. Each original GOTO keeps its own source span.
+    at = body[-1].at
+    region = [Op('do', None, inner.at), *body, Op('loop', 1, at), Op('local-goto', outer.value, at)]
+    return _structure_retries(ops[:start] + region + ops[stop:], native=True)
+
+
 def _retry_with_exit(ops: list[Op]) -> list[Op] | None:
     """Only two root labels, with every edge between them."""
     labels = [i for i, op in enumerate(ops) if op.kind == 'local-label']
@@ -1285,7 +1332,8 @@ def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
     return name, kind
 
 
-def _returns_on_all_branches(ops: list[Op]) -> bool:
+def _returns_on_all_branches(ops: list[Op], *, terminals: tuple[str, ...] = (
+        'return-method', 'return-text-method')) -> bool:
     """Prove a terminal IF tree, without treating a loop body or SIF as exhaustive."""
     branches = []
     returned = False
@@ -1301,7 +1349,7 @@ def _returns_on_all_branches(ops: list[Op]) -> bool:
             complete, fallback = branches.pop()
             returned = complete and fallback and returned
         else:
-            returned = op.kind in ('return-method', 'return-text-method')
+            returned = op.kind in terminals
     return returned and not branches
 
 
@@ -1349,6 +1397,15 @@ def _ref_debug_body(ops: list[Op], private: list[Private | PrivateText | Private
     return True
 
 
+class BareTextPair(BareFirst):
+    # Lexical only. An ordinary by-value CALL still renders explicit cells.
+    __slots__ = ()
+
+
+def _text_pair(params) -> bool:
+    return len(params) == 2 and all(type(p.dest) is SharedTextSlot and p.default is None for p in params)
+
+
 def _writer_operand(text: str, vector: str) -> str:
     # ff3ce7e ReadInt64: decimal, not octal. Only complete literals and
     # fixed cells of this REF; preserve the general parser and extent check.
@@ -1358,20 +1415,21 @@ def _writer_operand(text: str, vector: str) -> str:
     return text
 
 
-def _writer_extent(ops, params) -> int:
-    """A leaf writes only its borrowed vector. Zero means invalid body."""
-    bank = params[0].dest.bank
-    extent = 2  # Never infer a vector from a scalar declaration.
+def _writer_extent(ops, params) -> tuple[int, ...]:
+    """One minimum per REF in parameter order, including all live reads."""
+    pair = _text_pair(params)
+    banks = [p.dest.bank for p in params[:2 if pair else 1]]
+    extents = [2] * len(banks)  # Never infer a vector from a scalar declaration.
     text = type(params[0].dest) is SharedTextSlot
 
     def cell(value):
-        nonlocal extent
-        if type(value) is not (SharedTextSlot if text else Slot) or value.bank != bank or len(value.indices) != 1:
+        if type(value) is not (SharedTextSlot if text else Slot) or value.bank not in banks or len(value.indices) != 1:
             return False
         axis, = value.indices
         if type(axis) is not int or not 0 <= axis < (65536 if text else 1_000_000):
             return False
-        extent = max(extent, axis + 1)
+        position = banks.index(value.bank)
+        extents[position] = max(extents[position], axis + 1)
         return True
 
     def read(value):
@@ -1383,16 +1441,18 @@ def _writer_extent(ops, params) -> int:
         if op.kind == 'return' and index and index == len(ops) - 1 and (type(v) is int if text else read(v)):
             continue
         if text:
-            if op.kind != 'text-store' or type(v.value) is not str or not cell(v.dest):
-                return 0
-            continue
+            if op.kind == 'text-store' and type(v.value) is str and cell(v.dest):
+                continue
+            if pair and op.kind == 'string-store' and cell(v.dest) and cell(v.value):
+                continue
+            return ()
         if op.kind != 'store' or not cell(v.dest):
-            return 0
+            return ()
         if v.operator == '=' and read(v.value):
             continue
         if v.operator not in ('+=', '-=') or type(v.value) is not int or v.value < 0:
-            return 0
-    return extent if ops else 0
+            return ()
+    return tuple(extents) if ops else ()
 
 
 def _ref_guard(op: Op, params: tuple[Parameter, ...]) -> Method | None:
@@ -1671,7 +1731,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('signature', header, State.BLOCKED if author else State.LEGACY)
                 return
             if refs:
-                if returns is None:
+                if returns is None and len(refs) == 2:
+                    valid = (name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
+                             and len(private) == len(specs) == 2 and all(d.text for d in refs.values())
+                             and {p[0] for p in specs} == set(refs))
+                elif returns is None:
                     valid = (name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
                              and len(refs) == 1 and len(specs) in (1, 2)
                              and specs[0][0] in refs
@@ -1775,6 +1839,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             structured = _retry_with_exit(ops)
                         if structured is None:
                             structured = _guarded_skip(ops)
+                        if structured is None:
+                            structured = _ancestor_retry(ops)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -2088,15 +2154,29 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             text_set = _text_assignment(arg if author else line, symbols)
             if text_set:
                 bank, indices, operator, rhs = text_set.groups()
-                if (not method and params and type(params[0].dest) is SharedTextSlot
-                        and bank == params[0].dest.bank and symbols.private.get(bank.upper(), 0) is None
-                        and operator == '=' and re.fullmatch(r':[0-9]{1,19}', indices)):
-                    # Writer only. Never admit a general REF destination or formatted callback.
+                pair = not method and _text_pair(params)
+                writer = (not method and params and type(params[0].dest) is SharedTextSlot
+                          and (bank == params[0].dest.bank or pair and bank == params[1].dest.bank)
+                          and symbols.private.get(bank.upper(), 0) is None
+                          and re.fullmatch(r':[0-9]{1,19}', indices))
+                # Only one complete live cell, no padding, escapes, callbacks or extra text.
+                # SP_SET trims outer literal whitespace; drafts spell this as an expression.
+                source = None
+                if pair and writer and (operator == "'=" or operator == '=' and not author):
+                    pattern = r'(\w+):[0-9]{1,19}'
+                    source = re.fullmatch('%' + pattern + '%' if operator == '=' else pattern, rhs.strip(' \t'))
+                    if source and source[1] not in (params[0].dest.bank, params[1].dest.bank):
+                        raise Invalid('ref-read')
+                if writer and (operator == '=' or source):
                     cell = bank + indices
                     target = slot(cell if author else _writer_operand(cell, bank), symbols, string=True)
                 else:
                     target = _text_target(bank, indices, symbols)
-                if operator == '=':
+                if source:
+                    cell = source[0].strip('%')
+                    value = slot(cell if author else _writer_operand(cell, source[1]), symbols, string=True)
+                    kind = 'string-store'
+                elif operator == '=':
                     # ERB treats the rest of the physical line as a form (even ';').
                     # Drafts consume one separator; all other spaces are significant.
                     value = formatted(rhs.removeprefix(' ') if author else rhs, symbols, trim=not author)
@@ -2611,7 +2691,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if (symbols.native and key == 'CALL' and exact_target is None and args
                             and type(args[0]) in (Slot, SharedTextSlot) and args[0].bank.upper() in symbols.private
                             and NAME.fullmatch(items[0])):
-                        args = BareFirst(args)  # Retain spelling evidence until the target is known.
+                        if (len(args) == 2 and all(type(a) is SharedTextSlot for a in args)
+                                and NAME.fullmatch(items[1]) and args[1].bank.upper() in symbols.private):
+                            args = BareTextPair(args)
+                        else:
+                            args = BareFirst(args)  # Retain spelling evidence until the target is known.
                     if not author and key in ('TRYCALL', 'TRYJUMP'):
                         # As for a constant TRYFORM, require an exact closed
                         # package target. Missing targets are not no-ops here.

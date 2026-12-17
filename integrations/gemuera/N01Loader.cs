@@ -277,6 +277,7 @@ namespace MinorShift.Emuera.GameProc
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
         private Dictionary<FunctionLabelLine, int> referenceExtents;
+        private Dictionary<FunctionLabelLine, int[]> writerExtents;
         private Dictionary<string, FunctionLabelLine> packageMethods;
         private J[] nativeUnits;
         private HashSet<string> nativeBuiltins;
@@ -364,8 +365,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.63"
-                        && root.GetProperty("ir").GetInt32() == 52, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.64"
+                        && root.GetProperty("ir").GetInt32() == 53, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -462,12 +463,13 @@ namespace MinorShift.Emuera.GameProc
                 if (!names.Contains("RAND")) nativeBuiltins.Add("RAND"); // Only through the effectful RandomRange operand.
                 // Seal both roles before binding any caller, independent of source order.
                 referenceExtents = new Dictionary<FunctionLabelLine, int>();
+                writerExtents = new Dictionary<FunctionLabelLine, int[]>();
                 foreach (int arity in new[] { 3, 2 })
                     for (int i = 0; i < labels.Length; ++i)
                     {
                         var candidate = labels[i];
                         if (arity == 2 && !candidate.IsMethod && ReferenceMethod(candidate))
-                            referenceExtents.Add(candidate, WriterExtent(units[i], candidate.Arg[0].IsString));
+                            writerExtents.Add(candidate, WriterExtent(units[i], candidate));
                         if (candidate.IsMethod && candidate.MethodType == EraType.Integer && candidate.Arg.Length == arity && ReferenceMethod(candidate))
                             referenceExtents.Add(candidate, CheckMixedBody(units[i], arity == 3));
                     }
@@ -552,7 +554,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 parentProcess.scaningLine = null;
                 nativeUnits = null; nativeLabels = null; nativeBuiltins = null; packageMethods = null;
-                sharedNames = null; privateNames = null; referenceExtents = null;
+                sharedNames = null; privateNames = null; referenceExtents = null; writerExtents = null;
             }
         }
 
@@ -643,8 +645,10 @@ namespace MinorShift.Emuera.GameProc
             privateNames.UnionWith(textScalar);
             bool writer = references.Count != 0 && !label.IsMethod;
             bool mixed = references.Count != 0 && label.IsMethod && label.MethodType == EraType.Integer;
+            bool textPair = writer && references.Count == 2;
             if (writer)
-                Require(references.Count == 1 && parameters.Length is 1 or 2 && label.LocalLength == 0 && label.LocalsLength == 0
+                Require((textPair ? parameters.Length == 2 : references.Count == 1 && parameters.Length is 1 or 2)
+                        && label.LocalLength == 0 && label.LocalsLength == 0
                         && locals.Count == (parameters.Length == 2 && !parameters[1].GetProperty("dest").GetProperty("bank").ValueEquals("ARG") ? 2 : 1),
                         "reference writer signature");
             else if (mixed)
@@ -664,15 +668,16 @@ namespace MinorShift.Emuera.GameProc
                 int idx = Number(Items(dest.GetProperty("indices"), 1, 1)[0], 65535);
                 Require(seen.Add((bank, idx)), "duplicate parameter");
                 // Mixed signatures: (str[] REF, int) and (str[] REF, int, int[] REF).
-                if (writer && i == 1)
+                if (writer && !textPair && i == 1)
                     Require(idx == 0 && value.GetInt64() == 0 && (bank == "ARG" || privateNames.Contains(bank) && !textScalar.Contains(bank)),
                             "reference writer scalar");
-                if (references.Count != 0 && (writer ? i == 0 : !mixed || i != 1))
+                if (references.Count != 0 && (writer ? textPair || i == 0 : !mixed || i != 1))
                 {
                     Typed(dest, "Slot", "bank", "indices");
                     Require(references.Contains(bank) && idx == 0 && Nil(value), "reference parameter");
                     var token = label.GetPrivateVariable(Config.ICVariable ? bank.ToUpper() : bank);
                     Require(token is ReferenceToken { IsPrivate: true, Dimension: 1, IsOut: false }
+                            && (!textPair || token.IsString && (i == 0 || token != label.Arg[0].Identifier))
                             && (!mixed || (i == 0 ? token.IsString : token.IsInteger)), "reference identity");
                     label.Arg[i] = new VariableTerm(token, new IOperandTerm[] { new SingleTerm(0) });
                     // Def[i] stays null. ConvertArg must receive an actual array for every REF.
