@@ -599,8 +599,8 @@ internal sealed partial class ErbLoader
         }
     }
 
-    // Seal every writer before assembling any caller. Neither axes nor values can call out.
-    private static int[] WriterExtent(J unit, FunctionLabelLine label)
+    // Seal every writer before assembling any caller. Only a checked IF can call out.
+    private int[] WriterExtent(J unit, FunctionLabelLine label)
     {
         var parameters = unit.GetProperty("params");
         string Bank(int i) => Id(parameters[i].GetProperty("dest").GetProperty("bank"));
@@ -674,6 +674,7 @@ internal sealed partial class ErbLoader
             foreach (J side in sides) TextAtom(side);
         }
         bool wrote = false;
+        int depth = 0;
         var ops = Items(unit.GetProperty("ops"), 1000000, 1);
         for (int i = 0; i < ops.Length; ++i)
         {
@@ -686,11 +687,29 @@ internal sealed partial class ErbLoader
             }
             if (textWriter)
             {
+                // Match _writer_extent before opening this IF; arms do not change depth.
+                bool rootIf = depth == 0 && kind == "if";
+                if (kind is "if" or "if-flag") ++depth;
+                else if (kind == "end") --depth;
                 if (kind == "if-flag")
                 {
                     // Assemble binds Variable("FLAG", ...) against the actual
                     // token length, then the ordinary IF reads it at runtime.
                     Number(v, int.MaxValue);
+                    continue;
+                }
+                if (pair && rootIf && v.GetProperty("type").ValueEquals("Method"))
+                {
+                    // Validate only. Assemble -> Integer -> Bind keeps the live IF and checks spelling.
+                    Typed(v, "Method", "name", "args", "target");
+                    var args = Items(v.GetProperty("args"), 2, 2);
+                    args[0].GetInt64();
+                    Literal(args[1]);
+                    int target = Number(v.GetProperty("target"), nativeLabels.Length - 1);
+                    var predicate = nativeLabels[target];
+                    Require(predicate.IsMethod && predicate.MethodType == EraType.Integer && predicate.Arg.Length == 2
+                            && predicate.Arg[0].IsInteger && predicate.Arg[1].IsString, "writer predicate");
+                    CheckFormatGraph(target);
                     continue;
                 }
                 if (kind is "if" or "elseif")

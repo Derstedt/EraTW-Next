@@ -307,6 +307,37 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(source, profile=profile)
 
+    def test_pair_writer_method_guard(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'ink.erb'
+        raw = (b'@SYSTEM_TITLE\n#DIMS NotesA,3\n#DIMS NotesB,5\nCALL PairInk,NotesA,NotesB\n'
+               b'CALL PairInk,NotesB,NotesB\n@PairInk(FrontBuf,BackBuf)\n#DIMS REF FrontBuf\n'
+               b'#DIMS REF BackBuf\nIF InkGate(7,"ink")\nFrontBuf:2 = mark\nBackBuf:4 = %FrontBuf:2%\nENDIF\n'
+               b'@InkGate(ARG,ARGS)\n#FUNCTION\nLOCAL:0 = ARG\nRETURNF InkSize(ARGS) == LOCAL:0\n'
+               b'@InkSize(ARGS)\n#FUNCTION\nRETURNF STRLENS(ARGS)')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        caller, writer, gate, size = json.loads(_pack(build))['units']
+        self.assertEqual([a['bank'] for a in caller['ops'][1]['value']['args']], ['NotesB', 'NotesB'])
+        test = writer['ops'][0]
+        self.assertEqual((test['kind'], test['at'][0], test['value']['type'], test['value']['target']),
+                         ('if', 9, 'Method', 2))
+        self.assertEqual(test['value']['args'], [7, dict(type='Literal', text='ink')])
+        self.assertEqual([op['kind'] for op in gate['ops']], ['store', 'return-method'])
+        self.assertEqual(gate['ops'][1]['value']['args'][0]['target'], 3)
+        build.draft(entry.name)
+        for bad in (raw.replace(b'NotesB,5', b'NotesB,4'), raw.replace(b'(7,"ink")', b'(7,BackBuf:0)'),
+                    raw.replace(b'InkGate(ARG,ARGS)', b'InkGate(ARGS:1,ARGS)').replace(b'= ARG\n', b'= 0\n'),
+                    raw.replace(b'InkGate(7,', b'InkLost(7,'), raw + b'\n@InkGate(ARG,ARGS)\n#FUNCTION\nRETURNF 1',
+                    raw.replace(b'STRLENS(ARGS)', b'InkGate(7,"ink")'),
+                    raw.replace(b'STRLENS(ARGS)', b'InkLost(ARGS)'),
+                    raw.replace(b'LOCAL:0 = ARG', b'FLAG:0 = ARG')):
+            entry.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                compile_pack(self.root, profile=profile)
+
     def test_writer_typed_short_circuit_guards(self):
         from tools.n01.pack import _pack
 
@@ -877,6 +908,45 @@ RETURNF ARG'''
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(src, profile=profile)
 
+    def test_decimal_twin_rows_and_print_cell(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'rows.erb'
+        tables = self.root / 'CSV'
+        tables.mkdir()
+        mapping = tables / '_Rename.csv'
+        mapping.write_bytes(b'1,Dawn\n')
+        (self.root / 'grid.erh').write_bytes(b'#DIM TideGrid,2,3\n#DIMS CHARADATA SAVEDATA Petal,3')
+        raw = (b'@SYSTEM_TITLE\r\nSIF FLAG:1\r\n;[[Dawn]] note [[Dawn]]\r\n'
+               b'TideGrid:[[Dawn]]:0 = TideGrid:[[Dawn]]:2\r\n'
+               b'Petal:[[Dawn]]:1 = %Petal:[[Dawn]]:0%\r\n'
+               b'PRINTFORML ; %Petal:[[Dawn]]:1% tail')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        ops = json.loads(_pack(build))['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops[1:]], ['store', 'end', 'text-store', 'format', 'newline'])
+        self.assertEqual(ops[1]['value']['dest']['indices'], [1, 0])
+        self.assertEqual(ops[1]['value']['value']['indices'], [1, 2])
+        self.assertEqual(ops[3]['value']['value']['fragments'][0]['indices'], [1, 0])
+        self.assertEqual(ops[4]['value']['fragments'], ['; ', ops[3]['value']['dest'], ' tail'])
+        for op in ops:
+            line, start, stop = op['at']
+            self.assertEqual(raw[start:stop], raw.splitlines()[line - 1])
+        self.assertNotIn('[[', build.draft(entry.name))
+        for before, after in ((b'note [[Dawn]]', b'note [[Missing]]'), (b';[[Dawn]]', b';#;[[Dawn]]'),
+                              (b'TideGrid:[[Dawn]]:2', b'TideGrid:[[Dawn]]:3'),
+                              (b'Petal:[[Dawn]]:0', b'Petal:[[Dawn]]:3'),
+                              (b'; %Petal:', b'; %TideGrid:'), (b'; %Petal:', b'; %UnknownGrid:'),
+                              (b'; %Petal:', b'; [[Dawn]] %Petal:')):
+            entry.write_bytes(raw.replace(before, after))
+            with self.assertRaises(ValueError, msg=after):
+                compile_pack(self.root, profile=profile)
+        entry.write_bytes(raw)
+        mapping.write_bytes(b'1,Dawn\n1,Dawn\n')
+        with self.assertRaisesRegex(ValueError, 'rename'):
+            compile_pack(self.root, profile=profile)
+
     def test_normal_case_fixed_cell_comparison(self):
         from tools.n01.pack import _pack
 
@@ -1136,7 +1206,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.70', 59))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.71', 60))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -1181,6 +1251,51 @@ RETURNF ARG'''
                              + target, encoding='utf-8')
             unit = Session().build(source, profile).files[entry.name][0]
             self.assertIn(code, {issue.code for issue in unit.issues})
+
+    def test_draft_header_retains_resolved_registration_order(self):
+        from dataclasses import replace
+        from tools.n01.batch import _resolve_const_vectors
+        from tools.n01.symbols import Symbols
+
+        profile = Profile.native_rules()
+        source, draft = self.root / 'source', self.root / 'draft'
+        source.mkdir()
+        draft.mkdir()
+        (source / 'mix.erh').write_bytes(
+            b'#DIM SAVEDATA InkSeed = 5\n#DIM CONST InkWidths,2 = 4,-3\n'
+            b'#DIMS CHARADATA SAVEDATA InkPage,InkWidths\n#DIM InkGrid,2,3\n'
+            b'#DIM CONST InkMarks,2 = 6,0\n#DIMS CHARADATA SAVEDATA InkNote,InkCount\n'
+            b'#DIM CHARADATA SAVEDATA InkTone,2\n#DIM CONST InkCount = 3\n')
+        entry = source / 'mix.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nRETURN InkWidths:1')
+        build = Session().build(source, profile, native=True)
+        rows = list(build.symbols.shared.values())
+        self.assertEqual([(d.name, d.line) for d in rows], [('InkSeed', 1), ('InkGrid', 4), ('InkTone', 7),
+                                                            ('InkWidths', 2), ('InkMarks', 5), ('InkPage', 3), ('InkNote', 6)])
+        text = build.shared_header()
+        self.assertEqual(text, '#DIM SAVEDATA InkSeed = 5\n#DIM InkGrid, 2, 3\n#DIM CHARADATA SAVEDATA InkTone, 2\n'
+                               '#DIM CONST InkWidths, 2 = 4, -3\n#DIM CONST InkMarks, 2 = 6, 0\n'
+                               '#DIMS CHARADATA SAVEDATA InkPage, 4\n#DIMS CHARADATA SAVEDATA InkNote, 3\n')
+        (draft / 'mix.erh').write_bytes(text.encode())
+        (draft / 'mix.story').write_bytes(build.draft(entry.name).encode())
+        copy = Session().build(draft, profile, drafts=True, native=True)
+        expected = [replace(d, source=0, line=i) for i, d in enumerate(rows, 1)]
+        self.assertFalse(copy.symbols.const_vectors or copy.symbols.saved_text_rows)
+        self.assertEqual(list(copy.symbols.shared.values()), expected)
+        self.assertEqual(copy.shared_header(), text)
+
+        def read(header):
+            scope = Symbols(native=True, macro_names=set())
+            scope.header('mix.erh', header.encode(), strict=True)
+            _resolve_const_vectors(scope, strict=True, draft_header=True)
+            self.assertFalse(scope.const_vectors)
+            return list(scope.shared.values())
+
+        self.assertEqual(read(text), expected)
+        for bad in (text.replace('InkMarks, 2', 'InkMarks, 3'), text.replace('6, 0', 'InkWidths, 0'),
+                    text.replace('InkMarks', 'InkGrid')):
+            with self.assertRaises(ValueError):
+                read(bad)
 
     def test_character_saved_text_named_extent(self):
         from tools.n01.pack import _pack
@@ -1411,7 +1526,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.70', 59))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.71', 60))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1582,7 +1697,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.70', 59))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.71', 60))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1626,7 +1741,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.70', 59))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.71', 60))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -2221,7 +2336,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.70', 59))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.71', 60))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

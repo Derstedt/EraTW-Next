@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 59
-COMPILER = 'n01.70'
+IR_VERSION = 60
+COMPILER = 'n01.71'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1031,16 +1031,33 @@ def _method_guarded_skip(ops: list[Op], return_kind: str) -> list[Op] | None:
     # not necessarily adjacent to the join or exhaustive on either path.
     region = 0
     returned = set()
+    loops = []
     for op in ops:
-        if op.kind in LOOPS or op.kind in RESTART_WORDS or op.kind.startswith(('try', 'debug-')):
+        if op.kind in RESTART_WORDS or op.kind.startswith(('try', 'debug-')):
             return None
         if op.kind == 'local-goto':
+            if region != 0:
+                return None
             region = 1
         elif op.kind == 'local-label':
+            if region != 1:
+                return None
             region = 2
+        elif op.kind in LOOPS:
+            # Only the untouched text continuation may own original loops.
+            # The generated END at the join precedes every loop and its exits.
+            if region != 2 or return_kind != 'return-text-method':
+                return None
+            loops.append(op.kind)
+        elif op.kind.upper() in LOOP_END:
+            if not loops or loops.pop() != LOOP_END[op.kind.upper()]:
+                return None
+        elif op.kind in ('break', 'continue'):
+            if not loops or loops[-1] != op.value:
+                return None
         elif op.kind == return_kind:
             returned.add(region)
-    if not {1, 2} <= returned:
+    if loops or not {1, 2} <= returned:
         return None
     # Exact, unique join; IF keeps the one evaluation, ELSE the GOTO span,
     # END the label span. No method forward opcode or synthetic loop.
@@ -1610,6 +1627,15 @@ def _writer_operand(text: str, vector: str) -> str:
     return text
 
 
+def _writer_predicate(op: Op, params) -> Method | None:
+    # No REF or computed actual can escape. The linker checks the whole method graph.
+    call = op.value
+    if (op.kind == 'if' and _text_pair(params) and type(call) is Method and len(call.args) == 2
+            and type(call.args[0]) is int and type(call.args[1]) is Literal):
+        return call
+    return None
+
+
 def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int, ...]:
     """One minimum per REF in parameter order, including all live reads."""
     pair = _text_pair(params)
@@ -1669,11 +1695,18 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
                 and all(type(part) in (str, int) or text_atom(part) for part in value.fragments))
 
     wrote = False
+    depth = 0
     for index, op in enumerate(ops):
         v = op.value
         if op.kind == 'return' and index and index == len(ops) - 1 and (type(v) is int if text else read(v)):
             continue
         if text:
+            # Snapshot the enclosing depth. ELSE/ELSEIF stay in the same IF.
+            root_if = depth == 0 and op.kind == 'if'
+            if op.kind in ('if', 'if-flag'):
+                depth += 1
+            elif op.kind == 'end':
+                depth -= 1
             # SIF also lowers to if/if-flag ... end. The compact payload is
             # a live FLAG index, not an integer condition or a REF extent.
             if op.kind == 'if-flag':
@@ -1686,7 +1719,7 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
             if op.kind in ('if', 'elseif'):
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
-                if not guard(v):
+                if not guard(v) and (not root_if or _writer_predicate(op, params) is None):
                     return ()
                 continue
             if op.kind in ('else', 'end') and v is None:
@@ -2148,6 +2181,40 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         result[index] = label._replace(kind='local-anchor')
         return result
 
+    def debug_after_guard(stop: int) -> list[Op] | None:
+        # A root debug section is a cut only when the entire local edge was
+        # closed before it. Neither debug mode may feed a different SIF body.
+        if symbols.macro_names is None or any(isinstance(d, PrivateRef) for d in private):
+            return None
+        start = next(i for i, op in enumerate(ops) if op.kind == 'debug-if')
+        prefix, tail = ops[:start], ops[start:]
+        if (len(tail) < 4 or tail[1].kind not in ('text', 'format')
+                or tail[2].kind != 'newline' or tail[3].kind != 'debug-end'
+                or [o.at.line - tail[0].at.line for o in tail[:4]] != [0, 1, 1, 2]):
+            return None
+        if (any(o.kind in LOOPS or o.kind.startswith(('try', 'restart-')) for o in ops)
+                or any(o.kind.startswith('debug-') for o in prefix)
+                or any(o.kind.startswith(('local-', 'debug-')) for o in tail[4:])):
+            return None
+        labels = [o for o in prefix if o.kind == 'local-label']
+        jumps = [o for o in prefix if o.kind == 'local-goto']
+        if (len(labels) != 1 or len(jumps) != 1 or labels[0].value != jumps[0].value
+                or labels[0].value.upper() in symbols.macro_names):
+            return None
+        for n, row in enumerate(physical_lines[header.line:stop], header.line + 1):
+            text = row.removesuffix('\r').strip(' \t')
+            if n == tail[0].at.line + 1:
+                if not text.startswith(('PRINTL ', 'PRINTFORML ')):
+                    return None
+            elif n not in (tail[0].at.line, tail[3].at.line) and text.startswith(('[', '{', '}')):
+                return None
+            if '[[' in row or ';#;' in row or ';!;' in row:
+                return None
+        # No forward opcode may coexist with debug-if, including in drafts.
+        # Keep the guard and suffix outside the generated ELSE or DO region.
+        region = _guarded_skip(prefix)
+        return _bounded_structure(region + tail) if region is not None else None
+
     def finish(stop: int) -> None:
         nonlocal single, transfer, data_block
         if (transfer or any(op.kind in RESTART_WORDS for op in ops)) and (
@@ -2180,6 +2247,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # ff3ce7e GOTO is METHOD_SAFE; the native forward opcode is not.
                 if not errors and not any(isinstance(d, PrivateRef) for d in private):
                     structured = _method_guarded_skip(ops, return_kind)
+            elif (not errors and symbols.native and not author and not restart
+                  and any(op.kind == 'debug-if' for op in ops)):
+                structured = debug_after_guard(stop)
             elif not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
                 if symbols.native:
                     structured = _forward_ops(ops)
@@ -2405,8 +2475,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if symbols.native and key in ('[IF_DEBUG]', '[ENDIF]'):
             # A preprocessor section cannot split a SIF, an arm, a data list,
             # a declaration or a local jump. Keep a distinct runtime guard.
-            if single or arg.strip() or transfer:
+            if single or arg.strip():
                 raise Invalid('debug-boundary')
+            if transfer:
+                # Defer only standalone, physical root markers to the proof
+                # in finish. No synthetic ;#; guard or branch may enter here.
+                if (author or method or debug_statement or errors
+                        or physical_lines[at.line - 1].removesuffix('\r').strip(' \t') != key
+                        or (bool(blocks) if key == '[IF_DEBUG]' else len(blocks) != 1 or top.kind != 'debug')):
+                    raise Invalid('debug-boundary')
             if key == '[IF_DEBUG]':
                 # A comment-only section in an IF arm emits no operations in
                 # either mode. Reject any statement before the closing marker.

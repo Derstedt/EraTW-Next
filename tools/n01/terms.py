@@ -1591,6 +1591,12 @@ _RENAME_METHOD = re.compile(
     r'(?<![^ \t(,=<>!&|^+*/%-])([^\W\d]\w*)\[\[([\w\u200b]+)\]\](\w*)(?=[ \t]*\()')
 _RENAME_FORM = re.compile(r'(?ai:PRINTFORM[LW]?)[ \t]+|(?:LOCALS|RESULTS)(?::[0-9]+)?[ \t]*=(?!=)[ \t]*')
 _RENAME_KEY = re.compile(r'\[\[[\w\u200b .\-·]+\]\]')
+# These physical rows contain exactly one key, once or twice. Outside the
+# markers no bracket is admitted, so a second table key cannot overlap.
+_FIXED_MARK = '(' + _RENAME_KEY.pattern + ')'
+_TWIN_NOTE = re.compile(r';' + _FIXED_MARK + r'[^\[\]]*\1[^\[\]]*')
+_TWIN_CELLS = re.compile(r'\w+:' + _FIXED_MARK + r':\w+[ \t]*=[ \t]*(%?)\w+:\1:\w+\2[ \t]*')
+_PRINT_CELL = re.compile(r'(?ai:PRINTFORML)[ \t][^%{}\\\[\]]*%\w+:' + _FIXED_MARK + r':\w+%[^%{}\\\[\]]*')
 _NUMERIC_CONDITION = re.compile(r'(?ai:IF|ELSEIF|SIF|CASE)[ \t]+')
 _NUMERIC_STORE = re.compile(r'([^\W\d]\w*(?::\w+)*)[ \t]*[+\-*/%]?=(?!=)[ \t]*')
 _NUMERIC_CALL = re.compile(r'(?ai:CALLF|SELECTCASE)[ \t]+[^\W\d]\w*[ \t]*(?=\()')
@@ -1662,6 +1668,12 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
     if (not symbols.native or not symbols.headers_known or not symbols.numeric_renames
             or '[[' not in line or ';!;' in line or ';#;' in line):
         return line
+    # Substitute before comment or FORM handling, never truncate at ';'. A
+    # nonempty decimal makes a leading ;[[...]] an ordinary comment, while
+    # PRINTFORML keeps the semicolon as data. Normal slot/type checks follow.
+    fixed = _TWIN_NOTE.fullmatch(line) or _TWIN_CELLS.fullmatch(line) or _PRINT_CELL.fullmatch(line)
+    if fixed and (digits := symbols.numeric_renames.get(fixed[1][2:-2])) is not None:
+        return line.replace(fixed[1], digits)
     try:
         if line.startswith('@'):
             return rename_arg_defaults(line, symbols.numeric_renames)

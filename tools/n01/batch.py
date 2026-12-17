@@ -10,6 +10,7 @@ from codecs import BOM_UTF8
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from hashlib import sha256
+from heapq import merge
 from pathlib import Path
 
 from .aliases import resolve_aliases
@@ -20,7 +21,7 @@ from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
-                       BareTextPair, _ref_guard, _writer_extent, lower)
+                       BareTextPair, _ref_guard, _writer_extent, _writer_predicate, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Shared, Symbols, builtin_conflicts
 from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
@@ -601,6 +602,11 @@ def _format_method(root: Unit, files, names, package: PackageNames) -> bool:
     if (root.returns != 'str' or len(root.params) != 2
             or any(is_text(p.dest) or type(p.default) is not int for p in root.params)):
         return False
+    return _closed_method_graph(root, files, names, package)
+
+
+def _closed_method_graph(root: Unit, files, names, package: PackageNames) -> bool:
+    """Mirror CheckFormatGraph: static, acyclic by-value calls, including nested operands."""
     active, done = set(), set()
     stack = [(root, False)]
     while stack:
@@ -1034,7 +1040,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     if not package or package.opaque or package.labels[call.name] != 1:
                                         raise Invalid('ref-argument')
                                     if (dest, index) not in ref_targets:
-                                        if (unit.returns != 'int' or _ref_guard(op, unit.params) is not call
+                                        if loc in writers:
+                                            if (not writers[loc] or _writer_predicate(op, unit.params) is not call
+                                                    or target.returns != 'int' or len(target.params) != 2
+                                                    or type(target.params[0].default) is not int
+                                                    or type(target.params[1].default) is not Literal
+                                                    or is_text(target.params[0].dest) or not is_text(target.params[1].dest)
+                                                    or not _closed_method_graph(target, files, names, package)):
+                                                raise Invalid('ref-argument')
+                                        elif (unit.returns != 'int' or _ref_guard(op, unit.params) is not call
                                                 or target.returns != 'int' or len(target.params) != 1
                                                 or type(target.params[0].default) is not int
                                                 or is_text(target.params[0].dest)):
@@ -1145,7 +1159,7 @@ def _const_integer(text: str, scope: Symbols) -> int:
     return fold(expression(text, scope))
 
 
-def _resolve_const_vectors(symbols: Symbols, *, strict: bool) -> None:
+def _resolve_const_vectors(symbols: Symbols, *, strict: bool, draft_header: bool = False) -> None:
     if not symbols.const_vectors:
         return
     # HeaderFileLoader defers DIM. No row order selection or vector-to-vector chains.
@@ -1167,6 +1181,16 @@ def _resolve_const_vectors(symbols: Symbols, *, strict: bool) -> None:
             continue  # Keep its reservation; never create a zero-filled stand-in.
         symbols.shared[row.name] = Shared(row.name, 'int', size, False, row.source, row.line, const_values=values)
     symbols.const_vectors.clear()
+    if draft_header:
+        # shared_header() emits registration order, with resolved extents printed
+        # as literals. Replay the two source-ordered streams only after evaluation:
+        # immediate declarations (including now-literal character text) and CONST.
+        # Never reorder the original ERH registration or change lookup precedence.
+        rows = symbols.shared.values()
+        immediate = (d for d in rows if d.const_values is None)
+        vectors = (d for d in rows if d.const_values is not None)
+        declared = merge(immediate, vectors, key=lambda d: (d.source, d.line))
+        symbols.shared = {d.name: d for d in declared}
 
 
 class Session:
@@ -1310,7 +1334,7 @@ class Session:
                     symbols.constants.pop(name, None)
             resolve_aliases(symbols, package, forbidden, strict=native)
             symbols.resolve_time_macros(package, forbidden, strict=native)
-            _resolve_const_vectors(symbols, strict=native)
+            _resolve_const_vectors(symbols, strict=native, draft_header=drafts)
             def shared_conflict(name: str) -> bool:
                 key = name.casefold().upper()
                 return (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
