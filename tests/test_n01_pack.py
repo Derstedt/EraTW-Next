@@ -269,6 +269,56 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(source, profile=profile)
 
+    def test_ir46_defaults_to_static_player(self):
+        profile = Profile.native_rules()
+        src = self.root / 'src'
+        src.mkdir()
+        entry = src / 'relay.erb'
+        raw = (b'@SYSTEM_TITLE\nCALL Relay\nRETURN PLAYER\n'
+               b'@Relay(ARG=0xA,ARG:1=0b11,ARGS="a\\tb\\\\c\\[\\[x\\]\\]\\[\\[\\[")\nCALL Seat,ARG + ARG:1\nRETURN 0\n'
+               b'@Seat(PLAYER)\nRETURN PLAYER')
+        entry.write_bytes(raw)
+        units = json.loads(compile_pack(src, profile=profile))['units']
+        self.assertEqual([p['default'] for p in units[1]['params']], [10, 3, dict(type='Literal', text='a\tb\\c[[x]][[[')])
+        story = Session().build(src, profile).draft(entry.name)
+        draft = self.root / 'draft'
+        draft.mkdir()
+        (draft / 'relay.story').write_bytes(story.encode())
+        restored = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        self.assertEqual([u['params'] for u in units], [u['params'] for u in restored])
+        for bad in (b'0x8000000000000000', b'0b12', b'RAND:3'):
+            entry.write_bytes(raw.replace(b'0xA', bad))
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(src, profile=profile)
+
+    def test_static_player_procedure(self):
+        entry = self.root / 'turn.erb'
+        profile = Profile.native_rules()
+        direct = 'CALL Switch7,RAND:3'
+        source = f'@SYSTEM_TITLE\n{direct}\nRETURN PLAYER\n@Switch7(PLAYER)\nRETURN PLAYER'
+        entry.write_bytes(source.encode())
+        caller, role = json.loads(compile_pack(self.root, profile=profile))['units']
+        param, = role['params']
+        self.assertIsNone(role['method'])
+        self.assertIsNone(param['default'])
+        self.assertEqual(param['dest'], dict(type='Slot', bank='PLAYER', indices=[0]))
+        call, after = caller['ops']
+        self.assertEqual(call['kind'], 'call')
+        actual, = call['value']['args']
+        self.assertEqual(actual['type'], 'Draw')
+        self.assertEqual(after['value'], param['dest'])
+        for bad in ('CALL Switch7', 'CALL Switch7,"x"', 'CALL Switch7,1,2', 'JUMP Switch7,1',
+                    'TRYCALL Switch7,1', 'CALLFORM Switch7,1', 'CALLFORM Switch{ARG},1',
+                    'TRYCALLFORM Switch{ARG}'):
+            entry.write_bytes(source.replace(direct, bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+        for bad in ('(TARGET)', '(PLAYER=0)', '(PLAYER,ARG)', '(PLAYER)\n#DIM TurnKey',
+                    '(PLAYER)\n#LOCALSIZE 2', '(PLAYER)\n#DIMS REF TurnKey'):
+            entry.write_bytes(source.replace('(PLAYER)', bad).encode())
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
     def test_ir38_mandatory_target_and_compound_call(self):
         entry = self.root / 'route.erb'
         source = (b'@SYSTEM_TITLE\n; note ;#; IF TARGET == [[ignored]]\n'
@@ -637,7 +687,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.56', 45))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.57', 46))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -870,7 +920,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.56', 45))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.57', 46))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -994,7 +1044,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.56', 45))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.57', 46))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1038,7 +1088,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.56', 45))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.57', 46))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1633,7 +1683,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.56', 45))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.57', 46))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

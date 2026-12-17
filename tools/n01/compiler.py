@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 45
-COMPILER = 'n01.56'
+IR_VERSION = 46
+COMPILER = 'n01.57'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -493,11 +493,16 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     return expression(item, symbols, actual=True)
 
 
+def _radix_integer(item: str) -> int | None:
+    if re.fullmatch(r'0(?:[xX][0-9a-fA-F]+|[bB][01]+)', item):
+        return int(item, 0)
+    return None
+
+
 def _direct_call_value(item: str, symbols: Symbols) -> Operand:
     # ff3ce7e ReadInt64 uses Convert.ToInt64 for radix literals. High-bit
     # patterns become negative there, not a positive decimal draft operand.
-    if re.fullmatch(r'0(?:[xX][0-9a-fA-F]+|[bB][01]+)', item):
-        value = int(item, 0)
+    if (value := _radix_integer(item)) is not None:
         if value >= 2**64:
             raise Invalid('integer')
         if value >= 2**63:
@@ -1320,6 +1325,14 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
             default = int(value)
         elif QUOTED.fullmatch(value):
             default = Literal(value[1:-1])
+        elif (not author and bank == 'ARG' and (number := _radix_integer(value)) is not None):
+            # ErbLoader.setLabelsArg requires a typed SingleTerm, never a live actual.
+            if number >= 2**63:
+                raise Invalid('parameter-default')
+            default = number
+        elif bank == 'ARGS' and value.startswith('"') and _quoted_end(value, 0) == len(value):
+            # Drafts also escape quotes, backslashes, tabs and newlines. Decode once.
+            default = Literal(_unquote(value))
         else:
             default = symbols.constant(value)
             if default is None:
@@ -1400,7 +1413,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             specs, signature = signature, ()
             names, pending = pending, ()
             if specs[0][0] in ('TARGET', 'PLAYER'):
-                if returns != 'int' or private or lengths:
+                # Only a static ordinary CALL may enter a PLAYER procedure (checked by bind).
+                player_proc = (specs[0][0] == 'PLAYER' and method is None and returns is None
+                               and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name))
+                if private or lengths or (returns != 'int' and not player_proc):
                     reject('signature', header)
                     return
                 params = (Parameter(Slot(specs[0][0], (0,)), None),)

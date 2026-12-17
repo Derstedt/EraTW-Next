@@ -48,9 +48,15 @@ internal sealed partial class ErbLoader
         return (label, args);
     }
 
-    private SpCallArgment BindCall(J value, J exact)
+    private static bool PlayerProcedure(FunctionLabelLine label) =>
+        !label.IsMethod && label.Arg.Length == 1 && label.Arg[0].Identifier.Code == VariableCode.PLAYER;
+
+    private SpCallArgment BindCall(J value, J exact, string kind)
     {
         var (label, args) = Bind(value, EraType.Void, exact);
+        // Do not rely on CompatiFuncArgOptional or TRY's surplus-argument policy.
+        if (PlayerProcedure(label))
+            Require(kind == "call" && Nil(exact) && args.Length == 1, "static PLAYER call");
         return new SpCallArgment(new SingleTerm(label.LabelName), Array.Empty<IOperandTerm>(), args)
             { IsConst = true, ConstStr = label.LabelName };
     }
@@ -132,6 +138,9 @@ internal sealed partial class ErbLoader
                 throw new CodeEE("N01 CALLFORM: unknown package procedure");
             if (target != null)
             {
+                if (PlayerProcedure(target)) throw new CodeEE("N01 FORM: PLAYER requires static CALL");
+                // Zero-argument TRY previously delegated all other cases to the host.
+                if (!required && !jumping && args.Length == 0) return name;
                 if (target.IsMethod || target.IsError || args.Length > target.Arg.Length
                     || (required || jumping) && target.Def.Skip(args.Length).Any(d => d == null))
                     throw new CodeEE(required ? "N01 CALLFORM: invalid procedure or arity" : "N01 TRY: invalid procedure or arity");
@@ -145,12 +154,10 @@ internal sealed partial class ErbLoader
 
     private SpCallArgment FormCall(J value, string kind)
     {
-        if (kind is "try-form" or "try-catch-form")
-            return new SpCallArgment(DynamicName(value), Array.Empty<IOperandTerm>(), Array.Empty<IOperandTerm>());
         bool required = kind is "call-form" or "call-form-args" or "call-compound-args";
         bool jumping = kind is "try-catch-jump-form" or "try-catch-jump-form-args";
         var args = Array.Empty<IOperandTerm>();
-        if (kind is not ("call-form" or "try-catch-jump-form"))
+        if (kind is not ("call-form" or "try-form" or "try-catch-form" or "try-catch-jump-form"))
         {
             Typed(value, "FormCall", "form", "args");
             int arity = kind == "call-compound-args" ? 3 : jumping ? 1 : 0;
@@ -884,7 +891,7 @@ internal sealed partial class ErbLoader
                     if (!pending.TryAdd(target, arm) && pending[target] != arm) pending[target] = null;
                     Emit("GOTO", new VoidArgument { IsConst = true, ConstStr = Anchor(target) }); break;
                 case "call": case "jump": case "trycall": case "tryjump":
-                    Emit(kind.ToUpperInvariant(), BindCall(v, exact)); break;
+                    Emit(kind.ToUpperInvariant(), BindCall(v, exact, kind)); break;
                 case "call-form-method": Emit("CALLFORMF", FormMethod(v)); break;
                 case "call-method":
                     var (method, actuals) = Bind(v, v.GetProperty("type").ValueEquals("Method") ? EraType.Integer : EraType.String,

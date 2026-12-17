@@ -425,7 +425,11 @@ class Parameter(NamedTuple):
     def render(self) -> str:
         if self.default is None:
             return self.dest.bank
-        return f'{self.dest.render()} = {render(self.default)}'
+        default = render(self.default)
+        if isinstance(self.default, Literal):
+            # A raw [[ makes the declaration scan opaque. Break every overlapping pair.
+            default = re.sub(r'(?<=\[)\[', r'\\[', default)
+        return f'{self.dest.render()} = {default}'
 
 
 

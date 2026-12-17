@@ -695,11 +695,16 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             linked[path][slot] = replace(old, ops=(), issues=old.issues + (issue,))
             pending.append(loc)
 
+    player_procedures = set()
     ref_targets = set()
     for path, group in files.items():
         for slot, unit in enumerate(group):
             if unit.name:
                 names[unit.name].append((path, slot))
+            if not unit.method and len(unit.params) == 1 and unit.params[0].dest.bank == 'PLAYER':
+                if not package or package.opaque or package.labels[unit.name] != 1:
+                    fail((path, slot), Issue('dispatch', unit.header))
+                player_procedures.add((path, slot))
             if (any(p.default is None and p.dest.bank not in ('TARGET', 'PLAYER') for p in unit.params)
                     or any(isinstance(d, PrivateRef) for d in unit.private)):
                 ref_targets.add((path, slot))
@@ -888,6 +893,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             dest, i = targets[0]
             target = files[dest][i]
             if (name in EVENTS or bool(target.method) != method or (dest, i) in ref_targets
+                    or (dest, i) in player_procedures
                     or ((required or compound) and (name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)))):
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
                 return
@@ -933,6 +939,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         if call is op.value and op.exact_target and op.exact_target != target.source_name:
                             # No evidence that the host would fold case for this label.
                             fail(loc, Issue('target-spelling', op.at, via=(dest, index)))
+                        elif ((dest, index) in player_procedures and
+                              (op.kind != 'call' or call is not op.value or op.exact_target is not None)):
+                            fail(loc, Issue('dispatch', op.at, via=(dest, index)))
                         elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
                               or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
