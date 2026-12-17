@@ -4,33 +4,30 @@
 
 我们希望承接「画蛇又添足」生态，而不是让社区从零重写内容：保留 ERB／ERH／CSV 的兼容路径，提供现代地图、对话、立绘和演出，以及可独立使用的口上创作工具。
 
-> 当前阶段：立项与协作基础设施。仓库已提供开发规范、研究记录、实施计划和管理工具；**尚未实现可玩的 Godot 客户端，也未验证完整游戏兼容性。** 欢迎参与，暂不接受“已经完成移植”的宣传。
+> 本页区分主线和开发分支。主线提供[产品设计](docs/product/README.md)、研究记录和管理工具；原生联调、Godot 工作台和作者工具的复现入口见[候选接续手册](docs/product/CANDIDATES.md)。原型验证不等于完整兼容或发版。
 
 ## 从这里开始
 
-- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [认领任务](docs/TASK_CATALOG.md) → [协作 SOP](docs/COLLABORATION_SOP.md)。
-- **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [架构建议](docs/ARCHITECTURE.md) → [实施 Plan](docs/IMPLEMENTATION_PLAN.md)。
-- **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置五个轻量 Skill，支持按文件读取，不要求购买某一模型。
+- **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md) → [测试治理](docs/TESTING_GOVERNANCE.md)（先定最低证据和共享硬上限，验够即停）。
+- **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [全周期总案](docs/product/README.md) → [实施计划](docs/IMPLEMENTATION_PLAN.md)。
+- **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置六个轻量 Skill，支持按文件读取，不要求购买某一模型。
 - **负责维护与招募**：[维护者手册](docs/MAINTAINER_GUIDE.md) → [路线图](docs/ROADMAP.md) → [全部文档](docs/README.md)。
 
-[GitHub Issues](https://github.com/Derstedt/EraTW-Next/issues) 是任务、认领和交接的唯一实时记录。聊天讨论的结论要回填 Issue／PR；无需大家同时在线。
+[GitHub Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 是任务、认领和交接的唯一实时记录。聊天讨论的结论要回填 Issue／PR；无需大家同时在线。
 
-## 首批工作
+## 接手已有工作
 
-核实目标发行包与引擎；验证 gEmuera 的实际兼容性；验证 kojo-editor 的复用边界；制作原创、无授权争议的演出样本；建立可重复测试。具体任务均写明范围、依赖、产物和验收，不按人数硬分部门。
+先查[既有移植与组合顺序](docs/product/BASELINE.md)，用[验收手册](docs/product/VERIFY.md)核对目标版本和未覆盖项；不要从主线缺少某个目录推断需要重做整个模块。
 
-已有输入材料中，版本定义为 **4.910／CH2024.01**；它不是已经确认的最新「画蛇又添足」基准。另一个沙盒压缩包不完整，目前只能记录为产品参考线索。见[材料审计](docs/research/SOURCE_AUDIT.md)。
+**4.910／CH2024.01** 是历史样本，不代表目标发行基准。沙盒首次副本截断，后续完整副本已做只读核查；可读取不代表已获素材使用或再分发许可。见[材料审计](docs/research/SOURCE_AUDIT.md)。
 
-## 本仓库目前可以运行的检查
+## 开发和验证怎么做
 
-需要 Python 3.11 或更新版本；无需游戏、模型密钥或 Godot：
+1. 在已有 Issue 查认领、基线和改动范围，从最新适用基线建自己的任务分支。接手候选时先确认入口在哪棵树。
+2. 在原 Issue／PR 写清验收结果。**同因口上成批修，复用现有 CI、Lean 和相关结果，只补尚未覆盖的行为。** 不把逐件实机、宿主回编或多轮联审当常规步骤。
+3. 核对 diff 后提 PR，说明实际命令或复用的证据，以及未验证项。仓库的必需 CI 和人工审批照旧。
 
-```sh
-python tools/check_repo.py
-python -m unittest discover -s tests -v
-```
-
-Windows 上 `python` 不可用时可改用 `py -3`。这些命令只验证文档／管理工具，**不代表游戏测试通过**。游戏工具链版本将在技术探针通过后锁定。
+只改文档时，从仓库根目录用 Python 3.11+ 运行 `python tools/check_repo.py`（Windows 可用 `py -3 tools/check_repo.py`）。改到管理工具再选定向单测。管理检查通过不代表游戏跑过；运行时按所选候选的入口验证。
 
 ## 许可与素材
 
