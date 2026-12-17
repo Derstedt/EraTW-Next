@@ -1,6 +1,6 @@
 # 新贡献者入口
 
-先读本页、[协作 SOP](COLLABORATION_SOP.md)和[测试治理 v3](TESTING_GOVERNANCE.md)，再读你认领的任务。无需把所有设计文档背下来。
+先读本页、[协作 SOP](COLLABORATION_SOP.md)和[测试治理](TESTING_GOVERNANCE.md)，再读你认领的任务。动手前确认文件白名单、最低证据、最小验证命令（或复用证据）和适用额度。无需把所有设计文档背下来。
 主线检查与游戏原型分开。接手原型时先看[候选接续手册](product/CANDIDATES.md)，确认对应分支和实际入口。
 
 ## 选择合适的第一项贡献
