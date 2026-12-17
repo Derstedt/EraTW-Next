@@ -214,6 +214,17 @@ namespace MinorShift.Emuera.GameProc
                 return new VariableTerm(price, args);
             }
             var term = Variable(bank, args, write, parameter, shared);
+            if (shared && term.Identifier.IsConst && indices.Length == 1 && indices[0].ValueKind == JsonValueKind.Object)
+            {
+                // Validate only the wire bound. Integer already bound RAND as a live VariableTerm.
+                var axisValue = indices[0].GetProperty("value");
+                if (axisValue.ValueKind == JsonValueKind.Object && axisValue.GetProperty("type").ValueEquals("RandomIndex"))
+                {
+                    Require(!write && !textDestination && term.Identifier is { IsArray1D: true, IsInteger: true,
+                            IsCharacterData: false, IsReference: false, IsForbid: false }, "const random index");
+                    Number(axisValue.GetProperty("bound"), term.Identifier.GetLength(), 1);
+                }
+            }
             if (!write && term.Identifier is { IsPrivate: true, IsArray2D: true })
                 Require(AllowedIndex(value), "effectful private matrix index");
             if (textDestination)
@@ -417,7 +428,7 @@ namespace MinorShift.Emuera.GameProc
                 // Pass the live head, not its first value. Only FINDELEMENT admits named system banks.
                 "MATCH" or "FINDELEMENT" => args.Length >= 2 && args.Length <= (name == "MATCH" ? 4 : 5)
                     && args[0] is VariableTerm { Identifier: { IsArray1D: true, IsCharacterData: false, IsReference: false },
-                        isAllConst: true, getEl1forArg: 0 } array
+                        isAllConst: true } array
                     && (array.Identifier.IsPrivate || name == "FINDELEMENT" && (
                         array.IsInteger && array.Identifier is UserDefinedVariableToken { IsStatic: true }
                             && sharedNames.Contains(Id(raw[0].GetProperty("bank")))
@@ -499,8 +510,21 @@ namespace MinorShift.Emuera.GameProc
             if (name is "MATCH" or "FINDELEMENT")
             {
                 Require(raw[0].GetProperty("type").ValueEquals("Slot"), "array head");
-                Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], 0);
                 var head = ((VariableTerm)args[0]).Identifier;
+                var cell = Items(raw[0].GetProperty("indices"), 1, 1)[0];
+                if (head is UserDefinedVariableToken { IsConst: true, IsPrivate: false, IsStatic: true })
+                {
+                    // The checked head is not the start. Leave the array and ARG live.
+                    Require(name == "FINDELEMENT" && raw.Length == 4 && head.IsInteger && !head.IsForbid
+                            && args[1] is VariableTerm { isAllConst: true, Identifier.Code: VariableCode.ARG }
+                            && raw[1].GetProperty("type").ValueEquals("Slot")
+                            && raw[1].GetProperty("bank").ValueEquals("ARG"), "const vector search");
+                    Number(cell, head.GetLength() - 1);
+                    Number(Items(raw[1].GetProperty("indices"), 1, 1)[0], int.MaxValue);
+                    Number(raw[2], 0);
+                    Number(raw[3], head.GetLength(), 1);
+                }
+                else Number(cell, 0);
                 if (head.IsPrivate || head is UserDefinedVariableToken)
                     for (int i = 2; i < raw.Length && i < 4; ++i) CheckBuiltinBound(raw[i], head.GetLength());
             }
@@ -928,6 +952,36 @@ namespace MinorShift.Emuera.GameProc
             Require(direction is null or "LEFT" or "RIGHT", "padding alignment");
             // Both native formatters use a non-null third operand for LEFT, not a boolean.
             return StrForm.NativePart(value, new SingleTerm(width), direction == "LEFT" ? new SingleTerm(1) : null);
+        }
+
+        private IOperandTerm FirstCallForm(J x)
+        {
+            var parts = Items(x.GetProperty("fragments"), 16, 1);
+            CheckReferenceCalls(x); // Includes both arms and every subscript; no calls out.
+            bool special = false;
+            foreach (J part in parts)
+            {
+                if (part.ValueKind == JsonValueKind.String) continue;
+                string kind = Text(part.GetProperty("type"));
+                Require(kind is "Slot" or "PaddedInteger" or "ConditionalText", "call form fragment");
+                if (PriceSlot(part))
+                {
+                    J axis = Items(part.GetProperty("indices"), 1, 1)[0];
+                    if (axis.ValueKind != JsonValueKind.Number) CheckLivePriceAxis(axis);
+                    special = true;
+                }
+                else if (kind == "PaddedInteger") special = true;
+                else if (kind == "ConditionalText")
+                    Require(!NestedPrice(part), "nested price field");
+            }
+            Require(special, "call form");
+            return Form(x); // Typed Format -> FormPart -> native formatters. No eager reads.
+
+            static bool NestedPrice(J node) => node.ValueKind switch {
+                JsonValueKind.Array => node.EnumerateArray().Any(NestedPrice),
+                JsonValueKind.Object => PriceSlot(node) || node.EnumerateObject().Any(f => NestedPrice(f.Value)),
+                _ => false
+            };
         }
 
         private IOperandTerm ButtonCaption(J x)

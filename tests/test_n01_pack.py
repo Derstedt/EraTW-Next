@@ -260,6 +260,41 @@ class NativePackTests(unittest.TestCase):
                     paired.replace('@OpenIGate', '@OpenIGate\nCALL OtherEnd')):
             self.assertIsNone(prove(bad, 'End'))
 
+    def test_first_call_integer_and_price_form(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'cost.erb'
+        tables = self.root / 'CSV'
+        tables.mkdir()
+        (tables / 'VariableSize.CSV').write_bytes(b'ITEMPRICE,120\n')
+        raw = (b'@SYSTEM_TITLE\nCALL ShowCost,@"n={LOCAL,3,LEFT} {DAY,4,RIGHT}",1\n'
+               b'CALL ShowCost,@"price {ITEMPRICE:119}",2\n'
+               b'CALL ShowCost,@"{ITEMPRICE:(LOCAL:1)}\\@FLAG:1?yes#no\\@",3\n'
+               b'@ShowCost(ARGS,ARG)\nRETURN 0')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        ops = json.loads(_pack(build))['units'][0]['ops']
+        for i, op in enumerate(ops, 1):
+            line, begin, end = op['at']
+            self.assertEqual((line, raw[begin:end]), (i + 1, raw.splitlines()[i]))
+            first, last = op['value']['args']
+            self.assertEqual((op['kind'], first['type'], last), ('call', 'Format', i))
+        pad, fixed, live = [op['value']['args'][0]['fragments'] for op in ops]
+        self.assertEqual([(p['type'], p['value']['bank'], p['width'], p['align']) for p in pad[1::2]],
+                         [('PaddedInteger', 'LOCAL', 3, 'LEFT'), ('PaddedInteger', 'DAY', 4, 'RIGHT')])
+        self.assertEqual(fixed, ['price ', dict(type='Slot', bank='ITEMPRICE', indices=[119])])
+        self.assertEqual(live[0]['indices'], [dict(type='Index', value=dict(type='Slot', bank='LOCAL', indices=[1]))])
+        self.assertEqual(live[1]['type'], 'ConditionalText')
+        self.assertIn('@"price {ITEMPRICE:119}"', build.draft(entry.name))
+        for bad in (b'ITEMPRICE:1,1', b'@"{ITEMPRICE:120}",1', b'@"{ITEMPRICE:(LOCAL:1000)}",1',
+                    b'@"{ITEMPRICE:1,3}",1', b'@"{LOCAL,4097}",1', b'@"{LOCAL,2}" + "x",1',
+                    b'@"{LOCAL:(InkRead()),2}",1', b'"ok",@"{DAY,2}"'):
+            entry.write_bytes(b'@SYSTEM_TITLE\nCALL ShowCost,' + bad + b'\n@ShowCost(ARGS,ARGS:1)\nRETURN 0\n'
+                              b'@InkRead\n#FUNCTION\nRETURNF 1')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
     def test_n0143_padded_button(self):
         profile = Profile.native_rules()
         entry = self.root / 'button.erb'
@@ -306,6 +341,35 @@ class NativePackTests(unittest.TestCase):
             entry.write_bytes(('@SYSTEM_TITLE\n#DIM CONST Steps = 8\n' + bad).encode())
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(source, profile=profile)
+
+    def test_writer_master_column(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'shore.erb'
+        (self.root / 'CSV').mkdir()
+        (self.root / 'CSV/CFLAG.csv').write_bytes(b'119,ShoreMark\n')
+        (self.root / 'CSV/VariableSize.CSV').write_bytes(b'CFLAG,120\n')
+        raw = (b'@SYSTEM_TITLE\n#DIMS DeckA,3\n#DIMS DeckB,4\nCALL ShorePair,DeckA,DeckB\n'
+               b'CALL ShorePair,DeckB,DeckB\n@ShorePair(LeftBuf,RightBuf)\n#DIMS REF LeftBuf\n#DIMS REF RightBuf\n'
+               b'IF CFLAG:MASTER:ShoreMark != 7\nLeftBuf:2 = mark\nRightBuf:3 = %LeftBuf:2%\nENDIF\n'
+               b'@ShoreGate(ARG,ARGS)\n#FUNCTION\nRETURNF ARG')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        caller, pair, gate = json.loads(_pack(build))['units']
+        self.assertEqual([a['bank'] for a in caller['ops'][1]['value']['args']], ['DeckB', 'DeckB'])
+        self.assertEqual([o['kind'] for o in pair['ops']], ['if', 'text-store', 'string-store', 'end'])
+        guard = pair['ops'][0]
+        self.assertEqual(guard['at'][0], 9)
+        self.assertEqual(guard['value'], dict(type='Expr', op='!=', args=[
+            dict(type='Slot', bank='CFLAG', indices=['MASTER', 119]), 7]))
+        self.assertIn('CFLAG:MASTER:119 != 7', build.draft(entry.name))
+        for old, new in ((b'DeckB,4', b'DeckB,3'), (b'ShoreMark', b'120'), (b'ShoreMark', b'FLAG'),
+                         (b'MASTER', b'TARGET'), (b'!= 7', b'!= 7 || ShoreGate(7,"ok")'),
+                         (b'LeftBuf:2 = mark', b'IF ShoreGate(7,"ok")\nLeftBuf:2 = mark\nENDIF')):
+            entry.write_bytes(raw.replace(old, new))
+            with self.assertRaises(ValueError, msg=new):
+                compile_pack(self.root, profile=profile)
 
     def test_pair_writer_method_guard(self):
         from tools.n01.pack import _pack
@@ -486,6 +550,29 @@ class NativePackTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'builtin-arguments'):
                     compile_pack(self.root, profile=profile, drafts=path == story)
                 path.unlink()
+
+    def test_sif_live_price_threshold(self):
+        from tools.n01.pack import _pack
+
+        profile = Profile.native_rules()
+        entry = self.root / 'market.erb'
+        raw = (b'@SYSTEM_TITLE\n#LOCALSIZE 2\nSIF ITEMPRICE:LOCAL < 1001\nFLAG:1 = 1\n'
+               b'SIF ITEMPRICE:RESULT > LOCAL:1\nFLAG:2 = 1\n'
+               b'SIF ITEMPRICE:LOCAL > ITEMPRICE:999\nFLAG:3 = 1')
+        entry.write_bytes(raw)
+        build = Session().build(self.root, profile, native=True)
+        ops = json.loads(_pack(build))['units'][0]['ops']
+        guards = [o for o in ops if o['kind'] == 'if']
+        self.assertEqual([(o['at'][0], o['value']['op']) for o in guards], [(3, '<'), (5, '>'), (7, '>')])
+        self.assertEqual([o['value']['args'][1] for o in guards], [1001, dict(type='Slot', bank='LOCAL', indices=[1]),
+                         dict(type='Slot', bank='ITEMPRICE', indices=[999])])
+        self.assertIn('ITEMPRICE:RESULT > LOCAL:1', build.draft(entry.name))
+        for old, new in ((b'LOCAL:1', b'LOCAL:2'), (b'< 1001', b'< ITEMPRICE:9'),
+                         (b'< 1001', b'< RAND:3'), (b'< 1001', b'< FLAG:LOCAL'),
+                         (b'ITEMPRICE:999', b'ITEMPRICE:1000'), (b'LOCAL <', b'1 <')):
+            entry.write_bytes(raw.replace(old, new))
+            with self.assertRaises(ValueError, msg=new):
+                compile_pack(self.root, profile=profile)
 
     def test_ir51_bare_local_price_extent(self):
         profile = Profile.native_rules()
@@ -1206,7 +1293,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.71', 60))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.72', 61))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -1526,7 +1613,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.71', 60))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.72', 61))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1697,7 +1784,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.71', 60))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.72', 61))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1741,7 +1828,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.71', 60))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.72', 61))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -2336,7 +2423,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.71', 60))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.72', 61))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

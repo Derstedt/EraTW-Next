@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 60
-COMPILER = 'n01.71'
+IR_VERSION = 61
+COMPILER = 'n01.72'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1672,6 +1672,22 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
                      and bank not in symbols.constant_keys and bank.casefold() not in symbols.methods
                      and axis < symbols.sum_sizes.get(bank, 0)))
 
+    def master_guard(value):
+        # A resolved column (including CSV names), never a computed axis.
+        # MASTER stays live. Neither the actor nor the column is a REF read.
+        if not pair or type(value) is not Expr or value.op != '!=' or len(value.args) != 2:
+            return False
+        left, right = value.args
+        if (type(left) is not Slot or left.bank != 'CFLAG' or len(left.indices) != 2
+                or left.indices[0] != 'MASTER' or type(left.indices[1]) is not int or type(right) is not int):
+            return False
+        column = left.indices[1]
+        return (0 <= column < 1_000_000 and (symbols is None or symbols.macro_names is not None
+                and column < symbols.sum_sizes.get('CFLAG', 0)
+                and all(name not in symbols.private and name not in symbols.shared and name not in symbols.reserved
+                        and name not in symbols.macro_names and name not in symbols.constant_keys
+                        and name.casefold() not in symbols.methods for name in ('CFLAG', 'MASTER'))))
+
     def guard(value):
         if type(value) is Slot:
             return integer_cell(value)
@@ -1719,7 +1735,7 @@ def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int,
             if op.kind in ('if', 'elseif'):
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
-                if not guard(v) and (not root_if or _writer_predicate(op, params) is None):
+                if not guard(v) and (not root_if or not master_guard(v) and _writer_predicate(op, params) is None):
                     return ()
                 continue
             if op.kind in ('else', 'end') and v is None:
@@ -2142,6 +2158,86 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         result.insert(target + 1, ops[target])
         return _structure_retries(result, native=True)
 
+    def unused_anchor(stop: int) -> list[Op] | None:
+        # Native procedure, after the ordinary proofs. Only a single root
+        # anchor can coexist with structured flow (never with raw forward).
+        labels = {}
+        refs = set()
+        rows = {}
+        depth = 0
+        for i, op in enumerate(ops):
+            kind = op.kind
+            if kind == 'forward' or kind.startswith(('try', 'debug-', 'restart-')):
+                return None
+            if kind in LOOPS or kind in ('if', 'if-flag', 'select'):
+                depth += 1
+            elif kind.upper() in LOOP_END or kind in ('end', 'end-select'):
+                depth -= 1
+            elif kind in ('local-label', 'local-goto'):
+                if op.at.line in rows:
+                    return None
+                rows[op.at.line] = op
+                if kind == 'local-goto':
+                    refs.add(op.value)
+                else:
+                    if (op.value in labels or op.value.upper() in symbols.macro_names or len(op.value) > 512
+                            or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', op.value)):
+                        return None
+                    labels[op.value] = i, depth
+        if (not refs or not refs <= labels.keys() or len(labels) != len(refs) + 1
+                or len(set(map(str.upper, labels))) != len(labels)
+                or len(set(map(str.casefold, labels))) != len(labels)):
+            return None
+        spare, = labels.keys() - refs
+        anchor, level = labels[spare]
+        if level or len(rows) == 3 and not any(depth for _, depth in labels.values()):
+            return None
+        # Require a bijection with physical transfers, not merely a set
+        # difference on a view after skipping, joining or replacing rows.
+        for n, raw in enumerate(physical_lines[header.line:stop], header.line + 1):
+            line = raw.removesuffix('\r').strip(' \t')
+            if '[[' in raw or ';!;' in raw or ';#;' in raw or line.lstrip().startswith(('[', '{', '}')):
+                return None
+            edge = rows.pop(n, None)
+            if edge is None:
+                if line.lstrip().upper().startswith(('$', 'GOTO', 'TRYGOTO', 'TRYCGOTO')):
+                    return None
+            else:
+                prefix = r'\$[ \t]*' if edge.kind == 'local-label' else r'GOTO[ \t]+'
+                if not re.fullmatch(prefix + re.escape(edge.value), line):
+                    return None
+        if rows:
+            return None
+
+        # Cut at the first used endpoint. Do not leave its arm or loop;
+        # close every child block enclosing the final edge. In particular,
+        # an outer WHILE remains outside the proof, and any BREAK/CONTINUE
+        # that would be captured by a generated DO fails the existing proof.
+        edges = [i for i, op in enumerate(ops) if op.kind in ('local-label', 'local-goto') and i != anchor]
+        start, last = edges[0], edges[-1]
+        for end in range(start, len(ops)):
+            kind = ops[end].kind
+            if end == anchor:
+                return None
+            if kind in LOOPS or kind in ('if', 'if-flag', 'select'):
+                level += 1
+            elif kind.upper() in LOOP_END or kind in ('end', 'end-select'):
+                level -= 1
+                if level < 0:
+                    return None
+            elif not level and kind in ('else', 'elseif', 'case', 'default'):
+                return None
+            if end >= last and not level:
+                region = ops[start:end + 1]
+                body = _structure_retries(region, native=True)
+                if body is None:
+                    return None
+                result = ops.copy()
+                result[anchor] = ops[anchor]._replace(kind='local-anchor')
+                result[start:end + 1] = body
+                return _bounded_structure(result)
+        return None
+
     def isolated_anchor(stop: int) -> list[Op] | None:
         # Only a fully parsed procedure can prove absence of references. The
         # host resolves even GOTOFORM and TRYGOTOLIST under CurrentLabel.
@@ -2150,7 +2246,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 or any(isinstance(d, PrivateRef) for d in private)):
             return None
         if sum(o.kind == 'local-label' for o in ops) == 2:
-            return anchored_retry(stop)
+            pair = anchored_retry(stop)
+            if pair is not None or author:
+                return pair
+        if not author and any(o.kind == 'local-goto' for o in ops):
+            return unused_anchor(stop)
         index = None
         depth = 0
         for i, op in enumerate(ops):
@@ -3194,7 +3294,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     parse_actual = _direct_call_value if direct else call_value
                     tail = arg[match.end():]
                     items = _source_arguments(tail) if direct else arguments(tail, holes=symbols.native)
-                    args = tuple(parse_actual(item, symbols) if item else None for item in items)
+                    first_form = symbols.native and key == 'CALL' and exact_target is None
+                    args = tuple(expression(item, symbols, actual=True, call_head=True)
+                                 if first_form and not i and item.startswith('@"') and '{' in item
+                                 else parse_actual(item, symbols) if item else None
+                                 for i, item in enumerate(items))
                     if (symbols.native and key == 'CALL' and exact_target is None and args
                             and type(args[0]) in (Slot, SharedTextSlot) and args[0].bank.upper() in symbols.private
                             and NAME.fullmatch(items[0])):

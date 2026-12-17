@@ -326,12 +326,12 @@ _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLA
                           'SOURCE EX STAIN CSTR ITEM'.split())
 
 
-def is_text(value: Operand) -> bool:
+def is_text(value: Operand | Format) -> bool:
     if isinstance(value, Expr) and len(value.args) == 2:
         if value.op == '*':
             return is_text(value.args[0]) != is_text(value.args[1])
         return value.op == '+' and all(map(is_text, value.args))
-    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText))
+    return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText, Format))
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
             or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
@@ -480,6 +480,18 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
     elif name in ('GROUPMATCH', 'NOSAMES', 'ALLSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
+    elif (name == 'FINDELEMENT' and kinds == 'iiii' and type(args[0]) is Slot
+          and (decl := symbols.shared.get(args[0].bank)) is not None and decl.const_values is not None):
+        # ff3ce7e checks the head cell, then searches [start,end), not [cell,end).
+        # Keep the live ARG and the original VariableTerm; no folding or borrowing.
+        head, needle, start, end = args
+        valid = (symbols.native and symbols.headers_known and decl.kind == 'int'
+                 and not decl.chara and decl.second is None and decl.size == len(decl.const_values)
+                 and head.bank.upper() not in symbols.private and len(head.indices) == 1
+                 and type(head.indices[0]) is int and 0 <= head.indices[0] < decl.size
+                 and type(needle) is Slot and needle.bank == 'ARG' and len(needle.indices) == 1
+                 and type(needle.indices[0]) is int and 0 <= needle.indices[0] < symbols.sum_sizes.get('ARG', 0)
+                 and type(start) is int and start == 0 and type(end) is int and 0 < end <= decl.size)
     elif name in ('MATCH', 'FINDELEMENT'):
         # Both methods use the array identity. A bare head renders as its canonical :0.
         if (not 2 <= len(args) <= (4 if name == 'MATCH' else 5) or not isinstance(args[0], Slot)
@@ -531,7 +543,9 @@ class Parameter(NamedTuple):
 
 
 
-def render(value: Operand | BorrowedIntVector | BorrowedTextVector) -> str:
+def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> str:
+    if isinstance(value, Format):
+        return f'@"{value.render(quoted=True)}"'
     if isinstance(value, (BorrowedIntVector, BorrowedTextVector)):
         return value.bank
     if isinstance(value, int):
@@ -637,6 +651,26 @@ def stable_index(value) -> bool:
     if isinstance(value, Choice):
         return all(map(stable_index, (value.test, value.yes, value.no)))
     return False
+
+
+def _const_vector_axis(axis, symbols: Symbols) -> bool:
+    # Only live integer cells and arithmetic on them. Never turn an invalid
+    # constant expression into a deferred read, or evaluate a dynamic index here.
+    live = False
+    pending = [axis]
+    while pending:
+        value = pending.pop()
+        if type(value) is int:
+            continue
+        if type(value) is Expr and value.op in ('+', '-', '*') and len(value.args) == 2:
+            pending.extend(value.args)
+            continue
+        if (type(value) is not Slot or is_text(value) or len(value.indices) != 1
+                or type(value.indices[0]) is not int or symbols.readonly_integer(value.bank)
+                or symbols.private.get(value.bank.upper(), 0) is None):
+            return False
+        live = True
+    return live
 
 
 def _range_extreme(value, name: str, op: str) -> bool:
@@ -809,7 +843,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         if shared.const_values is not None and isinstance(indices[0], Index):
             # Preserve live named axes and their canonical draft spelling, not arbitrary calls.
             axis = indices[0].value
-            if not (type(axis) is int or type(axis) is Slot and axis.indices == (0,) and not is_text(axis)):
+            if type(axis) is RandomIndex:
+                # Keep the draw in the read. Prove its whole [0, bound) domain without sampling.
+                if not (symbols.native and symbols.headers_known and symbols.compati_rand is False
+                        and shared.kind == 'int' and not shared.chara and shared.second is None
+                        and shared.size == len(shared.const_values) and type(axis.bound) is int
+                        and 0 < axis.bound <= shared.size):
+                    raise Unsupported('index')
+            elif not (type(axis) is int or type(axis) is Slot and axis.indices == (0,) and not is_text(axis)
+                      or symbols.native and symbols.headers_known and _const_vector_axis(axis, symbols)):
                 raise Unsupported('index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
@@ -848,7 +890,8 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
-               author_condition: bool = False, percent_field: bool = False, price_field: bool = False) -> Operand:
+               author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
+               call_head: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
@@ -890,6 +933,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             parts = form.fragments if isinstance(form, Format) else (form,)
             if not 1 <= len(parts) <= 16:
                 raise Unsupported('string-form')
+            # A whole first argument only. Never turn an individual price slot or
+            # padded fragment into an operand of an enclosing expression.
+            if (call_head and token.startswith('@"') and len(tokens) == 2
+                    and any(isinstance(p, (PaddedInteger, _PriceSlot)) for p in parts)):
+                return _call_form(form, symbols)
             for i, part in enumerate(parts):
                 if isinstance(part, str):
                     part = Literal(part)
@@ -1284,9 +1332,9 @@ class Counted(NamedTuple):
 
 class Call(NamedTuple):
     name: str
-    args: tuple[Operand | BorrowedIntVector | BorrowedTextVector | None, ...]
+    args: tuple[Operand | BorrowedIntVector | BorrowedTextVector | Format | None, ...]
 
-    def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
+    def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand | Format, ...]:
         """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
         if len(self.args) > len(params):
             raise Invalid('arity')
@@ -1754,7 +1802,26 @@ def _conditional(text: str, start: int, symbols: Symbols, *, dialogue: bool) -> 
     return ConditionalText(test, yes, no), end
 
 
-def _price_comparison(text: str, value: Expr, axis, fixed: int, symbols: Symbols) -> bool:
+def _call_form(form: Format, symbols: Symbols) -> Format:
+    # Bind the original fragments in order. No callback, including in an index
+    # or a lazy arm; leave padded text and price arithmetic on their old paths.
+    if any(calls(form)):
+        raise Unsupported('string-form')
+    for part in form.fragments:
+        if type(part) is _PriceSlot:
+            axis, = part.indices
+            size = symbols.sum_sizes.get('ITEMPRICE', 0)
+            if (not size or symbols.macro_names is None or 'ITEMPRICE' in symbols.macro_names
+                    or 'itemprice' in symbols.methods or 'ITEMPRICE' in symbols.constant_keys
+                    or not (0 <= axis < size if type(axis) is int else _live_price_axis(axis, symbols))):
+                raise Unsupported('price-context')
+        elif (not isinstance(part, (str, Slot, PaddedInteger, ConditionalText))
+              or _contains_node(part, _PriceSlot)):
+            raise Unsupported('string-form')
+    return form
+
+
+def _live_price_axis(axis, symbols: Symbols) -> bool:
     # Keep the index live. A bare bank denotes cell zero; an Index must name
     # one literal cell. No draw, method, private or reference can supply it.
     if isinstance(axis, str):
@@ -1771,7 +1838,14 @@ def _price_comparison(text: str, value: Expr, axis, fixed: int, symbols: Symbols
     size = symbols.sum_sizes.get(bank, 0)
     if bank == 'LOCAL':
         size = symbols.local_sizes.get('#LOCALSIZE', size)
-    if not (0 <= cell < size and 0 <= fixed < symbols.sum_sizes.get('ITEMPRICE', 0)):
+    return 0 <= cell < size
+
+
+def _price_comparison(text: str, value: Expr, axis, fixed: int | None, symbols: Symbols) -> bool:
+    # A threshold is not a table subscript. Require known live capacity even
+    # without a second table cell; keep the actual lookup in the host.
+    size = symbols.sum_sizes.get('ITEMPRICE', 0)
+    if not _live_price_axis(axis, symbols) or not size or fixed is not None and not 0 <= fixed < size:
         return False
     # Approved numeric renames are resolved before parsing and checked above
     # like literal indices. Only canonical drafts add outer parentheses here.
@@ -1790,6 +1864,10 @@ def price_read(text: str, symbols: Symbols, *, comparison: bool, author: bool = 
     match value:
         case Expr('>', (_PriceSlot(indices=(axis,)), _PriceSlot(indices=(int(fixed),)))) if comparison:
             if _price_comparison(text, value, axis, fixed, symbols):
+                return value
+        case Expr('<' | '>', (_PriceSlot(indices=(str(axis),)), threshold)) if comparison:
+            if ((type(threshold) is int or type(threshold) is Slot and _live_price_axis(Index(threshold), symbols))
+                    and _price_comparison(text, value, axis, None, symbols)):
                 return value
         case Expr('/', (Expr('*', (_PriceSlot(indices=('RESULT',)), int(scale))), int(divisor))) if not comparison:
             # Preserve even a zero divisor for the native operator, not Python arithmetic.

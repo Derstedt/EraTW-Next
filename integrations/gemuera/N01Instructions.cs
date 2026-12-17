@@ -18,7 +18,8 @@ internal sealed partial class ErbLoader
     // Declare requires a leading REF for both all-REF debug methods and mixed integer methods.
     private static bool ReferenceMethod(FunctionLabelLine label) => label.Arg.Length != 0 && label.Arg[0].Identifier.IsReference;
 
-    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default, bool directCallF = false)
+    private (FunctionLabelLine, IOperandTerm[]) Bind(J value, EraType result, J exact = default,
+                                                          bool directCallF = false, bool firstForm = false)
     {
         bool method = result != EraType.Void;
         Typed(value, result switch { EraType.String => "TextMethod", EraType.Integer => "Method", _ => "Call" }, "name", "args", "target");
@@ -63,7 +64,8 @@ internal sealed partial class ErbLoader
             else
             {
                 if (mixed) CheckReferenceCalls(raw[i]);
-                args[i] = Operand(raw[i]);
+                args[i] = firstForm && i == 0 && !byRef && !method && raw[i].ValueKind == JsonValueKind.Object
+                        && raw[i].GetProperty("type").ValueEquals("Format") ? FirstCallForm(raw[i]) : Operand(raw[i]);
             }
             Require(args[i].GetEraType() == label.Arg[i].GetEraType(), "argument type");
         }
@@ -75,7 +77,7 @@ internal sealed partial class ErbLoader
 
     private SpCallArgment BindCall(J value, J exact, string kind)
     {
-        var (label, args) = Bind(value, EraType.Void, exact);
+        var (label, args) = Bind(value, EraType.Void, exact, firstForm: kind == "call" && Nil(exact));
         // Do not rely on CompatiFuncArgOptional or TRY's surplus-argument policy.
         if (ReferenceMethod(label)) Require(kind == "call", "static writer call");
         if (PlayerProcedure(label))
@@ -310,12 +312,8 @@ internal sealed partial class ErbLoader
         return true;
     }
 
-    private IOperandTerm PriceComparison(J raw)
+    private void CheckLivePriceAxis(J axis)
     {
-        if (!PricePair(raw, ">", out var pair) || !PriceSlot(pair[0])) return Integer(raw);
-        Require(PriceSlot(pair[1]) && Items(pair[1].GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
-                "price comparison");
-        J axis = Items(pair[0].GetProperty("indices"), 1, 1)[0];
         if (axis.ValueKind == JsonValueKind.Object)
         {
             Typed(axis, "Index", "value");
@@ -329,9 +327,32 @@ internal sealed partial class ErbLoader
         bool letter = bank.Length == 1 && bank[0] is >= 'A' and <= 'Z';
         Require((letter || bank is "LOCAL" or "ARG" or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL" or "ITEM")
                 && !privateNames.Contains(bank) && !sharedNames.Contains(bank), "price index bank");
-        // Slot verifies both fixed bounds and the live Int1DConstantToken identity.
-        return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater,
-            Slot(pair[0], priceField: true), Slot(pair[1], priceField: true));
+    }
+
+    private IOperandTerm PriceComparison(J raw)
+    {
+        bool less = PricePair(raw, "<", out var pair);
+        if ((!less && !PricePair(raw, ">", out pair)) || !PriceSlot(pair[0])) return Integer(raw);
+        J axis = Items(pair[0].GetProperty("indices"), 1, 1)[0];
+        CheckLivePriceAxis(axis);
+        var price = Slot(pair[0], priceField: true);
+        if (PriceSlot(pair[1]))
+        {
+            Require(!less && Items(pair[1].GetProperty("indices"), 1, 1)[0].ValueKind == JsonValueKind.Number,
+                    "price comparison");
+            return OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Greater, price, Slot(pair[1], priceField: true));
+        }
+        Require(axis.ValueKind == JsonValueKind.String && price.Identifier.GetLength() > 0, "price threshold");
+        J limit = pair[1];
+        if (limit.ValueKind == JsonValueKind.Number) Require(limit.GetInt64() >= 0, "price threshold literal");
+        else
+        {
+            Typed(limit, "Slot", "bank", "indices");
+            CheckLivePriceAxis(limit.GetProperty("bank"));
+            Number(Items(limit.GetProperty("indices"), 1, 1)[0], int.MaxValue);
+        }
+        return OperatorMethodManager.ReduceBinaryTerm(less ? OperatorCode.Less : OperatorCode.Greater,
+            price, Integer(limit));
     }
 
     private IOperandTerm MoneyDelta(J raw)
@@ -697,6 +718,25 @@ internal sealed partial class ErbLoader
                     // token length, then the ordinary IF reads it at runtime.
                     Number(v, int.MaxValue);
                     continue;
+                }
+                if (pair && rootIf && v.GetProperty("type").ValueEquals("Expr") && v.GetProperty("op").ValueEquals("!="))
+                {
+                    Typed(v, "Expr", "op", "args");
+                    var sides = Items(v.GetProperty("args"), 2, 2);
+                    J left = sides[0];
+                    if (sides[1].ValueKind == JsonValueKind.Number && left.ValueKind == JsonValueKind.Object
+                            && left.GetProperty("type").ValueEquals("Slot") && left.GetProperty("bank").ValueEquals("CFLAG"))
+                    {
+                        Typed(left, "Slot", "bank", "indices");
+                        var axes = Items(left.GetProperty("indices"), 2, 2);
+                        Require(axes[0].ValueEquals("MASTER") && sides[1].GetInt64() >= 0, "writer master comparison");
+                        var table = GlobalStatic.IdentifierDictionary.GetVariableToken("CFLAG", null, true);
+                        Require(table is { Code: VariableCode.CFLAG, IsCharacterData: true, IsArray1D: true,
+                                IsInteger: true, IsForbid: false, IsReference: false }, "writer character bank");
+                        Number(axes[1], Math.Min(table.GetLength(), 1_000_000) - 1);
+                        // Ordinary Integer -> Slot resolves MASTER:0 when the condition executes.
+                        continue;
+                    }
                 }
                 if (pair && rootIf && v.GetProperty("type").ValueEquals("Method"))
                 {
