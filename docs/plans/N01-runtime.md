@@ -1,5 +1,7 @@
 # N01-A：原生口上执行后端（R2）
 
+> 本文件验收条款仅适用于后端首次落地，后续批量共因转译一律服从 [docs/TESTING_GOVERNANCE.md](../TESTING_GOVERNANCE.md)。
+
 [维护者裁决与范围](https://github.com/EraTw-Next/EraTW-Next/issues/216#issuecomment-7730929733)。宿主候选 `86d56d8`，前端 `fd7ead8`。本裁决只替代原 N01 计划中后端待定的部分。保持默认旧路、单一宿主，不回生 ERB，不另起执行状态机，不修改公共契约或上游源库。
 
 ## 装配与职责
