@@ -13,7 +13,7 @@ body:
     id: scope
     attributes:
       label: 修改范围、依赖与版本
-      description: 指明共享文件、前置 Issue、来源与基准；不要上传游戏内容。
+      description: 列出允许修改的文件白名单、前置 Issue、来源与基准；不要上传游戏内容。
     validations:
       required: true
   - type: dropdown
@@ -30,7 +30,7 @@ body:
     id: acceptance
     attributes:
       label: 交付与验收
-      description: 给出实际可执行命令或可观察步骤；不要只写正常运行。
+      description: 写明可观察的验收、测试治理的 VB 档和最小验证命令；若能复用证据，给出位置与覆盖条件。
     validations:
       required: true
   - type: textarea
