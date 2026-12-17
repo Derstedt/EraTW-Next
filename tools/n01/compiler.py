@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 57
-COMPILER = 'n01.68'
+IR_VERSION = 58
+COMPILER = 'n01.69'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -27,6 +27,9 @@ SYSTEM = EVENTS | frozenset('show_status show_usercom usercom source_check callt
                             'show_ablup_select userablup show_shop saveinfo usershop title_loadgame '
                             'system_autosave system_title system_loadend'.split())
 SYSTEM_NUMBER = re.compile(r'(?:com|com_able|ablup)[0-9]+')
+# Single system dispatch only. SHOP, TRAIN and ABLUP need more callbacks.
+BEGIN_ENTRIES = {'TITLE': 'SYSTEM_TITLE', 'FIRST': 'EVENTFIRST',
+                 'AFTERTRAIN': 'EVENTEND', 'TURNEND': 'EVENTTURNEND'}
 
 
 class State(IntEnum):
@@ -153,7 +156,7 @@ AUTHOR = {'说': 'PRINTL', '接写': 'PRINT', '等候': 'WAIT', '若': 'IF',
           '方法': '#FUNCTION', '字符串方法': '#FUNCTIONS', '方法返回': 'RETURNF', '私有': '#DIM', '私有字符串': '#DIMS',
           '占位': 'PLACEHOLDER', '前跳': 'FORWARD', '执行方法': 'CALLF', '清空整列': 'CLEAR_TEXT', '恢复字色': 'RESETCOLOR',
           '局部容量': '#LOCALSIZE', '局部字符串容量': '#LOCALSSIZE', '设置字体': 'SETFONT',
-          '限时等候': 'TWAIT', '退出游戏': 'QUIT',
+          '限时等候': 'TWAIT', '退出游戏': 'QUIT', '切换场景': 'BEGIN',
           '输出字符串': 'PRINTS', '输出字符串行': 'PRINTSL', '输出字符串等待': 'PRINTSW',
           '逐项输出': 'PRINTV', '逐项输出行': 'PRINTVL', '逐项输出等待': 'PRINTVW',
           '计数': 'FOR', '下次': 'NEXT', '重复': 'REPEAT', '结束重复': 'REND',
@@ -203,6 +206,7 @@ AUTHOR['正则替换至结果'] = 'REPLACE'
 AUTHOR.update({'调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
 RESTART_WORDS = {'restart-method': '重启方法', 'restart-procedure': '重启过程',
                  'restart-text-method': '重启字符串方法'}
+AUTHOR['局部标记'] = 'LOCAL_ANCHOR'
 AUTHOR.update(dict.fromkeys(RESTART_WORDS.values(), 'RESTART'))
 AUTHOR.update({'候选组': 'DATALIST', '结束候选组': 'ENDLIST', '原文候选': 'DATA'})
 FORM_TRANSFERS = {'CALLFORM': 'CALL', 'JUMPFORM': 'JUMP',
@@ -276,6 +280,9 @@ SYSTEM_VARIABLES = ARRAYS | CHAR_ARRAYS | STRINGS | NAMES | READONLY | frozenset
 PRIVATE_RESERVED = RESERVED | FORM_TRANSFERS.keys() | {
     'INT', 'REFFUNC', 'PRIVATE', 'REFF', '__DEBUG__', '__SKIP__', '_', 'VARIADIC', 'ARGF', 'LOCALF', 'RESULTF'}
 INTEGER = re.compile(r'-?(?:0|[1-9][0-9]{0,18})')
+
+# Draft-only command spellings. Do not reserve more names for method lookup.
+AUTHOR.update({'读取时间': 'GETTIME', '重置污渍': 'RESET_STAIN', '全员写列': 'CVARSET', '限时输入整数': 'TINPUT'})
 
 
 @dataclass
@@ -1533,7 +1540,7 @@ def _writer_operand(text: str, vector: str) -> str:
     return text
 
 
-def _writer_extent(ops, params, *, flag_size: int | None = None) -> tuple[int, ...]:
+def _writer_extent(ops, params, *, symbols: Symbols | None = None) -> tuple[int, ...]:
     """One minimum per REF in parameter order, including all live reads."""
     pair = _text_pair(params)
     banks = [p.dest.bank for p in params[:2 if pair else 1]]
@@ -1557,6 +1564,33 @@ def _writer_extent(ops, params, *, flag_size: int | None = None) -> tuple[int, .
     def text_atom(value):
         return type(value) is Literal or cell(value)
 
+    def integer_cell(value):
+        if type(value) is not Slot or len(value.indices) != 1:
+            return False
+        if not pair and len(params) == 2 and type(params[1].dest) is Slot and value == params[1].dest:
+            return True  # Existing by-value scalar, not a second borrow.
+        bank, (axis,) = value
+        return (bank in ('FLAG', 'TFLAG', 'GLOBAL', 'ITEM', 'RESULT') and type(axis) is int and 0 <= axis < 1_000_000
+                and (symbols is None or symbols.macro_names is not None and bank not in symbols.macro_names
+                     and bank not in symbols.reserved and bank not in symbols.private and bank not in symbols.shared
+                     and bank not in symbols.constant_keys and bank.casefold() not in symbols.methods
+                     and axis < symbols.sum_sizes.get(bank, 0)))
+
+    def guard(value):
+        if type(value) is Slot:
+            return integer_cell(value)
+        if type(value) is not Expr or len(value.args) != 2:
+            return False
+        left, right = value.args
+        if value.op == '||':
+            # Inspect both branches for capacity, but emit the original lazy tree.
+            return guard(left) and guard(right)
+        if value.op not in ('==', '!='):
+            return False
+        if type(right) is int:
+            return integer_cell(left)
+        return any(type(a) is SharedTextSlot for a in value.args) and all(map(text_atom, value.args))
+
     def text_form(value):
         # Validate every hole before binding any caller. Both roots may alias,
         # so keep the Format intact for SP_SET rather than splitting the write.
@@ -1575,14 +1609,14 @@ def _writer_extent(ops, params, *, flag_size: int | None = None) -> tuple[int, .
             if op.kind == 'if-flag':
                 # lower() supplies the frozen size (zero if unknown); bind()
                 # only recounts REF extents on units already accepted by lower().
-                if type(v) is not int or not 0 <= v <= 2147483647 or flag_size is not None and v >= flag_size:
+                if (type(v) is not int or not 0 <= v <= 2147483647
+                        or symbols is not None and v >= symbols.sum_sizes.get('FLAG', 0)):
                     return ()
                 continue
             if op.kind in ('if', 'elseif'):
                 # Branch structure is checked by lower(). Count reads in *all*
                 # arms, including a condition whose cell is never written.
-                if (type(v) is not Expr or v.op not in ('==', '!=') or len(v.args) != 2
-                        or not any(type(a) is SharedTextSlot for a in v.args) or not all(map(text_atom, v.args))):
+                if not guard(v):
                     return ()
                 continue
             if op.kind in ('else', 'end') and v is None:
@@ -1945,7 +1979,44 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         # the ordered remove/decrement pair before either operation can escape.
         return returns == 'int' and len(params) == 3 and params[0].default is params[2].default is None
 
-    def finish() -> None:
+    def isolated_anchor(stop: int) -> list[Op] | None:
+        # Only a fully parsed procedure can prove absence of references. The
+        # host resolves even GOTOFORM and TRYGOTOLIST under CurrentLabel.
+        # Do not infer absence from a partial IR or a filtered source region.
+        if (len(ops) < 2 or not symbols.headers_known or symbols.macro_names is None
+                or any(isinstance(d, PrivateRef) for d in private)):
+            return None
+        index = None
+        depth = 0
+        for i, op in enumerate(ops):
+            kind = op.kind
+            if (kind in ('local-goto', 'forward') or kind.startswith(('debug-', 'try', 'restart-'))):
+                return None
+            if kind in LOOPS or kind in ('if', 'if-flag', 'select'):
+                depth += 1
+            elif kind.upper() in LOOP_END or kind in ('end', 'end-select'):
+                depth -= 1
+            elif kind == 'local-label':
+                if index is not None or depth:
+                    return None
+                index = i
+        if index is None or depth:
+            return None
+        label = ops[index]
+        if (label.value.upper() in symbols.macro_names or len(label.value) > 512
+                or any(ord(c) > 0xffff or not (c.isalpha() or c.isdecimal() or c == '_') for c in label.value)):
+            return None
+        if not author:
+            for row in physical_lines[header.line:stop]:
+                head = row.lstrip(' \t\u3000').upper()
+                if (head.startswith(('[', '{', '}', 'GOTO', 'TRYGOTO', 'TRYCGOTO'))
+                        or '[[' in row or ';!;' in row or ';#;' in row):
+                    return None
+        result = ops.copy()
+        result[index] = label._replace(kind='local-anchor')
+        return result
+
+    def finish(stop: int) -> None:
         nonlocal single, transfer, data_block
         if (transfer or any(op.kind in RESTART_WORDS for op in ops)) and (
                 guard := next((op for op in ops if op.kind == 'debug-sif'), None)):
@@ -1994,6 +2065,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             structured = _ancestor_retry(ops)
                         if structured is None:
                             structured = _ancestor_exit(ops)
+                if structured is None and symbols.native and not restart:
+                    structured = isolated_anchor(stop)
             if structured is None:
                 reject('unsupported-transfer', transfer)
             else:
@@ -2022,7 +2095,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('method-fallthrough', method)
         if not errors and any(isinstance(d, PrivateRef) for d in private):
             if (not params or lengths or not (
-                    not method and returns is None and _writer_extent(ops, params, flag_size=frozen_sum_sizes.get('FLAG', 0))
+                    not method and returns is None and _writer_extent(ops, params, symbols=symbols)
                     or returns == 'str' and all(p.default is None for p in params) and _ref_debug_body(ops, private)
                     or returns == 'int' and _ref_integer_body(ops, params, private))):
                 reject('ref-body', header)
@@ -2457,9 +2530,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             exact_target, rest = fixed
             key = FORM_TRANSFERS[key]
             arg = exact_target + rest
-        if not author and (key == 'GOTO' or line.startswith('$')):
-            label = line.startswith('$')
-            target = line[1:] if label else arg
+        anchor = author and symbols.native and key == 'LOCAL_ANCHOR'
+        if anchor or not author and (key == 'GOTO' or line.startswith('$')):
+            if anchor and (method or transfer or blocks):
+                raise Invalid('unsupported-transfer')
+            label = anchor or line.startswith('$')
+            target = line[1:] if label and not anchor else arg
             if label and symbols.native:
                 # LogicalLineParser passes the remainder after '$' to Analyse.
                 target = target.lstrip(' \t')
@@ -2673,8 +2749,53 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op(key.lower(), BitWrite(dest, tuple(_bit_position(v, symbols) for v in fields)), at)
         elif key == 'RESETBGCOLOR' and not arg:
             op = Op('reset-background', None, at)
+        elif symbols.native and key == 'BEGIN':
+            # STR consumes the entire remaining line, including semicolons.
+            # Never reinterpret a stripped comment, rename or expression as a scene.
+            if method:
+                raise Invalid('unsafe-method')
+            original = physical_lines[at.line - 1].removesuffix('\r').lstrip(' \t')
+            if (arg not in BEGIN_ENTRIES or not author and not re.fullmatch(
+                    r'BEGIN[ \t]+' + arg, original)):
+                raise Unsupported('begin-scene')
+            op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
             op = Op('quit', None, at)
+        elif symbols.native and key in ('GETTIME', 'RESET_STAIN', 'CVARSET', 'TINPUT'):
+            if (not symbols.headers_known or symbols.macro_names is None or key in symbols.reserved
+                    or key in symbols.macro_names or key in symbols.private or not author and token != key):
+                raise Unsupported('command-shadow')
+            if key == 'GETTIME':
+                if arg:
+                    raise Invalid('arity')
+                # A single host clock sample writes both RESULT and RESULTS.
+                op = Op('get-time', None, at)
+            elif key == 'RESET_STAIN':
+                if (arg not in ARRAYS or arg in symbols.reserved or arg in symbols.private
+                        or arg in symbols.macro_names or arg in symbols.shared):
+                    raise Unsupported('stain-actor')
+                op = Op('reset-stain', slot(arg, symbols), at)
+            elif key == 'CVARSET':
+                fields = arguments(',' + arg)
+                if (len(fields) != 3 or fields[0] not in CHAR_ARRAYS or symbols.system_no_target is not False
+                        or any(k in symbols.reserved or k in symbols.private or k in symbols.shared
+                               or k in symbols.macro_names for k in (fields[0], 'TARGET', 'GETNUM'))
+                        or not NUMBER.fullmatch(fields[2]) or int(fields[2]) > 255):
+                    raise Unsupported('character-column')
+                dest = _write_slot(fields[0], symbols)
+                column = expression(fields[1], symbols)
+                if not (isinstance(column, GetNum) and column.bank == dest.bank and isinstance(column.key, Literal)):
+                    raise Unsupported('character-column')
+                # Keep TARGET:0 and the live lookup; the host checks the index after testing CHARANUM.
+                op = Op('character-column', (dest, column, int(fields[2])), at)
+            else:
+                if method:
+                    raise Invalid('unsafe-method')
+                fields = arguments(',' + arg)
+                if len(fields) != 3 or any(not NUMBER.fullmatch(s) or int(s) > cap
+                                           for s, cap in zip(fields, (0xffffff, 255, 255))):
+                    raise Unsupported('timed-input')
+                op = Op('timed-input', tuple(map(int, fields)), at)
         elif symbols.native and key == 'TWAIT':
             fields = arguments(',' + arg)
             if (len(fields) != 2 or not NUMBER.fullmatch(fields[0]) or int(fields[0]) > 2147483647
@@ -3159,7 +3280,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # The host consumes one command separator before lexing comments.
                 # A space before ';' has already served as that separator.
                 if (command.startswith(('INPUT;', 'INPUTS;', 'FONTSTYLE;', 'RETURN;', 'SAVEDATA;', 'LOADDATA;'))
-                        or symbols.native and command.startswith(('CASEELSE;', 'ENDSELECT;', 'QUIT;', 'TWAIT;'))):
+                        or symbols.native and command.startswith(('CASEELSE;', 'ENDSELECT;', 'QUIT;', 'TWAIT;',
+                                                                  'GETTIME;', 'CVARSET;', 'RESET_STAIN;', 'TINPUT;'))):
                     line = line.replace(';', ' ', 1)
                 line = strip_comment(line).rstrip(' \t')
             marker = line if line.startswith('[') else ''
@@ -3192,7 +3314,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if (line.startswith('场景 ') if author else line.startswith('@')):
             crossed_debug = any(block.kind in ('debug', 'empty-debug') for block in blocks)
             if name or errors:
-                finish()
+                finish(number - 1)
             if crossed_debug:
                 reject('debug-boundary', at)
             signature = pending = ()
@@ -3278,5 +3400,5 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             single = None
     if opening is not None:
         reject('unclosed-join', opening)
-    finish()
+    finish(len(physical_lines))
     return tuple(units)

@@ -632,6 +632,47 @@ internal sealed partial class ErbLoader
                 Cell(part, false);
             }
         }
+        void IntegerCell(J x)
+        {
+            Typed(x, "Slot", "bank", "indices");
+            string bank = Id(x.GetProperty("bank"));
+            J axis = Items(x.GetProperty("indices"), 1, 1)[0];
+            if (!pair && label.Arg.Length == 2 && bank == Bank(1))
+            {
+                Require(label.Arg[1].IsInteger && !label.Arg[1].Identifier.IsReference, "writer value parameter");
+                Number(axis, 0);
+                return;
+            }
+            Require(bank is "FLAG" or "TFLAG" or "GLOBAL" or "ITEM" or "RESULT", "writer integer bank");
+            // These public banks cannot be redeclared. Slot also checks live length at assembly.
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
+            Require(token is { IsInteger: true, IsArray1D: true, IsPrivate: false, IsCharacterData: false,
+                IsReference: false, IsForbid: false } && token.Code.ToString() == bank, "writer integer identity");
+            Number(axis, token.GetLength() - 1);
+        }
+        void Guard(J x)
+        {
+            if (x.GetProperty("type").ValueEquals("Slot")) { IntegerCell(x); return; }
+            Typed(x, "Expr", "op", "args");
+            var sides = Items(x.GetProperty("args"), 2, 2);
+            string op = Text(x.GetProperty("op"));
+            if (op == "||")
+            {
+                // Validate every borrow now. Only the host operator evaluates the arms.
+                Guard(sides[0]);
+                Guard(sides[1]);
+                return;
+            }
+            Require(op is "==" or "!=", "writer comparison");
+            if (sides[1].ValueKind == JsonValueKind.Number)
+            {
+                IntegerCell(sides[0]);
+                sides[1].GetInt64();
+                return;
+            }
+            Require(sides.Any(a => a.GetProperty("type").ValueEquals("Slot")), "writer text comparison");
+            foreach (J side in sides) TextAtom(side);
+        }
         bool wrote = false;
         var ops = Items(unit.GetProperty("ops"), 1000000, 1);
         for (int i = 0; i < ops.Length; ++i)
@@ -654,11 +695,7 @@ internal sealed partial class ErbLoader
                 }
                 if (kind is "if" or "elseif")
                 {
-                    Typed(v, "Expr", "op", "args");
-                    var sides = Items(v.GetProperty("args"), 2, 2);
-                    Require(Text(v.GetProperty("op")) is "==" or "!="
-                            && sides.Any(a => a.GetProperty("type").ValueEquals("Slot")), "writer comparison");
-                    foreach (J side in sides) TextAtom(side);
+                    Guard(v);
                     continue;
                 }
                 if (kind is "else" or "end") { Require(Nil(v)); continue; }
@@ -936,7 +973,46 @@ internal sealed partial class ErbLoader
                 case "default-pause-line": Emit("PRINTFORMDW", new ExpressionArgument(Form(v))); break;
                 case "input-int": case "input-text":
                     Require(Nil(v)); Emit(kind == "input-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null)); break;
+                case "begin":
+                {
+                    string beginScene = Text(v);
+                    string beginEntry = beginScene switch {
+                        "TITLE" => "SYSTEM_TITLE", "FIRST" => "EVENTFIRST",
+                        "AFTERTRAIN" => "EVENTEND", "TURNEND" => "EVENTTURNEND",
+                        _ => throw Reject("begin scene")
+                    };
+                    Require(!label.IsMethod && (beginScene == "TITLE"
+                            ? labelDic.GetNonEventLabel(beginEntry) is { IsMethod: false, IsSystem: true }
+                            : labelDic.GetEventLabels(beginEntry)?.Any(group => group.Any()) == true), "begin entry");
+                    // Host BEGIN owns pending state, event progression, Return(0) and style reset.
+                    Emit("BEGIN", new ExpressionArgument(new SingleTerm(beginScene)) { IsConst = true, ConstStr = beginScene });
+                    break;
+                }
                 case "quit": Emit("QUIT"); break;
+                case "get-time": Emit("GETTIME"); break;
+                case "reset-stain":
+                    Number(Items(v.GetProperty("indices"), 1, 1)[0], 0);
+                    var actorCell = Slot(v);
+                    Require(actorCell.Identifier is { IsInteger: true, IsArray1D: true, IsPrivate: false,
+                        IsCharacterData: false, IsReference: false, IsForbid: false } && !sharedNames.Contains(Id(v.GetProperty("bank"))),
+                        "stain actor");
+                    Emit("RESET_STAIN", new ExpressionArgument(actorCell)); break;
+                case "character-column":
+                    var cv = Items(v, 3, 3);
+                    var cvAxes = Items(cv[0].GetProperty("indices"), 2, 2);
+                    Require(Text(cvAxes[0]) == "TARGET", "character owner");
+                    Number(cvAxes[1], 0);
+                    var cvDest = Slot(cv[0], write: true);
+                    string cvBank = Id(cv[0].GetProperty("bank"));
+                    Require(cvDest.Identifier is { IsCharacterData: true, IsArray1D: true, IsPrivate: false,
+                        IsReference: false, IsForbid: false } && cvDest.Identifier.Code.ToString() == cvBank
+                        && Id(cv[1].GetProperty("bank")) == cvBank && cv[1].GetProperty("key").GetProperty("type").ValueEquals("Literal"),
+                        "character column");
+                    Emit("CVARSET", new SpCVarSetArgument(cvDest, GetNum(cv[1]), new SingleTerm(Number(cv[2], 255)), null, null)); break;
+                case "timed-input":
+                    var timedInput = Items(v, 3, 3);
+                    Emit("TINPUT", new SpTInputsArgument(new SingleTerm(Number(timedInput[0], 0xffffff)),
+                        new SingleTerm(Number(timedInput[1], 255)), new SingleTerm(Number(timedInput[2], 255)), null)); break;
                 case "timed-wait":
                     var timedWait = Items(v, 2, 2);
                     Emit("TWAIT", new SpSwapCharaArgument(new SingleTerm(Number(timedWait[0], int.MaxValue)),
@@ -1055,6 +1131,23 @@ internal sealed partial class ErbLoader
                     var loop = blocks.FirstOrDefault(b => b.Kind is "for" or "repeat" or "while" or "do");
                     Require(loop != null && loop.Kind == Text(v), "loop target");
                     Emit(kind.ToUpperInvariant(), new VoidArgument()); break;
+                case "local-anchor":
+                {
+                    // Keep an actual logical line and its position. Only forward
+                    // can emit a local jump; never mix its targets with this label.
+                    Require(!label.IsMethod && !writer && top == null && ops.Length > 1
+                            && ops.Count(x => Text(x.GetProperty("kind")) == "local-anchor") == 1
+                            && !ops.Any(x => {
+                                string k = Text(x.GetProperty("kind"));
+                                return k == "forward" || k.StartsWith("try", StringComparison.Ordinal)
+                                    || k.StartsWith("debug-", StringComparison.Ordinal)
+                                    || k.StartsWith("restart-", StringComparison.Ordinal);
+                            }), "isolated local label");
+                    var localAnchor = new GotoLabelLine(pos, Id(v)) { ParentLabelLine = label };
+                    Require(labelDic.AddLabelDollar(localAnchor), "duplicate local label");
+                    last = addLine(localAnchor, last);
+                    break;
+                }
                 case "forward":
                     Require(!label.IsMethod && !forbidForward, "forward source");
                     int target = Number(v, ops.Length - 1, index + 1);

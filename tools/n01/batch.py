@@ -18,7 +18,7 @@ from .domains import method_domains
 from .gates import _fold
 from .equivalence import certify_methods, equal_ir, method_candidates
 from .inert import INERT_REASONS, inert_reason
-from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
+from .compiler import (BEGIN_ENTRIES, BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        BareTextPair, _ref_guard, _writer_extent, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Shared, Symbols, builtin_conflicts
@@ -206,7 +206,7 @@ class Build:
             raise ValueError('incomplete source')
         aliases = {value: key for key, value in self.profile.aliases}
         simple = {'debug-if': '调试开始', 'debug-end': '调试结束', 'catch': '捕获', 'end-catch': '结束捕获',
-                  'quit': '退出游戏',
+                  'quit': '退出游戏', 'get-time': '读取时间',
                   'wait': '等候', 'else': '否则', 'end': '结束', 'default': '其余', 'end-select': '结束选择',
                   'reset-foreground': '恢复字色', 'reset-background': '恢复底色', 'separator-line': '分隔线',
                   'add-bold': '加粗', 'add-italic': '倾斜', 'input-int': '输入整数', 'input-text': '输入文本',
@@ -250,6 +250,8 @@ class Build:
                 value = op.value
                 if op.kind == 'debug-sif':
                     lines.append('调试单若 ' + render(value))
+                elif op.kind == 'local-anchor':
+                    lines.append('局部标记 ' + value)
                 elif op.kind == 'sif-line':
                     lines.append('插值说 ' + value.render() if isinstance(value, Format) else '说 ' + value)
                 elif op.kind in value_words:
@@ -333,6 +335,13 @@ class Build:
                     lines.append('重复 ' + render(value.limit) if op.kind == 'repeat' else '计数 ' + value.render())
                 elif isinstance(value, TextStore):
                     lines.append('赋值 ' + value.render(append=op.kind == 'append-text'))
+                elif op.kind == 'reset-stain':
+                    lines.append('重置污渍 ' + value.bank)
+                elif op.kind == 'character-column':
+                    dest, column, byte = value
+                    lines.append(f'全员写列 {dest.bank}, {render(column)}, {byte}')
+                elif op.kind == 'timed-input':
+                    lines.append('限时输入整数 ' + ', '.join(map(str, value)))
                 elif op.kind == 'timed-wait':
                     lines.append(f'限时等候 {value[0]}, {value[1]}')
                 elif op.kind == 'times':
@@ -358,6 +367,8 @@ class Build:
                 elif op.kind == 'case':
                     items = (render(v) if isinstance(v, (Literal, GetNum, Slot, Method, Expr)) else str(v) for v in value)
                     lines.append('取值 ' + ', '.join(items))
+                elif op.kind == 'begin':
+                    lines.append('切换场景 ' + value)
                 elif op.kind in terms:
                     text = render(value)
                     if (self.profile.adapted and op.kind in ('if', 'elseif') and isinstance(value, Expr)
@@ -939,6 +950,21 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 fail(loc, Issue('invalid-placeholder', unit.header))
             tails = {}
             for op_index, op in enumerate(unit.ops):
+                if op.kind == 'begin':
+                    # A package dependency, NOT a CALL. The host schedules it
+                    # only when Return reaches the system dispatcher.
+                    entry = BEGIN_ENTRIES[op.value]
+                    matches = names.get(entry.casefold(), ())
+                    if len(matches) != 1:
+                        fail(loc, Issue('begin-entry', op.at))
+                    else:
+                        dest, index = matches[0]
+                        target = files[dest][index]
+                        if target.method or target.params or target.source_name != entry:
+                            fail(loc, Issue('begin-entry', op.at, via=(dest, index)))
+                        else:
+                            callers[dest, index].append((loc, op.at))
+                    continue
                 if op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args',
                                'call-form', 'try-catch-jump-form', 'call-form-args', 'call-form-method',
                                'call-compound-args', 'try-catch-jump-form-args'):

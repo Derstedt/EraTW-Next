@@ -450,15 +450,51 @@ namespace MinorShift.Emuera.GameProc
                         && raw[0].GetProperty("type").ValueEquals("Slot") && args[0] is VariableTerm, "sumarray arguments");
                 var token = ((VariableTerm)args[0]).Identifier;
                 string bank = Id(raw[0].GetProperty("bank"));
-                Require(token is { IsArray1D: true, IsCharacterData: false, IsReference: false, IsForbid: false, IsConst: false }
-                        && (token.IsPrivate || sharedNames.Contains(bank)
-                            || bank is "FLAG" or "TFLAG" or "GLOBAL" or "ITEM" or "RESULT" or "LOCAL" or "ARG"), "sumarray head");
-                // Slot checked the actual array bound. No computed or effectful head.
-                int axis = Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], token.GetLength() - 1);
-                Require(axis == 0 || token.IsPrivate || sharedNames.Contains(bank)
-                        || bank == "LOCAL" && parentProcess.scaningLine is FunctionLabelLine owner
-                           && axis < owner.LocalLength, "sumarray axis");
-                for (int i = 1; i < raw.Length; ++i) CheckBuiltinBound(raw[i], token.GetLength());
+                var axes = Items(raw[0].GetProperty("indices"), 2, 1);
+                if (axes.Length == 2)
+                {
+                    // Slot has already resolved spelling, dimensions and the actual head.
+                    // Never call GetLength() without a dimension on a matrix.
+                    bool matrix = token is UserDefinedVariableToken { IsArray2D: true, IsCharacterData: false, IsStatic: true }
+                        && (token.IsPrivate || sharedNames.Contains(bank));
+                    bool character = token.IsCharacterData && token.IsArray1D && !token.IsPrivate
+                        && (token is UserDefinedCharaVariableToken ? sharedNames.Contains(bank)
+                            : !sharedNames.Contains(bank) && token.Code.ToString() == bank);
+                    Require(raw.Length == 3 && (matrix || character) && !token.IsReference && !token.IsForbid
+                            && !token.IsConst && !token.IsCalc, "sumarray row");
+                    int width = matrix ? token.GetLength(1) : token.GetLength();
+                    Number(axes[1], width - 1);
+                    if (axes[0].ValueKind == JsonValueKind.Number)
+                        Number(axes[0], matrix ? token.GetLength(0) - 1 : int.MaxValue);
+                    else
+                    {
+                        J source = axes[0];
+                        if (source.ValueKind == JsonValueKind.Object)
+                        {
+                            Typed(source, "Index", "value");
+                            J cell = source.GetProperty("value");
+                            Typed(cell, "Slot", "bank", "indices");
+                            Number(Items(cell.GetProperty("indices"), 1, 1)[0], 0);
+                            source = cell.GetProperty("bank");
+                        }
+                        Require(Id(source) is "TARGET" or "MASTER" or "ASSI" or "PLAYER" or "ARG" or "LOCAL"
+                                or "RESULT" or "FLAG" or "TFLAG" or "GLOBAL", "sumarray row bank");
+                    }
+                    Number(raw[1], width);
+                    Number(raw[2], width);
+                }
+                else
+                {
+                    Require(token is { IsArray1D: true, IsCharacterData: false, IsReference: false, IsForbid: false, IsConst: false }
+                            && (token.IsPrivate || sharedNames.Contains(bank)
+                                || bank is "FLAG" or "TFLAG" or "GLOBAL" or "ITEM" or "RESULT" or "LOCAL" or "ARG"), "sumarray head");
+                    // Slot checked the actual array bound. No computed or effectful head.
+                    int axis = Number(axes[0], token.GetLength() - 1);
+                    Require(axis == 0 || token.IsPrivate || sharedNames.Contains(bank)
+                            || bank == "LOCAL" && parentProcess.scaningLine is FunctionLabelLine owner
+                               && axis < owner.LocalLength, "sumarray axis");
+                    for (int i = 1; i < raw.Length; ++i) CheckBuiltinBound(raw[i], token.GetLength());
+                }
             }
             if (name is "MATCH" or "FINDELEMENT")
             {

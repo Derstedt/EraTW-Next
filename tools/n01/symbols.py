@@ -313,7 +313,7 @@ class ConstVector(NamedTuple):
     line: int
 
 
-# Separate from scalar literal/alias folding. No joined lines or executable syntax.
+# Separate from scalar literal/alias folding. Never accept executable syntax.
 _CONST_VECTOR = re.compile(
     r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w{0,511})[ \t]*(?:,[ \t]*([\w()+* \t-]+))?'
     r'=[ \t]*([\w(),+* \t-]+)')
@@ -518,13 +518,17 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
     return unknown() if joined is not None else conflicts
 
 
-# ff3ce7e ConstantData: integer vectors start at 1000 except FLAG.
-# ITEMNAME changes ITEMPRICE, not ITEM. The other three pairs synchronize.
+# ff3ce7e ConstantData: non-character integer vectors start at 1000 except FLAG.
+# ITEMNAME changes ITEMPRICE, not ITEM. Character columns start at 100 unless overridden.
 # Frozen lengths only; neither ITEMPRICE nor the price index letters grant SUMARRAY.
 LETTER_BANKS = tuple('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 _SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000,
                      ITEMPRICE=1000, **dict.fromkeys(LETTER_BANKS, 1000))
-_SUM_PAIRS = {'FLAGNAME': 'FLAG', 'TFLAGNAME': 'TFLAG', 'GLOBALNAME': 'GLOBAL'}
+_SUM_DEFAULTS.update(dict.fromkeys(('BASE MAXBASE ABL EXP MARK PALAM TCVAR RELATION EQUIP TEQUIP '
+                                    'SOURCE EX STAIN NOWEX DOWNBASE CUP CDOWN').split(), 100),
+                     CFLAG=1000, TALENT=1000, GOTJUEL=200, JUEL=200)
+_SUM_PAIRS = {k + 'NAME': k for k in ('FLAG TFLAG GLOBAL ABL TALENT EXP MARK BASE SOURCE EX EQUIP TEQUIP '
+                                      'CFLAG TCVAR STAIN').split()}
 
 
 def _sum_sizes(lines: list[str] | None) -> dict[str, int]:
@@ -541,8 +545,12 @@ def _sum_sizes(lines: list[str] | None) -> dict[str, int]:
         fields = line.split(',', 2)
         key = fields[0].strip()
         # ConstantData handles ITEMNAME and ITEMPRICE in the same switch arm:
-        # the last row wins, unlike the max used by the three synchronized pairs.
+        # the last row wins, unlike the max used by synchronized pairs.
         bank = 'ITEMPRICE' if key.upper() == 'ITEMNAME' else _SUM_PAIRS.get(key.upper(), key.upper())
+        # PALAMNAME can selectively resize PALAM or JUEL. Do not infer either
+        # length in that case from the ordinary symmetric name pairs.
+        if bank == 'PALAMNAME':
+            unknown.update(('PALAM', 'JUEL'))
         if bank not in _SUM_DEFAULTS:
             continue
         # Unknown spelling, disabled bank or unverified field: no grant for that bank.
@@ -672,21 +680,26 @@ class Symbols:
             or line.lstrip().startswith(('[', ';!;', ';#;')) for line in lines)
         joined: list[str] | None = None
         for row, line in enumerate(lines, 1):
+            # EraStreamReader.ReadEnabledLine appends a space after each raw
+            # line and reports the opening brace as the logical line number.
+            # Only a complete CONST vector may supply storage from such a block.
+            if self.native and joined is None and line.strip() == '{':
+                joined = []
+                continue
+            merged = joined is not None
+            plain = False
+            if joined is not None:
+                if line.strip() != '}':
+                    joined.append(line.removesuffix('\r'))
+                    continue
+                row -= len(joined) + 1
+                plain = (lines[row - 1].strip(' \t\r') == '{' and line.strip(' \t\r') == '}')
+                line = ' '.join(joined).strip(' \t')
+                joined = None
             code = _header_code(line).strip()
             if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
                 raise ValueError(f'{path}:{row}: unsupported header')
-            # Joined declarations can shadow a name, but cannot provide a
-            # one-line value or storage declaration with a proven source row.
-            if self.native and line.strip() == '{':
-                joined = []
-                continue
-            if joined is not None:
-                if line.strip() != '}':
-                    joined.append(line.strip())
-                    continue
-                code = _header_code(' '.join(joined)).strip()
-                joined = None
-            elif shared_ok and (clock := re.fullmatch(
+            if not merged and shared_ok and (clock := re.fullmatch(
                     r'#DEFINE[ \t]+([^\W\d]\w{0,511})[ \t]+TIME:(0|[1-9][0-9]{0,4})', code)):
                 # Unconditional single-line declarations only, no token splicing,
                 # arguments, arithmetic, chains or configuration-dependent comments.
@@ -702,7 +715,10 @@ class Symbols:
                     continue
                 if strict:
                     raise ValueError(f'{path}:{row}: unsupported TIME macro')
-            elif (shared_ok and (vector := _CONST_VECTOR.fullmatch(code))
+            # A semicolon applies to the whole logical line. Do not fold a
+            # prefix, skip a continuation or admit nested/annotated braces.
+            elif (shared_ok and (not merged or plain and line == code)
+                  and (vector := _CONST_VECTOR.fullmatch(code))
                   and (',' in vector[3] or vector[2] and re.fullmatch(r'-?[0-9]{1,19}', vector[3]))):
                 name, extent, values = vector.groups()
                 key = name.casefold().upper()
@@ -717,7 +733,7 @@ class Symbols:
                     self.constants.pop(self.constant_keys.pop(key, ''), None)
                     self.const_vectors.append(ConstVector(name, extent, values, path, source, row))
                     continue
-            elif shared_ok and (decl := _SHARED.fullmatch(code)):
+            elif not merged and shared_ok and (decl := _SHARED.fullmatch(code)):
                 modifiers = (decl[2] or '').split()
                 name = decl[3]
                 size = int(decl[4] or '1')
@@ -746,6 +762,8 @@ class Symbols:
                     self.macros.pop(name.upper(), None)
                     self.constants.pop(self.constant_keys.pop(name.casefold().upper(), ''), None)
                     continue
+            if strict and merged:
+                raise ValueError(f'{path}:{row}: unsupported header')
             # A native reference, including a bare alias RHS, is not a second
             # declaration. Retain conservative legacy scanning.
             if self.native:
@@ -792,6 +810,8 @@ class Symbols:
                     self.macros.pop(token.upper(), None)
                     if self.native:
                         self.reserved.add(token.casefold().upper())
+        if strict and joined is not None:
+            raise ValueError(f'{path}:{len(lines) - len(joined)}: unsupported header')
 
     def _rename_table(self, lines: list[str] | None) -> None:
         # ParserMediator.LoadEraExRenameFile: left is the replacement, right

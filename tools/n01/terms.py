@@ -395,6 +395,44 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                  and bank not in symbols.reserved and bank not in symbols.private and bank not in symbols.shared
                  and bank not in symbols.macro_names and bank not in symbols.constants
                  and bank.casefold() not in symbols.methods and (len(args) == 1 or args[1] == 0))
+    elif name == 'SUMARRAY' and kinds == 'iii' and type(args[0]) is Slot and len(args[0].indices) == 2:
+        # GetArraySum fixes the first axis and walks [start,end) on the last.
+        # Pass the original head: even the unused head column is range checked.
+        head, start, end = args
+        row, column = head.indices
+        bank = head.bank
+        if (not symbols.headers_known or symbols.macro_names is None or type(column) is not int
+                or type(start) is not int or type(end) is not int):
+            raise Invalid('builtin-arguments')
+        rows = 2**31  # Character count is live, never inferred from column capacity.
+        if bank.upper() in symbols.private:
+            shape = symbols.private[bank.upper()]
+            if type(shape) is not tuple or bank.upper() in symbols.const_int:
+                raise Invalid('builtin-arguments')
+            rows, size = shape
+        elif (decl := symbols.shared.get(bank)) is not None:
+            if decl.kind != 'int' or decl.const_values is not None or decl.chara == (decl.second is not None):
+                raise Invalid('builtin-arguments')
+            if decl.chara:
+                size = decl.size
+            else:
+                rows, size = decl.size, decl.second
+        elif (bank in CHAR_ARRAYS and bank not in symbols.reserved and bank not in symbols.macro_names
+              and bank not in symbols.constant_keys and bank.casefold() not in symbols.methods):
+            size = symbols.sum_sizes.get(bank)
+        else:
+            raise Invalid('builtin-arguments')
+        if type(row) is int:
+            _check_builtin_bound(row, rows - 1)
+        else:
+            # Declared matrices render a named index as (BANK:0). No calls or draws.
+            if type(row) is Index and type(row.value) is Slot and row.value.indices == (0,):
+                row = row.value.bank
+            if (row not in ('TARGET', 'MASTER', 'ASSI', 'PLAYER', 'ARG', 'LOCAL', 'RESULT', 'FLAG', 'TFLAG', 'GLOBAL')
+                    or row in symbols.reserved or row in symbols.private or row in symbols.shared
+                    or row in symbols.macro_names or row in symbols.constant_keys or row.casefold() in symbols.methods):
+                raise Invalid('builtin-arguments')
+        valid = size is not None and 0 <= column < size and 0 <= start <= size and 0 <= end <= size
     elif name == 'SUMARRAY':
         # Preserve the fixed head. GetArraySum walks [start,end), not [head,end).
         if (not symbols.headers_known or kinds not in ('i', 'ii', 'iii') or type(args[0]) is not Slot
