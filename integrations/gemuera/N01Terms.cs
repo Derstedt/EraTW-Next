@@ -182,6 +182,15 @@ namespace MinorShift.Emuera.GameProc
                     return GetNum(expr, talentColumn: true);
                 return Integer(expr);
             }).ToArray();
+            if (DirectNameTable(bank))
+            {
+                Require(!write && !parameter && !textDestination && !priceField && !shared && args.Length == 1
+                        && indices[0].ValueKind is JsonValueKind.Number or JsonValueKind.String, "name table cell");
+                var table = NameTable(bank);
+                if (args[0] is SingleTerm column)
+                    Require(column.Int < 1_000_000 && column.Int < table.GetLength(), "name table index");
+                return new VariableTerm(table, args);
+            }
             if (priceField)
             {
                 Require(bank == "ITEMPRICE" && !write && !parameter && !textDestination && !shared
@@ -317,11 +326,20 @@ namespace MinorShift.Emuera.GameProc
             if (!SearchNames.Contains(bank)) return Operand(x);
             Typed(x, "Slot", "bank", "indices");
             Number(Items(x.GetProperty("indices"), 1, 1)[0], 0);
+            return new VariableTerm(NameTable(bank), new IOperandTerm[] { new SingleTerm(0) });
+        }
+
+        private static bool DirectNameTable(string bank) =>
+            bank != null && SearchNames.Contains(bank) && !Banks.Contains(bank);
+
+        private VariableToken NameTable(string bank)
+        {
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
             Require(!sharedNames.Contains(bank) && !privateNames.Contains(bank) && token is {
-                IsConst: true, IsString: true, IsArray1D: true, IsForbid: false, IsCharacterData: false
+                IsConst: true, IsString: true, IsArray1D: true, IsForbid: false, IsCharacterData: false,
+                IsReference: false, IsPrivate: false
             }, "search name table");
-            return new VariableTerm(token, new IOperandTerm[] { new SingleTerm(0) });
+            return token;
         }
 
         private IOperandTerm Builtin(J x)
@@ -340,7 +358,8 @@ namespace MinorShift.Emuera.GameProc
                 string bank = Text(raw[0].GetProperty("text"));
                 Require(bank is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP"
                     or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM"
-                    or "ABLNAME" or "TALENTNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME", "varsize bank");
+                    or "ABLNAME" or "BASENAME" or "GLOBAL" or "GLOBALS" or "SAVESTR" or "TSTR" or "STR" or "RESULT"
+                    || SearchNames.Contains(bank), "varsize bank");
                 var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, true);
                 Require(token is { IsArray1D: true, IsForbid: false, IsPrivate: false, IsReference: false }
                         && token.Code.ToString() == bank && !sharedNames.Contains(bank), "varsize identity");
@@ -413,12 +432,16 @@ namespace MinorShift.Emuera.GameProc
             {
                 Require(args.Length is >= 1 and <= 3 && args.All(a => a.IsInteger)
                         && raw[0].GetProperty("type").ValueEquals("Slot") && args[0] is VariableTerm, "sumarray arguments");
-                Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], 0);
                 var token = ((VariableTerm)args[0]).Identifier;
                 string bank = Id(raw[0].GetProperty("bank"));
                 Require(token is { IsArray1D: true, IsCharacterData: false, IsReference: false, IsForbid: false, IsConst: false }
                         && (token.IsPrivate || sharedNames.Contains(bank)
                             || bank is "FLAG" or "TFLAG" or "GLOBAL" or "ITEM" or "RESULT" or "LOCAL" or "ARG"), "sumarray head");
+                // Slot checked the actual array bound. No computed or effectful head.
+                int axis = Number(Items(raw[0].GetProperty("indices"), 1, 1)[0], token.GetLength() - 1);
+                Require(axis == 0 || token.IsPrivate || sharedNames.Contains(bank)
+                        || bank == "LOCAL" && parentProcess.scaningLine is FunctionLabelLine owner
+                           && axis < owner.LocalLength, "sumarray axis");
                 for (int i = 1; i < raw.Length; ++i) CheckBuiltinBound(raw[i], token.GetLength());
             }
             if (name is "MATCH" or "FINDELEMENT")
@@ -582,7 +605,17 @@ namespace MinorShift.Emuera.GameProc
         // Reject a hidden text choice even in a nested argument or slot index.
         private static bool RestrictedTerm(J x, bool dynamicName = false) => x.ValueKind switch {
             JsonValueKind.Array => x.EnumerateArray().Any(v => RestrictedTerm(v, dynamicName)),
-            JsonValueKind.Object => x.GetProperty("type").ValueEquals("TextChoice") || dynamicName && PriceSlot(x)
+            // The first FINDELEMENT argument is an existing search head, validated
+            // by SearchHead. Only its value arguments can contain new cell reads.
+            JsonValueKind.Object when dynamicName && x.GetProperty("type").ValueEquals("Builtin")
+                && x.GetProperty("name").ValueEquals("FINDELEMENT")
+                && x.GetProperty("args").GetArrayLength() >= 2
+                && x.GetProperty("args")[0].ValueKind == JsonValueKind.Object
+                && x.GetProperty("args")[0].GetProperty("type").ValueEquals("Slot")
+                && DirectNameTable(Id(x.GetProperty("args")[0].GetProperty("bank")))
+                => x.GetProperty("args").EnumerateArray().Skip(1).Any(v => RestrictedTerm(v, true)),
+            JsonValueKind.Object => x.GetProperty("type").ValueEquals("TextChoice") || dynamicName && (PriceSlot(x)
+                || x.GetProperty("type").ValueEquals("Slot") && DirectNameTable(Id(x.GetProperty("bank"))))
                 || x.EnumerateObject().Any(field => RestrictedTerm(field.Value, dynamicName)),
             _ => false
         };
@@ -704,7 +737,13 @@ namespace MinorShift.Emuera.GameProc
             J raw = part.GetProperty("value"), size = part.GetProperty("width"), align = part.GetProperty("align");
             bool left = !Nil(align), constant = size.ValueKind == JsonValueKind.Number;
             string kind = Text(raw.GetProperty("type"));
-            VariableCode? tableCode = (kind == "Slot" ? Text(raw.GetProperty("bank")) : null) switch {
+            string tableName = kind == "Slot" ? Text(raw.GetProperty("bank")) : null;
+            if (DirectNameTable(tableName))
+            {
+                Require(constant, "name table width");
+                return PaddedPart(part, Slot(raw));
+            }
+            VariableCode? tableCode = tableName switch {
                 "ITEMNAME" => VariableCode.ITEMNAME,
                 "TALENTNAME" => VariableCode.TALENTNAME,
                 "ABLNAME" => VariableCode.ABLNAME,

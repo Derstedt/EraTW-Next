@@ -22,7 +22,7 @@ from .compiler import (BitWrite, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, O
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        _ref_guard, _writer_extent, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols, builtin_conflicts
-from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
+from .terms import (BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, stable_index,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     TOKEN, calls, is_text, render)
@@ -371,7 +371,8 @@ class Build:
             # lower() only has lexical evidence, not the linked callee. A bare
             # actual must round-trip as such; an explicit :0 must not compare equal.
             if type(v) is Call and type(v.args) is BareFirst:
-                return Call(v.name, (BorrowedIntVector(v.args[0].bank), *v.args[1:]))
+                borrow = BorrowedTextVector if type(v.args[0]) is SharedTextSlot else BorrowedIntVector
+                return Call(v.name, (borrow(v.args[0].bank), *v.args[1:]))
             return v
 
         def semantics(units):
@@ -973,16 +974,20 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (dest, index) in writers:
                             # Only the owner can lend its static vector, never a cell or a forwarded REF.
                             size = writers[dest, index]
+                            text = type(target.params[0].dest) is SharedTextSlot
+                            borrow = BorrowedTextVector if text else BorrowedIntVector
                             if (not package or package.opaque or package.labels[call.name] != 1 or not size
                                     or loc in ref_targets or op.kind != 'call' or op.exact_target is not None
                                     or call is not op.value or type(call) is not Call or type(call.args) is not BareFirst
-                                    or len(call.args) != len(target.params) or type(call.args[0]) is not Slot
+                                    or len(call.args) != len(target.params)
+                                    or type(call.args[0]) is not (SharedTextSlot if text else Slot)
                                     or call.args[0].indices != (0,) or any(type(a) is not int for a in call.args[1:])
-                                    or not any(type(d) is Private and d.name == call.args[0].bank and not d.const
+                                    or not any(type(d) is (PrivateText if text else Private)
+                                               and d.name == call.args[0].bank and not d.const
                                                and not d.dynamic and d.size >= size for d in unit.private)):
                                 fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                             else:
-                                tails[id(call)] = set(), (), {0: BorrowedIntVector(call.args[0].bank)}
+                                tails[id(call)] = set(), (), {0: borrow(call.args[0].bank)}
                         elif not target.issues and (dest, index) in ref_targets and target.returns == 'str':
                             # Never default, convert or copy a reference. Keep the normal
                             # caller edge below so a later callee failure still propagates.

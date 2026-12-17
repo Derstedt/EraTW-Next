@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from .symbols import BUILTINS, HOST_FUNCTIONS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
+from .symbols import BUILTINS, FALLEN_DEFAULTS, HOST_FUNCTIONS, Symbols, _IDENTIFIER, _PACKAGE_HEAD
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 48
-COMPILER = 'n01.59'
+IR_VERSION = 50
+COMPILER = 'n01.61'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -494,7 +494,17 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     return expression(item, symbols, actual=True)
 
 
-def _radix_integer(item: str) -> int | None:
+def _source_arguments(tail: str) -> tuple[str, ...]:
+    # ff3ce7e ReduceArguments consumes a separator before testing EOL or ')'.
+    # Drop exactly the boundary, never real omissions: 7,, still has two slots.
+    items = arguments(tail, holes=True, allow_trailing=True)
+    return items[:-1] if items and not items[-1] else items
+
+
+def _source_call_integer(item: str) -> int | None:
+    # A whole ReadInt64 token only. Decimal leading zero is not octal.
+    if re.fullmatch(r'0[0-9]{1,18}', item):
+        return int(item, 10)
     if re.fullmatch(r'0(?:[xX][0-9a-fA-F]+|[bB][01]+)', item):
         return int(item, 0)
     return None
@@ -503,7 +513,7 @@ def _radix_integer(item: str) -> int | None:
 def _direct_call_value(item: str, symbols: Symbols) -> Operand:
     # ff3ce7e ReadInt64 uses Convert.ToInt64 for radix literals. High-bit
     # patterns become negative there, not a positive decimal draft operand.
-    if (value := _radix_integer(item)) is not None:
+    if (value := _source_call_integer(item)) is not None:
         if value >= 2**64:
             raise Invalid('integer')
         if value >= 2**63:
@@ -1249,16 +1259,17 @@ def _writer_operand(text: str, vector: str) -> str:
 
 
 def _writer_extent(ops, params) -> int:
-    """A leaf writes only its borrowed integer vector. Zero means invalid body."""
+    """A leaf writes only its borrowed vector. Zero means invalid body."""
     bank = params[0].dest.bank
     extent = 2  # Never infer a vector from a scalar declaration.
+    text = type(params[0].dest) is SharedTextSlot
 
     def cell(value):
         nonlocal extent
-        if type(value) is not Slot or value.bank != bank or len(value.indices) != 1:
+        if type(value) is not (SharedTextSlot if text else Slot) or value.bank != bank or len(value.indices) != 1:
             return False
         axis, = value.indices
-        if type(axis) is not int or not 0 <= axis < 1_000_000:
+        if type(axis) is not int or not 0 <= axis < (65536 if text else 1_000_000):
             return False
         extent = max(extent, axis + 1)
         return True
@@ -1269,7 +1280,11 @@ def _writer_extent(ops, params) -> int:
 
     for index, op in enumerate(ops):
         v = op.value
-        if op.kind == 'return' and index and index == len(ops) - 1 and read(v):
+        if op.kind == 'return' and index and index == len(ops) - 1 and (type(v) is int if text else read(v)):
+            continue
+        if text:
+            if op.kind != 'text-store' or type(v.value) is not str or not cell(v.dest):
+                return 0
             continue
         if op.kind != 'store' or not cell(v.dest):
             return 0
@@ -1411,7 +1426,9 @@ def _text_default(value: str, author: bool) -> Literal:
 
 def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativeParam, ...]:
     """Keep the original order and spelling until the declaration block closes."""
-    items = arguments(tail)
+    items = arguments(tail) if author else _source_arguments(tail)
+    if not all(items):  # ErbLoader uses isDefine: no omitted declaration.
+        raise Invalid('missing-argument')
     if not 1 <= len(items) <= 256:
         raise Invalid('arity')
     # Only a required argument: entry assigns the real global cell, never ARG.
@@ -1425,9 +1442,10 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
         match = re.fullmatch(r'([^\W\d]\w*)(?::([0-9]+))?', target.strip())
         if not match or (author and match[1] not in ('ARG', 'ARGS') and bool(sep) != bool(match[2])):
             raise Unsupported('signature')
-        if match[2] and (not NUMBER.fullmatch(match[2]) or int(match[2]) > 65535):
+        digits = match[2] or '0'
+        if len(digits) > 19 or (author and not NUMBER.fullmatch(digits)) or int(digits) > 65535:
             raise Invalid('parameter-index')
-        bank, index = match[1], int(match[2] or '0')
+        bank, index = match[1], int(digits)
         key = bank.casefold().upper()
         if bank not in ('ARG', 'ARGS'):
             if (len(items) > 17 or key in reserved or bank.upper() in reserved
@@ -1445,7 +1463,7 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
             default = int(value)
         elif QUOTED.fullmatch(value):
             default = Literal(value[1:-1])
-        elif (not author and bank == 'ARG' and (number := _radix_integer(value)) is not None):
+        elif not author and (number := _source_call_integer(value)) is not None:
             # ErbLoader.setLabelsArg requires a typed SingleTerm, never a live actual.
             if number >= 2**63:
                 raise Invalid('parameter-default')
@@ -1514,6 +1532,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     pending: tuple[str, ...] = ()
     signature: tuple[_NativeParam, ...] = ()
     lengths = symbols.local_sizes
+    frozen_sum_sizes = symbols.sum_sizes
     ops: list[Op] = []
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
@@ -1555,7 +1574,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if returns is None:
                     valid = (name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
                              and len(refs) == 1 and len(specs) in (1, 2)
-                             and specs[0][0] in refs and not refs[specs[0][0]].text
+                             and specs[0][0] in refs
                              and len(private) == len(names)
                              and (len(specs) == 1 or (specs[1][1] == 0 and specs[1][2] in (None, 0)
                                   and (specs[1][0] == 'ARG' or isinstance(declared.get(specs[1][0]), Private)))))
@@ -1625,6 +1644,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('unclosed-print-data', data_block.start)
             data_block = None
         bind_parameter()
+        # Keep the package signature and its own defaults. Never supply the
+        # compatibility handler's implicit TARGET or retry a mismatched call.
+        if (symbols.native and method and name in FALLEN_DEFAULTS
+                and (returns != 'int' or len(params) > 1 or any(type(p.default) is not int for p in params))):
+            reject('method-policy', method)
         if single:
             reject('dangling-sif', single)
         if skip:
@@ -1686,6 +1710,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE')))
         lengths.clear()
+        symbols.sum_sizes = frozen_sum_sizes
         symbols.private.clear()
         symbols.private_text.clear()
         symbols.const_text.clear()
@@ -1951,7 +1976,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             text_set = _text_assignment(arg if author else line, symbols)
             if text_set:
                 bank, indices, operator, rhs = text_set.groups()
-                target = _text_target(bank, indices, symbols)
+                if (not method and params and type(params[0].dest) is SharedTextSlot
+                        and bank == params[0].dest.bank and symbols.private.get(bank.upper(), 0) is None
+                        and operator == '=' and re.fullmatch(r':[0-9]{1,19}', indices)):
+                    # Writer only. Never admit a general REF destination or formatted callback.
+                    cell = bank + indices
+                    target = slot(cell if author else _writer_operand(cell, bank), symbols, string=True)
+                else:
+                    target = _text_target(bank, indices, symbols)
                 if operator == '=':
                     # ERB treats the rest of the physical line as a form (even ';').
                     # Drafts consume one separator; all other spaces are significant.
@@ -2458,10 +2490,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         raise Invalid('call-name')
                     direct = symbols.native and not author and key == 'CALL' and exact_target is None
                     parse_actual = _direct_call_value if direct else call_value
-                    items = arguments(arg[match.end():], holes=symbols.native)
+                    tail = arg[match.end():]
+                    items = _source_arguments(tail) if direct else arguments(tail, holes=symbols.native)
                     args = tuple(parse_actual(item, symbols) if item else None for item in items)
                     if (symbols.native and key == 'CALL' and exact_target is None and args
-                            and type(args[0]) is Slot and args[0].bank.upper() in symbols.private
+                            and type(args[0]) in (Slot, SharedTextSlot) and args[0].bank.upper() in symbols.private
                             and NAME.fullmatch(items[0])):
                         args = BareFirst(args)  # Retain spelling evidence until the target is known.
                     if not author and key in ('TRYCALL', 'TRYJUMP'):
@@ -2774,6 +2807,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             params, pending = _private_header(tail.strip(' \t'), author, symbols)
                     if symbols.native and (len(params) > 256 or any(p.dest.indices[0] > 65535 for p in params)):
                         raise Invalid('parameter-limit')
+                    if symbols.native and 'ARG' in frozen_sum_sizes:
+                        # VariableLocal keeps max(default, ArgLength). Scope any growth
+                        # to this label, never mutate the session's frozen CSV evidence.
+                        high = max((p.dest.indices[0] for p in params if p.dest.bank == 'ARG'), default=-1)
+                        if signature:
+                            high = max((idx for bank, idx, _, _ in signature if bank == 'ARG'), default=high)
+                        if high >= frozen_sum_sizes['ARG']:
+                            symbols.sum_sizes = {**frozen_sum_sizes, 'ARG': high + 1}
                 except Invalid as exc:
                     reject(str(exc), at)
                 except Unsupported:

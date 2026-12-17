@@ -364,8 +364,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.59"
-                        && root.GetProperty("ir").GetInt32() == 48, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.61"
+                        && root.GetProperty("ir").GetInt32() == 50, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -426,8 +426,15 @@ namespace MinorShift.Emuera.GameProc
                         bool instructionOnly = InstructionMethods.Contains(name) && returns.ValueEquals("int")
                             && u.GetProperty("origins").GetArrayLength() == 0
                             && !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetLegacyHandlerMethodList().ContainsKey(name);
-                        Require(!label.IsSystem && !builtins.Contains(key)
-                                && (GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null || instructionOnly)
+                        // SnakeFallenStateMethod explicitly defers to a package #FUNCTION.
+                        // Respect the host's override policy when the default is visible.
+                        bool fallen = name is "陥落状態" or "陷落状态";
+                        bool visible = builtins.Contains(key);
+                        if (fallen)
+                            Require(returns.ValueEquals("int") && u.GetProperty("origins").GetArrayLength() == 0
+                                    && (!visible || Config.AllowFunctionOverloading), "fallen method policy");
+                        Require(!label.IsSystem && (!visible || fallen)
+                                && (GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null || instructionOnly || (fallen && visible))
                                 && GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, key, null, true) == null, "method conflict");
                         label.IsMethod = true;
                         packageMethods.Add(name, label);
@@ -439,6 +446,9 @@ namespace MinorShift.Emuera.GameProc
                     label.ParentLabelLine = label;
                     parentProcess.scaningLine = label;
                     Declare(u, label, src, ref cells, cellBanks);
+                    if (label.IsMethod && name is ("陥落状態" or "陷落状态"))
+                        Require(label.Arg.Length == 0 || (label.Arg.Length == 1 && label.Arg[0].IsInteger
+                                && !ReferenceMethod(label) && label.Def[0] != null), "fallen method signature");
                     labelDic.AddLabel(label);
                 }
                 // A later method must not shadow any bank in a fixed-cell signature.
@@ -457,7 +467,7 @@ namespace MinorShift.Emuera.GameProc
                     {
                         var candidate = labels[i];
                         if (arity == 2 && !candidate.IsMethod && ReferenceMethod(candidate))
-                            referenceExtents.Add(candidate, WriterExtent(units[i]));
+                            referenceExtents.Add(candidate, WriterExtent(units[i], candidate.Arg[0].IsString));
                         if (candidate.IsMethod && candidate.MethodType == EraType.Integer && candidate.Arg.Length == arity && ReferenceMethod(candidate))
                             referenceExtents.Add(candidate, CheckMixedBody(units[i], arity == 3));
                     }
@@ -579,7 +589,7 @@ namespace MinorShift.Emuera.GameProc
                     Typed(d, "PrivateRef", "name", "text", "at");
                     // A private REF borrows the caller's array on entry. The declaration
                     // has rank one but no allocated cells or default element.
-                    Require((label.IsMethod || (!label.IsSystem && !label.IsEvent && !d.GetProperty("text").GetBoolean()))
+                    Require((label.IsMethod || (!label.IsSystem && !label.IsEvent))
                             && label.AddPrivateVariable(new UserDefinedVariableData {
                         Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = d.GetProperty("text").GetBoolean(),
                         Private = true, Static = false, Reference = true, Dimension = 1, Lengths = new int[1]

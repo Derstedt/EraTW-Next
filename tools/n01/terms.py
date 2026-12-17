@@ -154,6 +154,11 @@ class Slot(NamedTuple):
         return ':'.join((self.bank, *map(str, self.indices)))
 
 
+class _NameReadSlot(Slot):
+    # A direct text cell, not a FINDELEMENT array head or dynamic target.
+    __slots__ = ()
+
+
 class _PriceSlot(Slot):
     # Context-checked reads only; encoded as Slot, never added to writable ARRAYS.
     __slots__ = ()
@@ -167,6 +172,11 @@ class SharedTextSlot(Slot):
 @dataclass(frozen=True, slots=True)
 class BorrowedIntVector:
     # Linked procedure actual. Never encode an element access as an array identity.
+    bank: str
+
+
+@dataclass(frozen=True, slots=True)
+class BorrowedTextVector:
     bank: str
 
 
@@ -302,14 +312,15 @@ _SIGNATURES = {
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
 # Verified non-character 1D heads only (VariableData and VariableCode).
-# ff3ce7e VariableData: other registered Str1DConstantToken arrays. Search
-# heads only: do not add new banks to general operand or assignment syntax.
+# ff3ce7e VariableData: Str1DConstantToken arrays for search heads and literal
+# VARSIZE. Direct read-only cells have separate admission checks.
 _SEARCH_NAMES = frozenset((
     'TALENTNAME EXPNAME MARKNAME PALAMNAME ITEMNAME TRAINNAME SOURCENAME EXNAME EQUIPNAME '
     'TEQUIPNAME FLAGNAME TFLAGNAME CFLAGNAME TCVARNAME CSTRNAME STAINNAME CDFLAGNAME1 '
     'CDFLAGNAME2 STRNAME TSTRNAME SAVESTRNAME GLOBALNAME GLOBALSNAME DAYNAME TIMENAME '
     'MONEYNAME'
 ).split())
+_NAME_READS = _SEARCH_NAMES - STRINGS
 _SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
                           'SOURCE EX STAIN CSTR ITEM'.split())
@@ -322,17 +333,17 @@ def is_text(value: Operand) -> bool:
         return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText))
             or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
-            or isinstance(value, Slot) and value.bank in STRINGS | NAMES | {'CSTR'})
+            or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
 
-def _check_builtin_bound(value: Operand | None, maximum: int) -> None:
+def _check_builtin_bound(value: Operand | None, maximum: int | None) -> None:
     # Only validate literal endpoints. Keep live values and omitted ends on the host.
     sign = 1
     while isinstance(value, Expr) and len(value.args) == 1 and value.op in ('+', '-'):
         if value.op == '-':
             sign = -sign
         value = value.args[0]
-    if isinstance(value, int) and not 0 <= sign * value <= maximum:
+    if isinstance(value, int) and (maximum is None or not 0 <= sign * value <= maximum):
         raise Invalid('builtin-arguments')
 
 
@@ -379,14 +390,15 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             raise Invalid('builtin-arguments')
         bank = args[0].text
         valid = (symbols.headers_known and symbols.macro_names is not None
-                 and bank in _GETNUM_BANKS | {'ABLNAME', 'TALENTNAME', 'ITEMNAME', 'FLAGNAME', 'TFLAGNAME', 'CFLAGNAME'}
+                 and bank in _GETNUM_BANKS | _SEARCH_NAMES | {'ABLNAME', 'BASENAME', 'GLOBAL', 'GLOBALS',
+                                                                'SAVESTR', 'TSTR', 'STR', 'RESULT'}
                  and bank not in symbols.reserved and bank not in symbols.private and bank not in symbols.shared
                  and bank not in symbols.macro_names and bank not in symbols.constants
                  and bank.casefold() not in symbols.methods and (len(args) == 1 or args[1] == 0))
     elif name == 'SUMARRAY':
-        # Keep a VariableTerm at cell zero. The host reads [start,end), defaulting end to length.
+        # Preserve the fixed head. GetArraySum walks [start,end), not [head,end).
         if (not symbols.headers_known or kinds not in ('i', 'ii', 'iii') or type(args[0]) is not Slot
-                or args[0].indices != (0,)):
+                or len(args[0].indices) != 1 or type(args[0].indices[0]) is not int):
             raise Invalid('builtin-arguments')
         bank = args[0].bank
         if bank.upper() in symbols.private:
@@ -396,9 +408,20 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             size = decl.size
             valid = decl.kind == 'int' and not decl.chara and decl.second is None
         else:
-            size = symbols.local_sizes.get('#LOCALSIZE', _HOST_ARRAY_LIMIT) if bank == 'LOCAL' else _HOST_ARRAY_LIMIT
             valid = bank in ('FLAG', 'TFLAG', 'GLOBAL', 'ITEM', 'RESULT', 'LOCAL', 'ARG') and bank not in symbols.reserved
+            # IsArrayRangeValid checks each supplied endpoint independently, even
+            # with a live start or an omitted end. Never substitute an allocation cap.
+            size = symbols.sum_sizes.get(bank)
+            if bank == 'LOCAL':
+                size = symbols.local_sizes.get('#LOCALSIZE', size)
         if valid:
+            axis = args[0].indices[0]
+            # Admit a nonzero head only with explicit compile-time size evidence.
+            if axis and not (bank.upper() in symbols.private or bank in symbols.shared
+                             or bank == 'LOCAL' and '#LOCALSIZE' in symbols.local_sizes):
+                raise Invalid('builtin-arguments')
+            if size is not None:
+                _check_builtin_bound(axis, size - 1)
             for bound in args[1:]:
                 _check_builtin_bound(bound, size)
     elif name == 'SUMCARRAY':
@@ -470,8 +493,8 @@ class Parameter(NamedTuple):
 
 
 
-def render(value: Operand | BorrowedIntVector) -> str:
-    if isinstance(value, BorrowedIntVector):
+def render(value: Operand | BorrowedIntVector | BorrowedTextVector) -> str:
+    if isinstance(value, (BorrowedIntVector, BorrowedTextVector)):
         return value.bank
     if isinstance(value, int):
         return str(value)
@@ -603,6 +626,24 @@ _HOST_ARRAY_LIMIT = 1_000_000
 def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None, string: bool,
                   *, price_field: bool = False) -> Slot:
     bank = bank_name(token, symbols.private_parameters if symbols else ())
+    if bank in _NAME_READS:
+        # Reuse a live Slot, not a folded CSV label. Admit only a decimal
+        # index or a bare integer bank, never a keyword or effectful index.
+        if (not string or token != bank or len(parts) > 1 or not symbols or not symbols.native
+                or not symbols.headers_known or symbols.macro_names is None):
+            raise Unsupported('symbol')
+        axis = parts[0] if parts else '0'
+        if not isinstance(axis, str) or not (axis in ARRAYS or NUMBER.fullmatch(axis)):
+            raise Unsupported('index')
+        if any(k in symbols.reserved or k in symbols.private or k in symbols.shared
+               or k in symbols.macro_names or k in symbols.constant_keys or k.casefold() in symbols.methods
+               for k in (bank, axis)):
+            raise Unsupported('symbol')
+        if axis in ARRAYS:
+            return _NameReadSlot(bank, (axis,))
+        if int(axis) >= _HOST_ARRAY_LIMIT:
+            raise Invalid('index')
+        return _NameReadSlot(bank, (int(axis),))
     if bank in ('EQUIPNAME', 'BASENAME') and not (
             symbols and symbols.native and symbols.headers_known and bank not in symbols.reserved):
         raise Unsupported('symbol')
@@ -803,7 +844,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         elif NAME.fullmatch(token):
             key = token.upper()
             shared = symbols.shared.get(token) if symbols else None
-            string = shared.kind == 'str' if shared else key in STRINGS | NAMES | {'CSTR'}
+            string = shared.kind == 'str' if shared else key in STRINGS | _NAME_READS | NAMES | {'CSTR'}
             if symbols and key in symbols.private_text:
                 string = True
             subs: list[str | Index] = []
@@ -935,7 +976,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     pos += 1
                 elif tokens[pos] != ')':
                     while True:
-                        if tokens[pos] == ',' and pure and token == 'FINDELEMENT':
+                        if tokens[pos] == ',' and pure and token == 'SUMARRAY' and len(actual) == 1:
+                            # SumArrayMethod: an omitted start is zero. Require an explicit end.
+                            if tokens[pos + 1] in (',', ')'):
+                                raise Invalid('builtin-arguments')
+                            actual.append(0)
+                        elif tokens[pos] == ',' and pure and token == 'FINDELEMENT':
                             # ff3ce7e FindElementMethod: missing start is exactly zero;
                             # missing end reads the live length. Only accept the pair
                             # of omissions or the existing end hole before arg five.
@@ -1168,7 +1214,7 @@ class Counted(NamedTuple):
 
 class Call(NamedTuple):
     name: str
-    args: tuple[Operand | BorrowedIntVector | None, ...]
+    args: tuple[Operand | BorrowedIntVector | BorrowedTextVector | None, ...]
 
     def values_for(self, params: tuple[Parameter, ...]) -> tuple[Operand, ...]:
         """All caller reads precede callee writes. Keep omissions symbolic in drafts."""
@@ -1335,7 +1381,7 @@ def dynamic_name(form: Format | str) -> bool:
     # A second dynamic fragment must not admit padding or a string ternary,
     # even inside a nested arm, index or argument.
     return (isinstance(form, Format) and any(map(runtime, form.fragments))
-            and not _contains_node(form, (PaddedInteger, PaddedText, TextChoice, _PriceSlot))
+            and not _contains_node(form, (PaddedInteger, PaddedText, TextChoice, _PriceSlot, _NameReadSlot))
             and all(not isinstance(x, str) or re.fullmatch(r'\w+', x) for x in form.fragments))
 
 
@@ -1563,11 +1609,12 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
         return line
 
 
-def _conditional(text: str, start: int, symbols: Symbols) -> tuple[ConditionalText, int]:
+def _conditional(text: str, start: int, symbols: Symbols, *, dialogue: bool) -> tuple[ConditionalText, int]:
     parts, end = _conditional_parts(text, start)
     test = expression(parts[0], symbols)
-    yes = formatted(parts[1], symbols, trim=True)
-    no = formatted(parts[2], symbols, trim=True) if len(parts) == 3 else ''
+    # AnalyseYenAt uses the enclosing form rules in both arms, never in the test.
+    yes = formatted(parts[1], symbols, trim=True, dialogue=dialogue)
+    no = formatted(parts[2], symbols, trim=True, dialogue=dialogue) if len(parts) == 3 else ''
     return ConditionalText(test, yes, no), end
 
 
@@ -1633,7 +1680,7 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
     if not symbols.headers_known or len(args) not in (2, 3):
         raise Unsupported('format-mode')
     value = expression(args[0], symbols, actual=True)
-    if type(value) is Slot and value.bank in (
+    if type(value) is _NameReadSlot or type(value) is Slot and value.bank in (
             'ITEMNAME', 'TALENTNAME', 'ABLNAME', 'TRAINNAME', 'BASENAME',
             'EQUIPNAME', 'FLAGNAME', 'TFLAGNAME', 'CFLAGNAME'):
         # Str1DConstantToken: keep the index live. New tables admit only the
@@ -1712,7 +1759,7 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
             if pos == len(text):
                 raise Invalid('trailing-escape')
             if text[pos] == '@' and symbols and symbols.native:
-                conditional, pos = _conditional(text, pos + 1, symbols)
+                conditional, pos = _conditional(text, pos + 1, symbols, dialogue=dialogue)
                 if literal:
                     parts.append(''.join(literal))
                     literal.clear()

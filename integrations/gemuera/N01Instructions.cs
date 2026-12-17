@@ -35,12 +35,13 @@ internal sealed partial class ErbLoader
         if (byRef && !method)
         {
             Require(Nil(exact) && raw.Length == label.Arg.Length, "writer arity");
-            Typed(raw[0], "BorrowedIntVector", "bank");
+            Typed(raw[0], label.Arg[0].IsString ? "BorrowedTextVector" : "BorrowedIntVector", "bank");
             string bank = Id(raw[0].GetProperty("bank"));
             var head = Variable(bank, new IOperandTerm[] { new SingleTerm(0) }, false);
             var owner = parentProcess.scaningLine as FunctionLabelLine;
             Require(owner != null && !ReferenceMethod(owner) && !sharedNames.Contains(bank)
-                    && head.Identifier is UserDefinedVariableToken { IsInteger: true, IsArray1D: true, IsStatic: true,
+                    && head.GetEraType() == label.Arg[0].GetEraType()
+                    && head.Identifier is UserDefinedVariableToken { IsArray1D: true, IsStatic: true,
                         IsPrivate: true, IsCharacterData: false, IsReference: false, IsConst: false, IsCalc: false }
                     && head.Identifier == owner.GetPrivateVariable(Config.ICVariable ? bank.ToUpper() : bank)
                     && head.Identifier.GetLength() >= referenceExtents[label], "writer vector");
@@ -560,7 +561,7 @@ internal sealed partial class ErbLoader
     }
 
     // Seal every writer before assembling any caller. Neither axes nor values can call out.
-    private static int WriterExtent(J unit)
+    private static int WriterExtent(J unit, bool textWriter)
     {
         var parameters = unit.GetProperty("params");
         string Bank(int i) => Id(parameters[i].GetProperty("dest").GetProperty("bank"));
@@ -569,7 +570,7 @@ internal sealed partial class ErbLoader
         void Cell(J x, bool destination)
         {
             Typed(x, "Slot", "bank", "indices");
-            int axis = Number(Items(x.GetProperty("indices"), 1, 1)[0], 999999);
+            int axis = Number(Items(x.GetProperty("indices"), 1, 1)[0], textWriter ? 65535 : 999999);
             string bank = Id(x.GetProperty("bank"));
             if (bank == vector) extent = Math.Max(extent, axis + 1);
             else Require(!destination && parameters.GetArrayLength() == 2 && bank == Bank(1) && axis == 0, "writer scalar");
@@ -584,7 +585,19 @@ internal sealed partial class ErbLoader
         {
             string kind = Text(ops[i].GetProperty("kind"));
             J v = ops[i].GetProperty("value");
-            if (i > 0 && i == ops.Length - 1 && kind == "return") { Read(v); continue; }
+            if (i > 0 && i == ops.Length - 1 && kind == "return")
+            {
+                if (textWriter) v.GetInt64(); else Read(v);
+                continue;
+            }
+            if (textWriter)
+            {
+                Require(kind == "text-store", "text writer body");
+                Typed(v, "TextStore", "dest", "value");
+                Cell(v.GetProperty("dest"), true);
+                Text(v.GetProperty("value")); // A literal only, never a Format or callback.
+                continue;
+            }
             Require(kind == "store", "writer body");
             Typed(v, "Store", "dest", "operator", "value");
             Cell(v.GetProperty("dest"), true);
@@ -1008,6 +1021,14 @@ internal sealed partial class ErbLoader
                 case "power":
                     var power = Items(v, 3, 3);
                     Emit("POWER", new SpPowerArgument(Slot(power[0], write: true), Integer(power[1]), Integer(power[2]))); break;
+                case "text-store" when writer:
+                {
+                    // WriterExtent already checked this exact axis and literal. Preserve REF identity.
+                    var cell = Slot(v.GetProperty("dest"));
+                    Require(cell.IsString && cell.Identifier == label.Arg[0].Identifier, "text writer identity");
+                    Emit("SET", new SpSetArgument(cell, new SingleTerm(Text(v.GetProperty("value")))));
+                    break;
+                }
                 case "store" when writer:
                 {
                     // WriterExtent verified the destination and exact literal axis. Keep

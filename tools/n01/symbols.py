@@ -236,6 +236,11 @@ WAITANYKEY
 '''.split())
 
 
+# ff3ce7e SnakeFallenStateMethod is a compatibility default, not an alias.
+# The exact same spelling must have its own user-defined integer method.
+FALLEN_DEFAULTS = frozenset(('陥落状態', '陷落状态'))
+
+
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
@@ -322,9 +327,10 @@ class PackageNames:
         # GetFunctionMethod never consults the instruction dictionary. A method
         # sharing an instruction name still needs a complete, conflict-free scan.
         grants = set()
-        if macro_names is not None and self.instruction_labels:
+        candidates = self.instruction_labels | (FALLEN_DEFAULTS & self.integer)
+        if macro_names is not None and candidates:
             counts = Counter(key.upper() for key in self.labels)
-            grants = {k for k in self.instruction_labels & self.integer
+            grants = {k for k in candidates & self.integer
                       if counts[k.upper()] == 1 and not self.declarations[k.upper()]
                       and k.upper() not in macro_names and k.upper() not in BUILTINS}
         return frozenset(k for k in self.integer ^ self.strings if self.labels[k] == 1
@@ -478,6 +484,41 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
     return unknown() if joined is not None else conflicts
 
 
+# ff3ce7e ConstantData: integer vectors start at 1000 except FLAG.
+# ITEMNAME changes ITEMPRICE, not ITEM. The other three pairs synchronize.
+_SUM_DEFAULTS = dict(FLAG=10000, TFLAG=1000, GLOBAL=1000, ITEM=1000, RESULT=1000, LOCAL=1000, ARG=1000)
+_SUM_PAIRS = {'FLAGNAME': 'FLAG', 'TFLAGNAME': 'TFLAG', 'GLOBALNAME': 'GLOBAL'}
+
+
+def _sum_sizes(lines: list[str] | None) -> dict[str, int]:
+    if lines is None:
+        return {}
+    changed = {}
+    unknown = set()
+    for line in lines:
+        line = line.removesuffix('\r').lstrip(' \t')
+        if line.startswith((';!;', ';#;', '{', '}')) or '\r' in line or '\x00' in line:
+            return {}  # Cannot witness the enabled rows.
+        if not line or line.startswith(';'):
+            continue
+        fields = line.split(',', 2)
+        key = fields[0].strip()
+        bank = _SUM_PAIRS.get(key.upper(), key.upper())
+        if bank not in _SUM_DEFAULTS:
+            continue
+        # Unknown spelling, disabled bank or unverified field: no grant for that bank.
+        if (key != key.upper() or len(fields) < 2
+                or not re.fullmatch(r'[ \t]*[+]?[0-9]{1,10}[ \t]*', fields[1])
+                or not (1 if bank in ('ARG', 'LOCAL') else 100) <= int(fields[1]) <= 1_000_000):
+            unknown.add(bank)
+            continue
+        changed[key] = int(fields[1])  # Last declaration for the same code wins.
+    for name, bank in _SUM_PAIRS.items():
+        if name in changed:
+            changed[bank] = max(changed.get(bank, 0), changed[name])
+    return {bank: changed.get(bank, size) for bank, size in _SUM_DEFAULTS.items() if bank not in unknown}
+
+
 @dataclass
 class Symbols:
     # Set only by a caller with an explicit profile. The CLI never reads game configuration.
@@ -512,6 +553,7 @@ class Symbols:
     # Separate from names: never grant these keys to general expressions or forms.
     digit_columns: dict[tuple[str, str], Definition] = field(default_factory=dict)
     local_sizes: dict[str, int] = field(default_factory=dict)  # Unit-scoped explicit #LOCAL(S)SIZE only.
+    sum_sizes: dict[str, int] = field(default_factory=_SUM_DEFAULTS.copy)
 
     def constant(self, token: str) -> int | None:
         if self.headers_known and token in self.constants and token.upper() not in self.private:
@@ -720,6 +762,11 @@ class Symbols:
     def table(self, path: str, raw: bytes, *, strict: bool = False) -> None:
         folder, _, filename = path.upper().rpartition('/')
         bank = filename.removesuffix('.CSV')
+        if self.native and folder == 'CSV' and filename == 'VARIABLESIZE.CSV':
+            lines = _dependency_lines(path, raw, strict)
+            self.sum_sizes = {} if bank in self.seen_tables else _sum_sizes(lines)
+            self.seen_tables.add(bank)
+            return
         if self.native and folder == 'CSV' and filename == '_RENAME.CSV':
             self._rename_table(_dependency_lines(path, raw, strict))
             return
