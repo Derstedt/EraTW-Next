@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, fields, is_dataclass
 from typing import NamedTuple
 
-from .symbols import BUILTINS, PURE_BUILTINS, Symbols, _IDENTIFIER
+from .symbols import BUILTINS, INSTRUCTION_METHODS, PURE_BUILTINS, Symbols, _IDENTIFIER
 
 
 class Unsupported(ValueError):
@@ -497,7 +497,8 @@ def render(value: Operand | BorrowedIntVector) -> str:
     if isinstance(value, Builtin) and value.name == 'FINDELEMENT':
         return value.name + '(' + ', '.join('' if a is None else render(a) for a in value.args) + ')'
     if isinstance(value, (Method, Builtin)):
-        return value.name + '(' + ', '.join(map(render, value.args)) + ')'
+        name = value.name.upper() if value.name.upper() in INSTRUCTION_METHODS else value.name
+        return name + '(' + ', '.join(map(render, value.args)) + ')'
     if isinstance(value, Slot):
         return value.render()
     if len(value.args) == 1:
@@ -735,7 +736,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     return Slot(bank, tuple(indices))
 
 
-def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False,
+def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False) -> Operand:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
@@ -917,6 +918,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pure = symbols.native and token in PURE_BUILTINS
                 if pure and token not in symbols.builtins:
                     raise Unsupported('builtin-shadow')
+                if (symbols.native and token.casefold().upper() in INSTRUCTION_METHODS
+                        and token not in INSTRUCTION_METHODS):
+                    raise Unsupported('function')
                 if not pure and token.casefold() not in symbols.methods:
                     raise Unsupported('function')
                 pos += 1
@@ -974,8 +978,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         pos += 1
                         # ReduceArguments checks ')' before parsing another term.
                         # A single trailing separator is not another omitted value.
-                        if (symbols.native and tokens[pos] == ')' and actual[-1] is not None
-                                and (not pure or token == 'GROUPMATCH')):
+                        # A final omitted slot also terminates the outer CALLF list;
+                        # keep its None for the linker's arity and default checks.
+                        if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH')
+                                and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):
                             break
                 if tokens[pos] != ')':
                     raise Invalid('method-arguments')
@@ -1082,7 +1088,7 @@ def strip_comment(line: str) -> str:
     return line
 
 
-def arguments(text: str, *, holes: bool = False) -> tuple[str, ...]:
+def arguments(text: str, *, holes: bool = False, allow_trailing: bool = False) -> tuple[str, ...]:
     """CALL and label headers support both parenthesized and comma forms."""
     text = text.strip(' \t')
     if not text:
@@ -1116,7 +1122,7 @@ def arguments(text: str, *, holes: bool = False) -> tuple[str, ...]:
     if depth:
         raise Invalid('argument-boundary')
     items.append(text[start:].strip(' \t'))
-    if not all(items) and (not holes or not items[-1]):
+    if not all(items) and (not holes or (not items[-1] and not allow_trailing)):
         raise Invalid('missing-argument')
     return tuple(items)
 

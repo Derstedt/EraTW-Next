@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, fields, is_dataclass
+from dataclasses import asdict, dataclass, fields, is_dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
-from .batch import Profile, Session, same_body
+from .batch import Build, Profile, Session, same_body
 from .equivalence import equal_ir
-from .compiler import SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, PrivateRef, Span
+from .compiler import COMPILER, IR_VERSION, SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, PrivateRef, Span
+from .review import input_id
 from .terms import Call, FormCall, FormMethod, Method, Slot
 
 
@@ -56,6 +58,38 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
 def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile(),
                  method_source: str | tuple[str, ...] | None = None) -> bytes:
     build = Session().build(root, profile, drafts=drafts, native=True, method_source=method_source)
+    return _pack(build)
+
+
+@dataclass(frozen=True)
+class PackReceipt:
+    """Author-side evidence only. Not a signature, a selection grant or a wire field."""
+    input_id: str
+    variants: str
+    compiler: str
+    ir: int
+    pack_sha256: str
+
+    def matches(self, data: bytes, *, expected_input: str, expected_variants: str) -> bool:
+        """Check trusted, independently pinned identities against the exact delivered bytes."""
+        return (self.input_id == expected_input and self.variants == expected_variants
+                and self.compiler == COMPILER and self.ir == IR_VERSION
+                and self.pack_sha256 == sha256(data).hexdigest())
+
+
+def compile_pack_with_receipt(root: Path, *, method_source: str | tuple[str, ...] | None = None
+                              ) -> tuple[bytes, PackReceipt]:
+    """Compile an explicitly selected native ERB view once. Never consume a previous receipt."""
+    if method_source is None:
+        raise ValueError('explicit method source required for a selection receipt')
+    build = Session().build(root, Profile.native_rules(), native=True, method_source=method_source)
+    data = _pack(build)
+    return data, PackReceipt(input_id(build.manifest), build.profile.variants, build.compiler,
+                             build.ir_version, sha256(data).hexdigest())
+
+
+def _pack(build: Build) -> bytes:
+    profile = build.profile
     build.check_inert()
     # Native builds already enforce printable, unique paths. Only direct CSV
     # children can be resolved by the runtime; never flatten nested tables.

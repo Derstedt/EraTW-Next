@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import fields, is_dataclass
 import re
 
-from .compiler import PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER, SYSTEM_VARIABLES, PrivateText, Span, Unit
+from .compiler import PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER, SYSTEM_VARIABLES, Private, PrivateText, Span, Unit
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols
 from .terms import Builtin, Literal, NAME, SharedTextSlot, Slot
 
@@ -62,10 +62,10 @@ def method_candidates(package: PackageNames, symbols: Symbols, sources):
         blocks = {sources[p][start:stop] for p, start, stop in sites}
         if len(blocks) != 1:
             continue
-        # Reject obvious stateful declarations before their names can affect
-        # parsing in other sources. Full eligibility is still checked on IR.
+        # Private scalars may be value parameters. Only phase 2 can distinguish
+        # them from persistent state; uncertified grants are revoked before bind.
         block, = blocks
-        if re.search(r'^[ \t]*(?:(?:#DIM|私有)[ \t]|(?:#LOCALS?SIZE|局部(?:字符串)?容量)[ \t]+(?!1\b)[0-9])',
+        if re.search(r'^[ \t]*(?:#LOCALS?SIZE|局部(?:字符串)?容量)[ \t]+(?!1\b)[0-9]',
                      block.decode('utf-8'), re.MULTILINE | re.IGNORECASE | re.ASCII):
             continue
         grants[key] = tuple(sites)
@@ -76,18 +76,19 @@ def _eligible(unit: Unit) -> bool:
     if (not unit.method or unit.returns != 'int' or unit.issues or not unit.ops
             or unit.local_size not in (None, 1) or unit.locals_size not in (None, 1)
             or unit.name != unit.source_name.lower() or len(unit.name) != len(unit.source_name)
-            or any(type(d) is not PrivateText or d.dynamic or d.const or d.initial or d.size != 1
+            or any(type(d) not in (Private, PrivateText) or d.dynamic or d.const or d.initial or d.size != 1
                    for d in unit.private)):
         return False
-    private = {d.name for d in unit.private}
+    # Every private cell must be assigned by value on each method entry.
+    private = {d.name: (Slot if type(d) is Private else SharedTextSlot) for d in unit.private}
     bound = set()
     for param in unit.params:
         dest = param.dest
         if (len(dest.indices) != 1 or type(dest.indices[0]) is not int or dest in bound
-                or type(param.default) is not (int if dest.bank == 'ARG' else Literal)):
+                or type(param.default) is not (Literal if dest.bank == 'ARGS' or type(dest) is SharedTextSlot else int)):
             return False
-        if type(dest) is SharedTextSlot and dest.indices == (0,) and dest.bank in private:
-            private.remove(dest.bank)
+        if dest.bank in private and dest.indices == (0,) and type(dest) is private[dest.bank]:
+            del private[dest.bank]
         elif type(dest) is not Slot or dest.bank not in ('ARG', 'ARGS'):
             return False
         bound.add(dest)
@@ -101,7 +102,8 @@ def _eligible(unit: Unit) -> bool:
             return value.bank not in ('LOCAL', 'LOCALS') and safe(value.indices)
         if isinstance(value, Literal):
             return True
-        if isinstance(value, Builtin) and value.name == 'FINDELEMENT' and value.args[0].bank in ('ARG', 'ARGS'):
+        if (isinstance(value, Builtin) and value.name in ('FINDELEMENT', 'SUMARRAY')
+                and value.args[0].bank in ('ARG', 'ARGS')):
             return False
         if isinstance(value, str):
             return value not in ('LOCAL', 'LOCALS', 'ARG', 'ARGS')

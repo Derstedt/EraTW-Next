@@ -113,6 +113,44 @@ class NativePackTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_ir48_scalar_origins_and_callf_syntax(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'entry.erb'
+        entry.write_bytes(b'@SYSTEM_TITLE\nCALLF Prism\nCALLF Prism,9,\nRETURN Prism()')
+        block = b'@Prism(ShadeKey=4)\n#FUNCTION\n#DIM ShadeKey\nRETURNF ShadeKey\n'
+        copies = (self.root / 'left.erb', self.root / 'right.erb')
+        for path in copies:
+            path.write_bytes(block)
+        caller, method = json.loads(compile_pack(self.root, profile=profile))['units']
+        self.assertEqual([op['value']['args'] for op in caller['ops']], [[4], [9], [4]])
+        self.assertEqual([o['source'] for o in method['origins']], [2])
+        self.assertEqual(method['private'][0]['type'], 'Private')
+        entry.write_bytes(b'@SYSTEM_TITLE\nCALLF Prism,2)\nRETURN 0')
+        with self.assertRaises(ValueError):
+            compile_pack(self.root, profile=profile)
+        entry.write_bytes(b'@SYSTEM_TITLE\nRETURN Prism(1)')
+        for path in copies:
+            path.write_bytes(b'@Prism(ARG)\n#FUNCTION\nRETURNF SUMARRAY(ARG)\n')
+        with self.assertRaises(ValueError):
+            compile_pack(self.root, profile=profile)
+
+    def test_ir48_instruction_method_and_callf_omissions(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'prism.erb'
+        script = (b'@SYSTEM_TITLE\nCALLF BAR,7,,9,\nCALLF BAR,7,,,\nRETURN BAR()\n'
+                  b'@BAR(ARG=1,ARG:1=2,ARG:2=3)\n#FUNCTION\nRETURNF ARG + ARG:1 + ARG:2')
+        entry.write_bytes(script)
+        caller, bar = json.loads(compile_pack(self.root, profile=profile))['units']
+        self.assertEqual(bar['name'], 'BAR')
+        self.assertEqual([(op['value']['target'], op['value']['args']) for op in caller['ops']],
+                         [(1, [7, 2, 9]), (1, [7, 2, 3]), (1, [1, 2, 3])])
+        Session().build(self.root, profile, native=True).draft(entry.name)
+        for bad in (script.replace(b'7,,,', b'7,,,,'), script.replace(b'BAR()', b'bar()'),
+                    script + b'\n@BAR\n#FUNCTION\nRETURNF 0'):
+            entry.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                compile_pack(self.root, profile=profile)
+
     def test_n0145_method_origins_and_recursive_binding(self):
         profile, session = Profile.native_rules(), Session()
         src, draft = self.root / 'src', self.root / 'draft'
@@ -268,6 +306,28 @@ class NativePackTests(unittest.TestCase):
             entry.write_bytes(('@SYSTEM_TITLE\n#DIM CONST Steps = 8\n' + bad).encode())
             with self.assertRaises(ValueError, msg=bad):
                 compile_pack(source, profile=profile)
+
+    def test_literal_defaults_and_fixed_ref_operands(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'ink.erb'
+        script = (b'@SYSTEM_TITLE\n#DIM Cells,3\nCALL Stamp,Cells\nRETURN TagWord()\n'
+                  b'@Stamp(LineBuf)\n#DIM REF LineBuf,0\nLineBuf:02 = 008\nLineBuf:01 = LineBuf:02\nRETURN 1\n'
+                  b'@TagWord(CaptionKey="a\\tb",ARGS="one,+" + "two\\n")\n#FUNCTION\n#DIMS CaptionKey\n'
+                  b'RETURNF STRLENS(CaptionKey) + STRLENS(ARGS)')
+        entry.write_bytes(script)
+        caller, writer, tag = json.loads(compile_pack(self.root, profile=profile))['units']
+        self.assertEqual(writer['ops'][0]['value']['value'], 8)
+        self.assertEqual(writer['ops'][1]['value']['value']['indices'], [2])
+        defaults = [dict(type='Literal', text=t) for t in ('a\tb', 'one,+two\n')]
+        self.assertEqual([p['default'] for p in tag['params']], defaults)
+        self.assertEqual(caller['ops'][1]['value']['args'], defaults)
+        Session().build(self.root, profile, native=True).draft(entry.name)
+        for old, new in ((b'= LineBuf:02', b'= LineBuf:03'), (b'= 008', b'= 09223372036854775808'),
+                         (b'= 008', b'= RAND:2'), (b'"two\\n"', b'ARGS'), (b'"two\\n"', b'1'),
+                         (b'#DIMS CaptionKey', b'#DIM CaptionKey'), (b'"two\\n"', b'@"{ARG}"')):
+            entry.write_bytes(script.replace(old, new))
+            with self.assertRaises(ValueError, msg=new):
+                compile_pack(self.root, profile=profile)
 
     def test_ir46_defaults_to_static_player(self):
         profile = Profile.native_rules()
@@ -756,7 +816,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.58', 47))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.59', 48))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -989,7 +1049,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.58', 47))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.59', 48))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -1027,6 +1087,53 @@ RETURNF ARG""", encoding='utf-8')
         self.assertEqual(units[0].ops[0].kind, 'call-form-method')
         self.assertEqual(units[1].issues[0].code, 'dispatch')
         self.assertEqual(units[2].issues[0].code, 'unresolved-call')
+
+    def test_selected_pack_receipt(self):
+        from tools.n01.pack import compile_pack_with_receipt
+        from tools.n01.review import input_id
+
+        (self.root / 'entry.erb').write_bytes(b'@SYSTEM_TITLE\nRETURN Leaf(1)')
+        choices = (('first.erb', 17), ('second.erb', 11))
+        for path, number in choices:
+            (self.root / path).write_bytes(f'@Leaf(ARG)\n#FUNCTION\nRETURNF {number}'.encode())
+
+        profile = Profile.native_rules()
+        results = []
+        session = Session()
+        for path, number in choices:
+            builds = []
+
+            def observe(*args, **kwargs):
+                builds.append(session.build(*args, **kwargs))
+                return builds[-1]
+
+            with patch('tools.n01.pack.Session') as factory:
+                factory.return_value.build.side_effect = observe
+                data, receipt = compile_pack_with_receipt(self.root, method_source=path)
+                factory.return_value.build.assert_called_once_with(self.root, profile, native=True, method_source=path)
+            build, = builds
+            self.assertEqual((receipt.input_id, receipt.variants), (input_id(build.manifest), build.profile.variants))
+            self.assertEqual(data, compile_pack(self.root, profile=profile, method_source=path))
+            packet = json.loads(data)
+            self.assertEqual((receipt.compiler, receipt.ir), (packet['compiler'], packet['ir']))
+            self.assertEqual(receipt.pack_sha256, sha256(data).hexdigest())
+            leaf, = [unit for unit in packet['units'] if unit['name'] == 'Leaf']
+            self.assertEqual(leaf['ops'][0]['value'], number)
+            results.append((data, receipt))
+
+        (left, first), (right, second) = results
+        self.assertEqual(first.input_id, second.input_id)
+        self.assertNotEqual(first.variants, second.variants)
+        expected = dict(expected_input=first.input_id, expected_variants=first.variants)
+        self.assertTrue(first.matches(left, **expected))
+        self.assertFalse(first.matches(right, **expected))  # wrong bytes
+        self.assertFalse(second.matches(right, **expected))  # intact pair, wrong selection
+        self.assertFalse(first.matches(left, expected_input='0' * 64, expected_variants=first.variants))
+        with self.assertRaises(ValueError):
+            compile_pack(self.root, profile=profile)
+        for invalid in (None, first.variants):
+            with self.assertRaises(ValueError):
+                compile_pack_with_receipt(self.root, method_source=invalid)
 
     def test_n0131_method_source_views(self):
         from tools.n01.batch import main as inventory
@@ -1113,7 +1220,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.58', 47))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.59', 48))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1157,7 +1264,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.58', 47))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.59', 48))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1752,7 +1859,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.58', 47))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.59', 48))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

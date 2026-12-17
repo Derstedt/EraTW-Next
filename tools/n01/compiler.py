@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 47
-COMPILER = 'n01.58'
+IR_VERSION = 48
+COMPILER = 'n01.59'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -1239,6 +1239,15 @@ def _ref_debug_body(ops: list[Op], private: list[Private | PrivateText | Private
     return True
 
 
+def _writer_operand(text: str, vector: str) -> str:
+    # ff3ce7e ReadInt64: decimal, not octal. Only complete literals and
+    # fixed cells of this REF; preserve the general parser and extent check.
+    bank, sep, digits = text.rpartition(':')
+    if (not sep or bank == vector) and re.fullmatch(r'0[0-9]{1,18}', digits):
+        return bank + sep + (digits.lstrip('0') or '0')
+    return text
+
+
 def _writer_extent(ops, params) -> int:
     """A leaf writes only its borrowed integer vector. Zero means invalid body."""
     bank = params[0].dest.bank
@@ -1381,6 +1390,25 @@ def _ref_integer_body(ops: list[Op], params: tuple[Parameter, ...], private) -> 
 _NativeParam = tuple[str, int, int | Literal | None, bool]
 
 
+_DEFAULT_PLUS = re.compile(r'[ \t]*\+[ \t]*(?=")')
+
+
+def _text_default(value: str, author: bool) -> Literal:
+    # ErbLoader.setLabelsArg accepts only a restructured SingleTerm. PlusStrStr
+    # folds quoted literals; do not evaluate forms, variables or calls here.
+    parts = []
+    start = 0
+    while True:
+        end = _quoted_end(value, start)
+        parts.append(_unquote(value[start:end]))
+        if end == len(value):
+            return Literal(''.join(parts))
+        plus = _DEFAULT_PLUS.match(value, end)
+        if author or not plus or len(parts) >= 64:  # 127 tokens; drafts use a single literal.
+            raise Invalid('parameter-default')
+        start = plus.end()
+
+
 def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativeParam, ...]:
     """Keep the original order and spelling until the declaration block closes."""
     items = arguments(tail)
@@ -1422,9 +1450,9 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
             if number >= 2**63:
                 raise Invalid('parameter-default')
             default = number
-        elif bank == 'ARGS' and value.startswith('"') and _quoted_end(value, 0) == len(value):
-            # Drafts also escape quotes, backslashes, tabs and newlines. Decode once.
-            default = Literal(_unquote(value))
+        elif value.startswith('"'):
+            # bind_parameter checks the declared type and rejects defaults on REF.
+            default = _text_default(value, author)
         else:
             default = symbols.constant(value)
             if default is None:
@@ -2331,9 +2359,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             start, count = (expression(v, symbols) for v in items[1:])
             op = Op('remove-array', RemoveArray(bank, start, count), at)
         elif symbols.native and key == 'CALLF':
+            # SP_CALLF takes a literal name with no tail, a comma list, or parentheses.
+            # Validate the comma boundary before using the ordinary method expression:
+            # an unmatched ')' may not close our synthetic argument list.
+            if not author and (head := NAME.match(arg)):
+                tail = arg[head.end():].lstrip(' \t')
+                if not tail or tail.startswith(','):
+                    # Keep separators intact: ReduceArguments checks EOL before
+                    # parsing a term, so 7, supplies one argument but 7,, supplies two.
+                    items = arguments(tail, holes=True, allow_trailing=True)
+                    arg = head[0] + '(' + ','.join(items) + ')'
             if not re.fullmatch(r'[^\W\d]\w*[ \t]*\(.*\)', arg):
                 raise Unsupported('call-method')
-            value = expression(arg, symbols, actual=True)
+            value = expression(arg, symbols, actual=True, callf=not author)
             if not isinstance(value, Method):
                 raise Invalid('call-method')
             op = Op('call-method', value, at)
@@ -2483,13 +2521,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                   and (step or assign)[1].partition(':')[0] == params[0].dest.bank):
                 # No general REF lvalue capability. finish seals the entire writer body.
                 target = (step or assign)[1]
-                bank, _, axis = target.partition(':')
-                # ff3ce7e ReadInt64: leading zero is decimal, never octal. Only
-                # normalize a complete literal writer axis, never a computed term.
-                if not author and re.fullmatch(r'0[0-9]{1,18}', axis):
-                    target = bank + ':' + (axis.lstrip('0') or '0')
-                dest = slot(target, symbols)
-                operator, rhs = (step[2][0] + '=', 1) if step else (assign[2], expression(assign[3], symbols))
+                vector = params[0].dest.bank
+                dest = slot(target if author else _writer_operand(target, vector), symbols)
+                if step:
+                    operator, rhs = step[2][0] + '=', 1
+                else:
+                    source = assign[3] if author else _writer_operand(assign[3].strip(' \t'), vector)
+                    operator, rhs = assign[2], expression(source, symbols)
             elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:

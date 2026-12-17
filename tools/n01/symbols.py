@@ -211,6 +211,31 @@ XML_SET_BYNAME XML_TOSTR __NULL__ 陥落状態 陷落状态
 '''.split())
 
 
+# ff3ce7e: explicitly registered FunctionCode entries minus every Creator.cs
+# method, system name and compiler reservation. Never infer this from a dialect.
+# Only canonical, unique integer labels can share these instruction spellings.
+INSTRUCTION_METHODS = frozenset('''
+ADDCHARA ADDCOPYCHARA ADDDEFCHARA ADDSPCHARA ADDVOIDCHARA ALIGNMENT ARRAYSHIFT ARRAYSORT ASSERT AWAIT
+BAR BARL BEGIN BINPUT BINPUTS BREAKBUTTON CALLEVENT CALLSHARP CALLSTR CALLTRAIN CLEARBGIMAGE
+CLEARIMAGELAYER CLEARIMAGELAYER_ALL CLEARTEXTBOX COPYCHARA CUPCHECK CUSTOMDRAWLINE CVARSET DEBUGCLEAR
+DEBUGPRINT DEBUGPRINTL DELALLCHARA DELCHARA DELDATA DOTRAIN DT_COLUMN_OPTIONS DUMPRAND ENDFUNC ENDNOSKIP
+FORCEKANA FORCEWAIT FORCE_BEGIN FORCE_QUIT FORCE_QUIT_AND_RESTART FUNC GOTO GOTOFORM HTML_PRINT
+HTML_PRINTC HTML_PRINTLC HTML_PRINT_ISLAND HTML_PRINT_ISLAND_CLEAR HTML_TAGSPLIT INITRAND INPUTANY
+INPUTMOUSEKEY JUMPSTR LOADCHARA LOADGAME LOADGLOBAL LOADVAR NOSKIP ONEBINPUT ONEBINPUTS ONEINPUT
+ONEINPUTS PICKUPCHARA PLAYBGM PLAYSOUND PRINT_ABL PRINT_EXP PRINT_IMG PRINT_ITEM PRINT_MARK PRINT_PALAM
+PRINT_RECT PRINT_SHOPITEM PRINT_SPACE PRINT_TALENT PUTFORM QUIT_AND_RESTART RANDOMIZE REFBYNAME
+REMOVEBGIMAGE RESETDATA RESETGLOBAL RESET_STAIN RETURNFORM SAVECHARA SAVEGAME SAVEGLOBAL SAVEVAR
+SETBGCOLORBYNAME SETBGIMAGE SETBGMVOLUME SETCOLORBYNAME SETIMAGELAYER SETIMAGELAYERL SETSOUNDVOLUME
+SET_SKIA_QUALITY SET_TEXT_DRAWING_MODE SKIPLOG SORTCHARA STOPBGM STOPCALLTRAIN STOPSOUND STRDATA
+STRICT_FONT_FALLBACK STRLEN STRLENFORM STRLENFORMU STRLENU SWAPCHARA TEXT_BGC_OFF TEXT_BGC_ON TINPUT
+TINPUTNF TINPUTS TINPUTSNF TONEINPUT TONEINPUTNF TONEINPUTS TONEINPUTSNF TOOLTIP_CUSTOM TOOLTIP_FORMAT
+TOOLTIP_IMG TOOLTIP_SETCOLOR TOOLTIP_SETDELAY TOOLTIP_SETDURATION TOOLTIP_SETFONT TOOLTIP_SETFONTSIZE
+TRYCALLF TRYCALLFORMF TRYCALLLIST TRYCALLSTR TRYCCALL TRYCCALLSTR TRYCGOTO TRYCGOTOFORM TRYCJUMP
+TRYCJUMPSTR TRYGOTO TRYGOTOFORM TRYGOTOLIST TRYJUMPLIST TRYJUMPSTR UPCHECK UPDATECHECK VARI VARS
+WAITANYKEY
+'''.split())
+
+
 # Only Session may grant these names, after inspecting *all* frozen inputs.
 PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
@@ -287,14 +312,23 @@ class PackageNames:
     integer: set[str] = field(default_factory=set)
     strings: set[str] = field(default_factory=set)
     declarations: Counter[str] = field(default_factory=Counter)
+    instruction_labels: set[str] = field(default_factory=set)
     opaque: bool = False
     builtins: frozenset[str] = frozenset()  # granted only after the complete manifest scan
 
-    def methods(self, reserved: set[str]) -> frozenset[str]:
+    def methods(self, reserved: set[str], *, macro_names: set[str] | None = None) -> frozenset[str]:
         if self.opaque:
             return frozenset()
+        # GetFunctionMethod never consults the instruction dictionary. A method
+        # sharing an instruction name still needs a complete, conflict-free scan.
+        grants = set()
+        if macro_names is not None and self.instruction_labels:
+            counts = Counter(key.upper() for key in self.labels)
+            grants = {k for k in self.instruction_labels & self.integer
+                      if counts[k.upper()] == 1 and not self.declarations[k.upper()]
+                      and k.upper() not in macro_names and k.upper() not in BUILTINS}
         return frozenset(k for k in self.integer ^ self.strings if self.labels[k] == 1
-                         and k.upper() not in HOST_FUNCTIONS and k.upper() not in reserved)
+                         and (k.upper() not in HOST_FUNCTIONS or k in grants) and k.upper() not in reserved)
 
 
 def _without_disabled(lines: list[str], numeric_renames: dict[str, str] | None = None) -> list[str]:
@@ -412,6 +446,8 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 if (not label or label[1] != head[1] or head[1].lower() != current
                         or len(current) != len(head[1]) or len(current) > 512):
                     current = None  # not an admissible method declaration
+                elif head[1] in INSTRUCTION_METHODS:
+                    package.instruction_labels.add(current)
             elif current and code.upper() in ('#FUNCTION', '方法'):
                 package.integer.add(current)
             elif current and code.upper() in ('#FUNCTIONS', '字符串方法'):

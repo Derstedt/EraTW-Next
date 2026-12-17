@@ -1225,7 +1225,8 @@ class Session:
                         source = tuple(snapshot)[decl.source]
                         raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
                     del symbols.shared[name]
-            symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES)
+            symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES,
+                                              macro_names=symbols.macro_names if symbols.headers_known else None)
             symbols.text_methods = symbols.methods & package.strings
         # Parsing permission is not a binding. Never normalize the declaration
         # count; the linker and dynamic coverage need the entire envelope.

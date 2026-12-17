@@ -194,7 +194,8 @@ namespace MinorShift.Emuera.GameProc
             J previous = primary;
             foreach (J d in declarations)
             {
-                Require(d.GetProperty("type").ValueEquals("PrivateText") && !d.GetProperty("dynamic").GetBoolean()
+                Require((d.GetProperty("type").ValueEquals("PrivateText") || d.GetProperty("type").ValueEquals("Private"))
+                        && !d.GetProperty("dynamic").GetBoolean()
                         && !d.GetProperty("const").GetBoolean() && d.GetProperty("size").GetInt32() == 1
                         && d.GetProperty("initial").GetArrayLength() == 0 && parameters.Contains(Id(d.GetProperty("name"))),
                         "method origin private");
@@ -245,6 +246,33 @@ namespace MinorShift.Emuera.GameProc
                 lastSource = src;
             }
         }
+
+        // Fixed instruction-only surface shared with symbols.INSTRUCTION_METHODS.
+        private static readonly HashSet<string> InstructionMethods = new(StringComparer.Ordinal)
+        {
+            "ADDCHARA", "ADDCOPYCHARA", "ADDDEFCHARA", "ADDSPCHARA", "ADDVOIDCHARA", "ALIGNMENT", "ARRAYSHIFT",
+            "ARRAYSORT", "ASSERT", "AWAIT", "BAR", "BARL", "BEGIN", "BINPUT", "BINPUTS", "BREAKBUTTON", "CALLEVENT",
+            "CALLSHARP", "CALLSTR", "CALLTRAIN", "CLEARBGIMAGE", "CLEARIMAGELAYER", "CLEARIMAGELAYER_ALL",
+            "CLEARTEXTBOX", "COPYCHARA", "CUPCHECK", "CUSTOMDRAWLINE", "CVARSET", "DEBUGCLEAR", "DEBUGPRINT",
+            "DEBUGPRINTL", "DELALLCHARA", "DELCHARA", "DELDATA", "DOTRAIN", "DT_COLUMN_OPTIONS", "DUMPRAND",
+            "ENDFUNC", "ENDNOSKIP", "FORCEKANA", "FORCEWAIT", "FORCE_BEGIN", "FORCE_QUIT", "FORCE_QUIT_AND_RESTART",
+            "FUNC", "GOTO", "GOTOFORM", "HTML_PRINT", "HTML_PRINTC", "HTML_PRINTLC", "HTML_PRINT_ISLAND",
+            "HTML_PRINT_ISLAND_CLEAR", "HTML_TAGSPLIT", "INITRAND", "INPUTANY", "INPUTMOUSEKEY", "JUMPSTR",
+            "LOADCHARA", "LOADGAME", "LOADGLOBAL", "LOADVAR", "NOSKIP", "ONEBINPUT", "ONEBINPUTS", "ONEINPUT",
+            "ONEINPUTS", "PICKUPCHARA", "PLAYBGM", "PLAYSOUND", "PRINT_ABL", "PRINT_EXP", "PRINT_IMG", "PRINT_ITEM",
+            "PRINT_MARK", "PRINT_PALAM", "PRINT_RECT", "PRINT_SHOPITEM", "PRINT_SPACE", "PRINT_TALENT", "PUTFORM",
+            "QUIT_AND_RESTART", "RANDOMIZE", "REFBYNAME", "REMOVEBGIMAGE", "RESETDATA", "RESETGLOBAL",
+            "RESET_STAIN", "RETURNFORM", "SAVECHARA", "SAVEGAME", "SAVEGLOBAL", "SAVEVAR", "SETBGCOLORBYNAME",
+            "SETBGIMAGE", "SETBGMVOLUME", "SETCOLORBYNAME", "SETIMAGELAYER", "SETIMAGELAYERL", "SETSOUNDVOLUME",
+            "SET_SKIA_QUALITY", "SET_TEXT_DRAWING_MODE", "SKIPLOG", "SORTCHARA", "STOPBGM", "STOPCALLTRAIN",
+            "STOPSOUND", "STRDATA", "STRICT_FONT_FALLBACK", "STRLEN", "STRLENFORM", "STRLENFORMU", "STRLENU",
+            "SWAPCHARA", "TEXT_BGC_OFF", "TEXT_BGC_ON", "TINPUT", "TINPUTNF", "TINPUTS", "TINPUTSNF", "TONEINPUT",
+            "TONEINPUTNF", "TONEINPUTS", "TONEINPUTSNF", "TOOLTIP_CUSTOM", "TOOLTIP_FORMAT", "TOOLTIP_IMG",
+            "TOOLTIP_SETCOLOR", "TOOLTIP_SETDELAY", "TOOLTIP_SETDURATION", "TOOLTIP_SETFONT", "TOOLTIP_SETFONTSIZE",
+            "TRYCALLF", "TRYCALLFORMF", "TRYCALLLIST", "TRYCALLSTR", "TRYCCALL", "TRYCCALLSTR", "TRYCGOTO",
+            "TRYCGOTOFORM", "TRYCJUMP", "TRYCJUMPSTR", "TRYGOTO", "TRYGOTOFORM", "TRYGOTOLIST", "TRYJUMPLIST",
+            "TRYJUMPSTR", "UPCHECK", "UPDATECHECK", "VARI", "VARS", "WAITANYKEY"
+        };
 
         // Only available during assembly. Native method terms keep the bound call, not the document.
         private FunctionLabelLine[] nativeLabels;
@@ -336,8 +364,8 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
-                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.58"
-                        && root.GetProperty("ir").GetInt32() == 47, "version");
+                Require(Text(root.GetProperty("format")) == "n01-native-1" && Text(root.GetProperty("compiler")) == "n01.59"
+                        && root.GetProperty("ir").GetInt32() == 48, "version");
                 J[] sources = Items(root.GetProperty("sources"), 100000, 1);
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string mode = null;
@@ -393,7 +421,13 @@ namespace MinorShift.Emuera.GameProc
                     {
                         Position(src, method);
                         // A null-argument lookup checks reference methods only; these take precedence in CALLFORMF.
-                        Require(!label.IsSystem && !builtins.Contains(key) && GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null
+                        // Only a pure instruction spelling may coexist with a method. Check the
+                        // unfiltered method registry too, even when a dialect hides that handler.
+                        bool instructionOnly = InstructionMethods.Contains(name) && returns.ValueEquals("int")
+                            && u.GetProperty("origins").GetArrayLength() == 0
+                            && !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetLegacyHandlerMethodList().ContainsKey(name);
+                        Require(!label.IsSystem && !builtins.Contains(key)
+                                && (GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(key) == null || instructionOnly)
                                 && GlobalStatic.IdentifierDictionary.GetFunctionMethod(null, key, null, true) == null, "method conflict");
                         label.IsMethod = true;
                         packageMethods.Add(name, label);
