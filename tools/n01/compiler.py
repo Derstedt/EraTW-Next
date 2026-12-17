@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 43
-COMPILER = 'n01.54'
+IR_VERSION = 44
+COMPILER = 'n01.55'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -966,6 +966,39 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
     return target
 
 
+def _digit_cell(text: str, symbols: Symbols) -> str:
+    # ff3ce7e Analyse dispatches only ASCII 0..9 to ReadInt64. A full-width
+    # digit starts an identifier; reduceIdentifier requires an exact table hit.
+    # Only a whole integer SET operand, never a substring or a computed axis.
+    match = re.fullmatch(r'([A-Z]+)(?::(TARGET|MASTER|[0-9]+))?:(0[xX][0-9a-fA-F]{1,16}|'
+                         r'0[bB][01]{1,64}|[０-９]\w+)', text.strip(' \t'))
+    if not match or not symbols.headers_known or symbols.macro_names is None:
+        return text
+    bank, actor, column = match.groups()
+    if bank not in (CHAR_ARRAYS if actor else ARRAYS):
+        return text
+    # N01Terms.Slot reads numeric actors as Int32, independently of the column limit.
+    if actor and actor not in ('TARGET', 'MASTER') and (not NUMBER.fullmatch(actor) or int(actor) > 2147483647):
+        raise Invalid('index')
+    for word in (bank, actor or bank, column):
+        key = word.casefold().upper()
+        if (key in symbols.reserved or key in symbols.private or key in symbols.macro_names
+                or key in symbols.macros or key in symbols.constant_keys or word in symbols.shared
+                or word.casefold() in symbols.methods):
+            return text
+    if column.isascii():
+        # High-bit patterns are negative in Convert.ToInt64, never valid columns.
+        # The ordinary slot path checks the smaller host array limit as well.
+        index = int(column, 0)
+        if index >= 2**63:
+            raise Invalid('index')
+    elif definition := symbols.digit_columns.get((bank, column)):
+        index = definition.number
+    else:
+        return text
+    return f'{bank}:{actor}:{index}' if actor else f'{bank}:{index}'
+
+
 def _tcvar_store(match: re.Match, symbols: Symbols) -> Store:
     owner, column, number = match.groups()
     if not symbols.headers_known or not integer_literal(number):
@@ -1183,6 +1216,11 @@ def _ref_integer_body(ops: list[Op], params: tuple[Parameter, ...], private) -> 
             return all(readable(arg, condition) for arg in value.args)
         if isinstance(value, Builtin) and value.name in ('TOINT', 'STRLENS'):
             cell, = value.args
+            # ff3ce7e VariableParser supplies ZeroTerm for an omitted 1D axis.
+            # Only these scalar consumers read cell zero; forwarding still needs
+            # the bare vector identity and its separately certified call edge.
+            if type(cell) is BareTextSlot:
+                return cell.bank == vector and cell.indices == (0,)
             return (type(cell) is SharedTextSlot and cell.bank == vector and len(cell.indices) == 1
                     and readable(cell.indices[0]))
         if not helper and isinstance(value, RandomRange):
@@ -2049,6 +2087,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('arity')
             dest = _write_slot(fields[0], symbols)
             op = Op('power', (dest, expression(fields[1], symbols), expression(fields[2], symbols)), at)
+        elif symbols.native and token in ('GETFONT', 'GETSTYLE', 'GETDEFCOLOR'):
+            # METHOD_Instruction reads the live display term before writing cell zero.
+            if arg:
+                raise Invalid('arity')
+            bank = 'RESULTS' if key == 'GETFONT' else 'RESULT'
+            if (not symbols.headers_known or key not in symbols.builtins or key.casefold() in symbols.methods
+                    or any(k in symbols.reserved or k in symbols.private or k in symbols.shared for k in (key, bank))):
+                raise Unsupported('builtin-shadow')
+            dest = Slot(bank, (0,))
+            value = StyleRead(key) if key == 'GETSTYLE' else _builtin(key, (), symbols)
+            if key == 'GETFONT':
+                op = Op('string-store', TextStore(dest, value), at)
+            else:
+                op = Op('store', Store(dest, value), at)
         elif symbols.native and key in ('GETBIT', 'GETCOLOR'):
             # METHOD_Instruction evaluates the projected method, then writes RESULT:0.
             if (not symbols.headers_known or key not in symbols.builtins
@@ -2296,12 +2348,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
-                operator = assign[2]
-                dest = _write_slot(assign[1], symbols, update=operator)
+                target, operator, source = assign.groups()
+                if symbols.native and not author and operator == '=':
+                    target = _digit_cell(target, symbols)
+                    source = _digit_cell(source, symbols)
+                dest = _write_slot(target, symbols, update=operator)
                 if operator == '+=' and dest == Slot('MONEY', (0,)):
-                    rhs = price_read(assign[3], symbols, comparison=False)
+                    rhs = price_read(source, symbols, comparison=False)
                 else:
-                    rhs = expression(assign[3], symbols)
+                    rhs = expression(source, symbols)
             else:
                 raise Invalid('assignment')
             kind = 'store'

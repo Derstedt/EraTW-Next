@@ -423,6 +423,12 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 tokens = (declaration,)
             elif head := _PACKAGE_HEAD.match(code):
                 tokens = (head[1],)
+            elif (erb and physical.strip(' \t') == line and '@' not in code
+                  and re.match(r'(?:#LOCALS?SIZE|;[!#];[ \t]*(?:S?IF|PRINTFORM[LW]?|DEBUGPRINTFORML?))[ \t]+', code)):
+                # ParseSharpLine reads a size expression. SkipWhiteSpace exposes
+                # an instruction or a comment, never a declaration for these heads.
+                # Keep joins, renames and possible label lines conservative.
+                continue
             else:
                 tokens = _IDENTIFIER.findall(code)
         else:
@@ -465,6 +471,8 @@ class Symbols:
     headers_known: bool = True
     # Only a complete manifest scan can prove a macro absent. None is unknown.
     macro_names: set[str] | None = None
+    # Separate from names: never grant these keys to general expressions or forms.
+    digit_columns: dict[tuple[str, str], Definition] = field(default_factory=dict)
 
     def constant(self, token: str) -> int | None:
         if self.headers_known and token in self.constants and token.upper() not in self.private:
@@ -686,6 +694,7 @@ class Symbols:
             if strict:
                 raise ValueError(f'{path}:1: ambiguous table')
             self.names = {k: v for k, v in self.names.items() if k[0] != bank}
+            self.digit_columns = {k: v for k, v in self.digit_columns.items() if k[0] != bank}
             return
         self.seen_tables.add(bank)
         if lines is None:
@@ -715,7 +724,9 @@ class Symbols:
         for label, definition in rows:
             if numbers[definition.number] != 1 or labels[label] != 1:
                 continue
-            if re.fullmatch(r'[^\W\d]\w*', label) or (
+            if self.native and re.fullmatch(r'[０-９]\w+', label) and not label.isdecimal():
+                self.digit_columns[bank, label] = definition
+            elif re.fullmatch(r'[^\W\d]\w*', label) or (
                     self.native and label and label.isprintable() and not label[0].isdigit()
                     and _IDENTIFIER.fullmatch(label)):
                 self.names[bank, label] = definition

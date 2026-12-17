@@ -36,6 +36,43 @@ class NativeReturnBitTests(unittest.TestCase):
         for invalid in ('RESTART 1', 'REPEAT 1\nRESTART\nREND', 'RESTART\nGOTO End\n$End'):
             self.assertTrue(parse(raw.replace('RESTART', invalid))[0].issues)
 
+    def test_native_direct_digit_columns(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        symbols = Symbols(native=True, macro_names=set())
+        symbols.table('CSV/FLAG.csv', '5,２段\n6,2段\n7,0x10\n8,16'.encode(), strict=True)
+        symbols.table('CSV/CFLAG.csv', '9,２段'.encode(), strict=True)
+
+        def unit(body):
+            result, = lower(('@SYSTEM_TITLE\n' + body).encode(), author=False, aliases={}, symbols=symbols)
+            return result
+
+        good = unit('FLAG:２段 = CFLAG:TARGET:２段\nFLAG:0x10 = FLAG:0B11\nFLAG:16 = 4\nPRINT FLAG:２段')
+        self.assertFalse(good.issues)
+        first, second, third, literal = (op.value for op in good.ops)
+        self.assertEqual((first.dest.indices, first.value.indices), ((5,), ('TARGET', 9)))
+        self.assertEqual((second.dest.indices, second.value.indices, third.dest.indices), ((16,), (3,), (16,)))
+        self.assertEqual(literal, 'FLAG:２段')
+        for bad in ('FLAG:2段 = 1', 'FLAG:２段外 = 1', 'FLAG:0b12 = 1', 'FLAG:0xF4240 = 1',
+                    'CFLAG:２段:1 = 1', 'LOCAL = FLAG:"２段"', 'CALLFORM Step{FLAG:２段}'):
+            self.assertTrue(unit(bad).issues, bad)
+        for actor in (1000000, 2147483647, 'TARGET', 'MASTER'):
+            pair = unit(f'CFLAG:{actor}:0x1 = CFLAG:{actor}:２段')
+            self.assertFalse(pair.issues)
+            store = pair.ops[0].value
+            self.assertEqual((store.dest.indices, store.value.indices), ((actor, 1), (actor, 9)))
+        for actor in ('2147483648', '9' * 5000):
+            for column in ('0x1', '２段'):
+                cell = f'CFLAG:{actor}:{column}'
+                self.assertTrue(unit(f'LOCAL = {cell}').issues)
+                self.assertTrue(unit(f'{cell} = 1').issues)
+        symbols.reserved.add('２段')
+        self.assertTrue(unit('FLAG:２段 = 1').issues)
+        symbols.reserved.clear()
+        symbols.table('CSV/FLAG.csv', '3,２段'.encode())
+        self.assertTrue(unit('FLAG:２段 = 1').issues)
+
     def test_return_values_and_live_bits(self):
         from tools.n01.compiler import lower
         from tools.n01.pack import _encode
@@ -279,6 +316,30 @@ RETURNF ARG'''
             entry.write_bytes(source.replace(before, after))
             with self.assertRaises(ValueError):
                 compile_pack(self.root, profile=profile)
+
+    def test_mixed_ref_scalar_head_read(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'cards.erb'
+        source = ('@SYSTEM_TITLE\n#DIMS Deck,4\nRETURN DrawCard(Deck,4)\n'
+                  '@DrawCard(Pile,CountLeft)\n#FUNCTION\n#DIMS REF Pile\n#DIM CountLeft\n'
+                  'IF DropOne(Pile,2,CountLeft)\nRETURNF STRLENS(Pile) + TOINT(Pile)\nENDIF\n'
+                  'IF DropOne(Pile,1,CountLeft)\nRETURNF CountLeft\nENDIF\nRETURNF 0\n'
+                  '@DropOne(StackCards,CardIdx,Unspent)\n#FUNCTION\n#DIMS REF StackCards\n'
+                  '#DIM CardIdx\n#DIM REF Unspent\nARRAYREMOVE StackCards,CardIdx,1\nUnspent--\nRETURNF 1')
+
+        def operations(script):
+            entry.write_bytes(script.encode())
+            units = json.loads(compile_pack(self.root, profile=profile))['units']
+            return [[(op['kind'], op['value']) for op in unit['ops']] for unit in units]
+
+        implicit = operations(source)
+        self.assertEqual(len(implicit), 3)
+        self.assertEqual(implicit, operations(source.replace('(Pile)', '(Pile:0)')))
+        for bad in (source.replace('DropOne(Pile,2', 'DropOne(Pile:0,2'),
+                    source.replace('STRLENS(Pile)', 'STRLENS(Pile:(RAND:2))'),
+                    source.replace('RETURNF CountLeft', 'Pile:0 = changed\nRETURNF CountLeft')):
+            with self.assertRaises(ValueError):
+                operations(bad)
 
     def test_n0147_unreferenced_reader_index(self):
         entry = self.root / 'reader.erb'
@@ -571,7 +632,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.54', 43))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.55', 44))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -804,7 +865,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.54', 43))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.55', 44))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -928,7 +989,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.54', 43))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.55', 44))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -972,7 +1033,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.54', 43))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.55', 44))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1318,6 +1379,28 @@ RETURNF ARG''', encoding='utf-8')
         extra.write_bytes(b'@Caption\n#FUNCTION\nRETURNF 1')
         self.assertFalse(session.build(self.root, profile).files[entry.name][0].ops)
 
+    def test_ir44_display_reads_and_shadows(self):
+        from tools.n01.symbols import PackageNames, builtin_conflicts
+
+        reads = b'#LOCALSIZE MAX(1,2)\n;#; PRINTFORM %GETFONT()%'
+        self.assertFalse(builtin_conflicts(reads, PackageNames(), erb=True))
+        for shadow in (b'@GETFONT', b'#DIMS GETFONT', b';#; PRINTFORM @GETFONT'):
+            self.assertIn('GETFONT', builtin_conflicts(reads + b'\n' + shadow, PackageNames(), erb=True))
+
+        entry = self.root / 'display.erb'
+        raw = b'@SYSTEM_TITLE\nGETFONT\nGETSTYLE\nGETDEFCOLOR\nRETURN 0'
+        entry.write_bytes(raw)
+        profile = Profile.native_rules()
+        ops = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops']
+        self.assertEqual([(op['kind'], op['value']['dest'], op['value']['value']['name']) for op in ops[:-1]], [
+            ('string-store', dict(type='Slot', bank='RESULTS', indices=[0]), 'GETFONT'),
+            ('store', dict(type='Slot', bank='RESULT', indices=[0]), 'GETSTYLE'),
+            ('store', dict(type='Slot', bank='RESULT', indices=[0]), 'GETDEFCOLOR')])
+        for bad in (raw.replace(b'GETFONT', b'GETFONT 1'), raw + b'\n@GETSTYLE\nRETURN 0'):
+            entry.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                compile_pack(self.root, profile=profile)
+
     def test_ir43_native_call_and_live_operands(self):
         profile = Profile.native_rules()
         src, draft = self.root / 'src', self.root / 'draft'
@@ -1530,7 +1613,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.54', 43))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.55', 44))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])
