@@ -399,6 +399,33 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
 
+def _branch_method_domain(unit: Unit, index: int) -> frozenset[str] | None:
+    """Only an entry IF/ELSE immediately followed by CALLFORMF Stem{LOCAL:n}."""
+    if unit.issues or index != 5:
+        return None
+    # Both normal paths overwrite the same cell. No incoming jump, loop,
+    # catch, intervening instruction or computed axis can bypass either write.
+    test, yes, other, no, end = unit.ops[:index]
+    call = unit.ops[index].value
+    if (test.kind not in ('if', 'if-flag') or not stable_index(test.value)
+            or other.kind != 'else' or end.kind != 'end' or len(call.form.fragments) != 2
+            or not all(map(stable_index, call.args))):
+        return None
+    stem, cell = call.form.fragments
+    if (type(stem) is not str or not NAME.fullmatch(stem) or type(cell) is not Slot
+            or cell.bank != 'LOCAL' or len(cell.indices) != 1 or type(cell.indices[0]) is not int):
+        return None
+    for arm in (yes, no):
+        if (arm.kind != 'store' or arm.value.operator != '=' or type(arm.value.dest) is not Slot
+                or arm.value.dest != cell or type(arm.value.value) is not int or not 0 <= arm.value.value < 2**63):
+            return None
+    # An if-flag stores the FLAG index, not the condition's truth value.
+    arms = (yes, no)
+    if test.kind == 'if' and type(test.value) is int:
+        arms = (yes if test.value else no,)
+    return frozenset(stem + str(arm.value.value) for arm in arms)
+
+
 def _method_domain(unit: Unit, form: Format) -> Format:
     """Link-only view of %private constant cell%{integer slot}; preserve the runtime form."""
     if unit.issues or len(form.fragments) != 2:
@@ -796,6 +823,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 templates[template] = tuple(_candidates(template, index_names))
             candidates = templates[template]
         domain = domains.get((files[loc[0]][loc[1]].name, op_index)) if method else None
+        if method and domain is None and loc not in ref_targets:
+            domain = _branch_method_domain(files[loc[0]][loc[1]], op_index)
         if domain is not None:
             # The proof accounts for the full declaration set, including rejected
             # targets. Check every projected spelling before normal binding below.

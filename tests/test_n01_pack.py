@@ -335,6 +335,11 @@ RETURNF ARG'''
         implicit = operations(source)
         self.assertEqual(len(implicit), 3)
         self.assertEqual(implicit, operations(source.replace('(Pile)', '(Pile:0)')))
+        for decrement in ('Unspent += -1', 'Unspent:0 -= (1)'):
+            self.assertEqual(implicit, operations(source.replace('Unspent--', decrement)))
+        for bad in ('Unspent:1 += -1', 'Unspent += -2', 'Unspent += -RAND:2', 'IF 1\nUnspent += -1\nENDIF'):
+            with self.assertRaises(ValueError, msg=bad):
+                operations(source.replace('Unspent--', bad))
         for bad in (source.replace('DropOne(Pile,2', 'DropOne(Pile:0,2'),
                     source.replace('STRLENS(Pile)', 'STRLENS(Pile:(RAND:2))'),
                     source.replace('RETURNF CountLeft', 'Pile:0 = changed\nRETURNF CountLeft')):
@@ -632,7 +637,7 @@ RETURNF ARG'''
                   'FLAG:ARGS = TALENT:TARGET:(ARGS)\nRETURN CFLAG:ARG:ARGS')
         entry.write_text(script, encoding='utf-8')
         packet = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.55', 44))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.56', 45))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['store', 'redraw', 'debug-if', 'if', 'debug-format-line',
                          'else', 'debug-format-line', 'end', 'debug-end', 'try-form-args', 'try-catch-form-args',
@@ -865,7 +870,7 @@ RETURNF ARG""", encoding='utf-8')
         with self.assertRaises(ValueError):
             build.draft(note.name)
         world = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((world['compiler'], world['ir']), ('n01.55', 44))
+        self.assertEqual((world['compiler'], world['ir']), ('n01.56', 45))
         self.assertEqual((len(world['sources']), len(world['units']), world['units'][0]['source']), (2, 2, 1))
         ops = world['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops], ['format-' + s.lower() for s in suffixes] +
@@ -989,7 +994,7 @@ RETURNF ARG""", encoding='utf-8')
                           b'@LocalExit\nIF ARG\nSIF LOCAL\nGOTO After\nCALL Prefix\n$After\n'
                           b'TRYJUMP SharedTail\nENDIF\n@Prefix\nRETURN\n@SharedTail\nRETURN\n@SkipMe\nRETURN')
         pack = json.loads(compile_pack(source, profile=profile))
-        self.assertEqual((pack['compiler'], pack['ir']), ('n01.55', 44))
+        self.assertEqual((pack['compiler'], pack['ir']), ('n01.56', 45))
         ops, alternative, local = [u['ops'] for u in pack['units'][:3]]
         # Only the selected arm executes the suffix. No copied guard, prefix
         # or selector; both taken edges break before the source continuation.
@@ -1033,7 +1038,7 @@ RETURNF ARG""", encoding='utf-8')
                '@Keep(ARGS, ARG)\nRETURN 0\n@JoinBits(ARGS, ARGS:1)\n#FUNCTIONS\nRETURNF ARGS + ARGS:1').encode()
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(root, profile=profile))
-        self.assertEqual((packet['compiler'], packet['ir']), ('n01.55', 44))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.56', 45))
         ops = packet['units'][0]['ops']
         self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'format', 'newline', 'wait', 'call'])
         self.assertEqual(ops[0]['at'], [2, raw.index(b'{'), raw.index(b'}') + 1])
@@ -1379,6 +1384,21 @@ RETURNF ARG''', encoding='utf-8')
         extra.write_bytes(b'@Caption\n#FUNCTION\nRETURNF 1')
         self.assertFalse(session.build(self.root, profile).files[entry.name][0].ops)
 
+    def test_ir45_padded_name_tables(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'tables.erb'
+        raw = b'@SYSTEM_TITLE\nPRINTFORML %TALENTNAME:LOCAL,6,RIGHT%:%ABLNAME:2,8,LEFT%\nRETURN 0'
+        entry.write_bytes(raw)
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        parts = packet['units'][0]['ops'][0]['value']['fragments']
+        self.assertEqual([(p['type'], p['value']['bank'], p['value']['indices'], p['width'], p['align'])
+                          for p in parts if isinstance(p, dict)],
+                         [('PaddedText', 'TALENTNAME', ['LOCAL'], 6, 'RIGHT'), ('PaddedText', 'ABLNAME', [2], 8, 'LEFT')])
+        for bad in (b'LOCAL,4097', b'(LOCAL + 1),6'):
+            entry.write_bytes(raw.replace(b'LOCAL,6', bad))
+            with self.assertRaises(ValueError):
+                compile_pack(self.root, profile=profile)
+
     def test_ir44_display_reads_and_shadows(self):
         from tools.n01.symbols import PackageNames, builtin_conflicts
 
@@ -1613,7 +1633,7 @@ RETURNF ARG''', encoding='utf-8')
         self.assertNotIn(b'keep this comment', data)
         self.assertNotIn(b'CALLFORM', data)
         pack = json.loads(data)
-        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.55', 44))
+        self.assertEqual((pack['format'], pack['compiler'], pack['ir']), ('n01-native-1', 'n01.56', 45))
         self.assertEqual(pack['sources'][1], dict(path='a.erb', digest=sha256(raw).hexdigest(), encoding='utf-8-sig'))
         title, scene, method = pack['units']
         self.assertEqual([u['source'] for u in pack['units']], [1, 2, 2])

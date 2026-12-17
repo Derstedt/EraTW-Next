@@ -1582,8 +1582,16 @@ def _padded_text(args: tuple[str, ...], symbols: Symbols) -> PaddedText:
     if not symbols.headers_known or len(args) not in (2, 3):
         raise Unsupported('format-mode')
     value = expression(args[0], symbols, actual=True)
-    if type(value) is Slot and value.bank == 'ITEMNAME':
-        # Keep the item index live. Only the width is a decimal literal.
+    if type(value) is Slot and value.bank in (
+            'ITEMNAME', 'TALENTNAME', 'ABLNAME', 'TRAINNAME', 'BASENAME',
+            'EQUIPNAME', 'FLAGNAME', 'TFLAGNAME', 'CFLAGNAME'):
+        # Str1DConstantToken: keep the index live. New tables admit only the
+        # direct bank or its canonical axis, never a folded macro or CSV key.
+        if value.bank != 'ITEMNAME':
+            if (args[0] not in (value.bank, value.render()) or symbols.macro_names is None
+                    or any(word in symbols.macro_names or word in symbols.constant_keys
+                           or word.casefold() in symbols.methods for word in args[0].split(':'))):
+                raise Unsupported('format-mode')
         align = args[2] if len(args) == 3 else None
         if (align not in (None, 'LEFT', 'RIGHT') or not NUMBER.fullmatch(args[1]) or int(args[1]) > 4096
                 or len(value.indices) != 1 or value.bank in symbols.reserved or value.bank in symbols.private

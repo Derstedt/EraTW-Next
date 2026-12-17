@@ -16,8 +16,8 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal,
                     interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
-IR_VERSION = 44
-COMPILER = 'n01.55'
+IR_VERSION = 45
+COMPILER = 'n01.56'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -2343,7 +2343,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
             if (ref_helper() and (step or assign)[1] in (params[2].dest.bank, params[2].dest.render())
-                    and (step and step[2] == '--' or assign and assign[2] == '-=' and assign[3].strip() == '1')):
+                    # SP_SET folds both literal forms to AddConst(-1). The REF body
+                    # gate still requires the immediately preceding single removal.
+                    and (step and step[2] == '--' or assign and assign[2] == '-=' and assign[3].strip() == '1'
+                         or not author and assign and (assign[2], assign[3].strip(' \t')) in (('+=', '-1'), ('-=', '(1)')))):
                 dest, operator, rhs = params[2].dest, '-=', 1
             elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1

@@ -181,6 +181,43 @@ class DispatchTests(unittest.TestCase):
         failed = bind({'chime.erb': units[:-1]}, package=package)['chime.erb']
         self.assertEqual([u.issues[0].code for u in failed], ['callee', 'unresolved-call'])
 
+    def test_callformf_entry_branch_domain(self):
+        route = (b'@Route\nIF ARG\nLOCAL = 3\nELSE\nLOCAL = 7\nENDIF\nCALLFORMF Chime{LOCAL}(1)\n'
+                 b'@Wide\nCALLFORMF Chime{LOCAL}(1)\n')
+        targets = (b'@Chime3(ARG)\n#FUNCTION\nRETURNF ARG\n@Chime7(ARG)\n#FUNCTION\nRETURNF ARG\n'
+                   b'@Chime9\n#FUNCTION\nRETURNF 0\n@Touch\nLOCAL = 9')
+
+        def link(source, peers=targets, extra=b''):
+            raw = source + peers
+            package = PackageNames()
+            builtin_conflicts(raw, package, erb=True)
+            units = lower(raw, author=False, aliases={}, symbols=Symbols(native=True, methods=package.methods(set())))
+            self.assertFalse([u.issues for u in units if u.issues])
+            if extra:
+                builtin_conflicts(extra, package, erb=True)
+            return bind({'notes.erb': units}, package=package)['notes.erb']
+
+        branch = b'@Entry\nIF 0\nLOCAL = 2\nELSE\nLOCAL = 6\nENDIF\nCALLFORMF Echo{LOCAL}(5)\n'
+        only_six = b'@Echo6(ARG)\n#FUNCTION\nRETURNF ARG'
+        self.assertFalse(link(branch, only_six)[0].issues)
+        self.assertFalse(link(branch.replace(b'IF 0', b'IF 1'), only_six.replace(b'Echo6', b'Echo2'))[0].issues)
+        for test in (b'IF ARG', b'IF FLAG:0', b'IF 1'):
+            self.assertEqual(link(branch.replace(b'IF 0', test), only_six)[0].issues[0].code, 'dynamic-coverage')
+
+        joined, wide = link(route)[:2]
+        self.assertEqual(joined.ops[-1].value.form.fragments, ('Chime', Slot('LOCAL', (0,))))
+        self.assertEqual(wide.issues[0].code, 'arity')
+        self.assertFalse(link(route.replace(b'= 7', b'= 3'))[0].issues)
+        for bad in (route.replace(b'ELSE\nLOCAL = 7\n', b''), route.replace(b'LOCAL = 7', b'LOCAL:1 = 7'),
+                    route.replace(b'= 7', b'= ARG'), route.replace(b'= 7', b'= 9'),
+                    route.replace(b'ENDIF', b'ENDIF\nCALL Touch'), route.replace(b'ENDIF', b'ENDIF\nTRYCALL Touch'),
+                    route.replace(b'ENDIF', b'ENDIF\nREPEAT 1\nLOCAL = 9\nREND')):
+            self.assertEqual(link(bad)[0].issues[0].code, 'arity', bad)
+        for peers in (targets.replace(b'Chime7', b'chime7'), targets.replace(b'Chime7', b'Chime8')):
+            self.assertEqual(link(route, peers)[0].issues[0].code, 'dynamic-coverage')
+        partial = link(route, extra=b'@Chime7(ARG)\n#FUNCTION\nRETURNF 2')
+        self.assertEqual(partial[0].issues[0].code, 'dynamic-coverage')
+
     def test_callformf_private_prefix_is_a_site_local_proof(self):
         raw = (b'@Fixed\n#DIMS CONST Stems, 2 = "Fog", "Iris"\nCALLFORMF %Stems:1%{ARG}(1)\n'
                b'@Mutable\n#DIMS STATIC Stems = "Iris"\nCALLFORMF %Stems%{ARG}(1)\n'

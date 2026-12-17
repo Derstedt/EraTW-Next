@@ -668,16 +668,29 @@ namespace MinorShift.Emuera.GameProc
             J raw = part.GetProperty("value"), size = part.GetProperty("width"), align = part.GetProperty("align");
             bool left = !Nil(align), constant = size.ValueKind == JsonValueKind.Number;
             string kind = Text(raw.GetProperty("type"));
-            if (kind == "Slot" && raw.GetProperty("bank").ValueEquals("ITEMNAME"))
+            VariableCode? tableCode = (kind == "Slot" ? Text(raw.GetProperty("bank")) : null) switch {
+                "ITEMNAME" => VariableCode.ITEMNAME,
+                "TALENTNAME" => VariableCode.TALENTNAME,
+                "ABLNAME" => VariableCode.ABLNAME,
+                "TRAINNAME" => VariableCode.TRAINNAME,
+                "BASENAME" => VariableCode.BASENAME,
+                "EQUIPNAME" => VariableCode.EQUIPNAME,
+                "FLAGNAME" => VariableCode.FLAGNAME,
+                "TFLAGNAME" => VariableCode.TFLAGNAME,
+                "CFLAGNAME" => VariableCode.CFLAGNAME,
+                _ => null
+            };
+            if (tableCode is VariableCode expected)
             {
                 // Slot binds a bare integer bank as bank:0, never as a sampled value.
                 J axis = Items(raw.GetProperty("indices"), 1, 1)[0];
                 Require(constant && axis.ValueKind is JsonValueKind.Number or JsonValueKind.String,
-                        "item padding axis");
-                var item = Slot(raw);
-                Require(item.Identifier is { Code: VariableCode.ITEMNAME, IsString: true, IsArray1D: true,
-                    IsConst: true, IsPrivate: false, IsReference: false, IsForbid: false }, "item name table");
-                return PaddedPart(part, item);
+                        "name table padding axis");
+                var cell = Slot(raw);
+                Require(cell.Identifier is { IsString: true, IsArray1D: true, IsCharacterData: false,
+                    IsConst: true, IsPrivate: false, IsReference: false, IsForbid: false }
+                    && cell.Identifier.Code == expected, "padded name table");
+                return PaddedPart(part, cell);
             }
             Require(!left || align.ValueEquals("LEFT"), "text alignment");
             if (kind == "Slot")
