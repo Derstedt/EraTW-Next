@@ -62,6 +62,23 @@ try
         Check(routes.Match(frame with { Choices = [choice, new NativeChoice("Other", choice.Value)] }, choice) is null,
             "An ambiguous native input was relabelled as a route.");
     });
+    Test("native_save_restore_changes_identity_even_for_identical_visible_wait", () =>
+    {
+        var before = ChoiceFrame();
+        before = before with { DecisionId = NativeDecision.Fingerprint(before) };
+        var authority = new NativeInputAuthority();
+        var permit = authority.Grant(before, before.DecisionId!, "player")!;
+        Check(authority.Submit(before, permit.Id) is not null, "Old wait did not acquire its one permit.");
+        var after = before with { LoadEpoch = 1, LastLoadedSlot = 2 };
+        after = after with { DecisionId = NativeDecision.Fingerprint(after) };
+        Check(!NativeDecision.KeepsChoicePage(before, after) &&
+              !NativeDecision.Allows(after, before.DecisionId!, "10") &&
+              !authority.BeginConsume(after, permit.Id, permit.Epoch),
+            "A visually identical restored wait inherited pre-load permission.");
+        Check(NativeDecision.Allows(after, after.DecisionId!, "10") &&
+              NativeStatus.Describe(after).Contains("\u5df2\u8bfb\u6863 2"),
+            "The restored native wait did not accept a fresh decision or report the native slot.");
+    });
     Test("native_status_location_transition", () =>
     {
         NativeWorld Place(long area) => new(null, [

@@ -13,6 +13,8 @@ internal sealed record NativeFrame(
     bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
 {
     public long ButtonGeneration { get; init; }
+    public long LoadEpoch { get; init; }
+    public int? LastLoadedSlot { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }
 }

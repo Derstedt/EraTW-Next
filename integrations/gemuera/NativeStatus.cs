@@ -27,6 +27,8 @@ internal static class NativeStatus
     internal static string Describe(NativeFrame frame)
     {
         var parts = new List<string>();
+        if (frame is { Ended: false, Error: null, LastLoadedSlot: int slot })
+            parts.Add("\u5df2\u8bfb\u6863 " + slot.ToString(CultureInfo.InvariantCulture));
         foreach (var (key, label) in new[] {
             ("day", "\u65e5"), ("time", "\u65f6\u95f4"), ("area", "\u533a\u57df"),
             ("room", "\u623f\u95f4"), ("target", "\u76ee\u6807") })

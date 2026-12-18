@@ -20,6 +20,7 @@ HOST = "Scripts/EmueraMain.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
+SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
 READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
 STATE = "Scripts/Emuera/GameProc/Process.State.cs"
@@ -207,7 +208,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -222,6 +223,9 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_surface(text)
         elif path == CONTENT:
             text = patch_content(text)
+        elif path == SAVE:
+            anchor = "\t\t\treturn true;\n\t\t}\n\n\t\tpublic void DelData(int dataIndex)"
+            text = replace_once(text, anchor, "\t\t\tEraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);\n" + anchor)
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:

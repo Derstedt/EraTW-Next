@@ -18,7 +18,7 @@ internal static class NativeDecision
             frame.SessionId, frame.InputType, frame.TimeoutMs, frame.EngineState,
             frame.Lines, frame.Choices, frame.RequiresLegacy,
             frame.SourceFile, frame.SourceLine, frame.FunctionName,
-            frame.Ended, frame.Error, frame.World, frame.InputActor, frame.Receipt
+            frame.Ended, frame.Error, frame.World, frame.InputActor, frame.Receipt, frame.LoadEpoch
         })));
 
     // A transport-only redisplay must not send a reader back to page one.
