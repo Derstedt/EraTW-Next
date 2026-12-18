@@ -34,6 +34,13 @@ try
             new NativeWatchedValue("private", "FLAG", [0], true, 123L, null)
         ]) };
         Check(NativeStatus.Describe(f) == "\u533a\u57df 42", "An unavailable, unset or private field leaked.");
+        var read = JsonSerializer.Deserialize<NativeFrame>(JsonSerializer.Serialize(f))!;
+        Check(NativeStatus.ReadNumber(read, "area") == 42 && NativeStatus.ReadNumber(read, "room") is null,
+            "Journal roundtrip lost a numeric observation or promoted an unavailable value.");
+        var withTarget = f with { World = new NativeWorld(null, [new("target", "TARGET", [0], true, 7L, null)]) };
+        var target = JsonSerializer.Deserialize<NativeFrame>(JsonSerializer.Serialize(withTarget))!;
+        Check(NativeStatus.ReadNumber(target, "target") == 7 &&
+            NativeStatus.ReadNumber(target with { Error = "terminated" }, "target") is null, "Portrait target was not exact.");
         Check(NativeStatus.Describe(f with { Ended = true }) == "", "Ended status was displayed.");
         Check(NativeStatus.Describe(f with { World = null }) == "", "Missing world was displayed.");
     });

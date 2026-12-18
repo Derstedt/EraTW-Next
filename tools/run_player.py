@@ -26,13 +26,26 @@ def main() -> int:
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit source-bound NPC input points (JSON); requires --control and --watch.")
     parser.add_argument("--background-map", type=Path, help="Optional local background-map.json exported by tools.content.backdrops.")
+    parser.add_argument("--portrait", type=Path, help="Optional local sprites.json exported by tools.content.sprites.")
+    parser.add_argument("--portrait-target", type=int, help="Exact nonnegative observed target for the exported portrait.")
+    parser.add_argument("--portrait-layers", help="Explicit ordered sprite aliases separated by commas.")
+    parser.add_argument("--reduced-motion", action="store_true", help="Show the first PNG of each bound portrait layer.")
     args = parser.parse_args()
-    if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map)):
+    if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map, args.portrait,
+                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion)):
         parser.error("--demo does not accept native game, observation or control options.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
     points = args.npc_points.resolve(strict=True) if args.npc_points is not None else None
     background = args.background_map.resolve(strict=True) if args.background_map is not None else None
+    portrait = (args.portrait is not None, args.portrait_target is not None, args.portrait_layers is not None)
+    if any(portrait) and (not all(portrait) or args.portrait_target < 0):
+        parser.error("Provide --portrait, --portrait-target (nonnegative) and --portrait-layers together.")
+    if all(portrait):
+        layers = args.portrait_layers.split(",")
+        if not 1 <= len(layers) <= 8 or any(not layer or layer.strip() != layer for layer in layers):
+            parser.error("--portrait-layers needs one to eight explicit layer aliases.")
+        portrait_path = args.portrait.resolve(strict=True)
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
@@ -63,6 +76,11 @@ def main() -> int:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
     if background is not None:
         options.append("--next-background-map=" + str(background))
+    if all(portrait):
+        options += ["--next-portrait=" + str(portrait_path), "--next-portrait-target=" + str(args.portrait_target),
+                    "--next-portrait-layers=" + args.portrait_layers]
+        if args.reduced_motion:
+            options.append("--next-reduced-motion")
     if points is not None:
         options.append("--next-npc-points=" + str(points))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",

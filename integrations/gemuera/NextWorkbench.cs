@@ -104,6 +104,7 @@ public partial class NextWorkbench : Control
         _worldStatus = new Label { Visible = false };
         column.AddChild(_worldStatus);
         BuildBackdrop(column);
+        BuildPortrait(column);
         _transcript = new RichTextLabel
         {
             BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
@@ -229,6 +230,7 @@ public partial class NextWorkbench : Control
                 _cursor = 0; _shown = null;
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _ = ObserveBackdropAsync(null);
+                ObservePortrait(null);
                 _worldStatus.Hide();
                 _playerCanSubmit = false;
                 RenderChoices(); RenderInput();
@@ -251,6 +253,7 @@ public partial class NextWorkbench : Control
                 long renderStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 RenderScreen();
                 _ = ObserveBackdropAsync(_shown);
+                ObservePortrait(_shown);
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
@@ -265,6 +268,8 @@ public partial class NextWorkbench : Control
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
+                _ = ObserveBackdropAsync(terminal);
+                ObservePortrait(terminal);
                 _worldStatus.Hide();
                 _send.Disabled = true; _input.Editable = false;
             }
