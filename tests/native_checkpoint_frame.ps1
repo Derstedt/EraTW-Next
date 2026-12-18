@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,36 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'TimedWait') {
+    $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)
+    $capture = $consoleType.GetMethod('NextCaptureCheckpointWait', $flags)
+    if ($null -eq $capture) { throw 'Native remaining-wait capture is not implemented.' }
+    # Use the real console fields and timer without creating a window or running a timer tick.
+    $console = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($consoleType)
+    $stateField = $consoleType.GetField('state', $flags)
+    $stateField.SetValue($console, [Enum]::Parse($stateField.FieldType, 'WaitInput'))
+    $request = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameProc.InputRequest', $true))
+    $request.InputType = 'IntValue'
+    $request.Timelimit = 2000L
+    $consoleType.GetField('inputReq', $flags).SetValue($console, $request)
+    $timer = [Activator]::CreateInstance($assembly.GetType('uEmuera.Forms.Timer', $true))
+    try {
+        $timer.Enabled = $true
+        $consoleType.GetField('timer', $flags).SetValue($console, $timer)
+        $consoleType.GetField('timerID', $flags).SetValue($console, $request.ID)
+        $consoleType.GetField('timer_startTime', $flags).SetValue($console, 1000L)
+        $consoleType.GetField('timer_endTime', $flags).SetValue($console, 3000L)
+        $saved = $capture.Invoke($console, [object[]]@([uint32]2200))
+        $expired = $capture.Invoke($console, [object[]]@([uint32]3000))
+        if ($null -eq $saved -or $saved.Timelimit -ne 800 -or $null -ne $expired -or $request.Timelimit -ne 2000) {
+            throw 'Timed wait did not preserve only the remaining time or captured an expired wait.'
+        }
+        'PASS: native active wait captures remaining time without advancing an expired wait.'
+    } finally {
+        $timer.Dispose()
+    }
+    return
+}
 if ($Case -eq 'IntegerWorld') {
     $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeIntegerWorld')
     if ($null -eq $checkpointType) { throw 'Native integer world checkpoint is not implemented.' }
