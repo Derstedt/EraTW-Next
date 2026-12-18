@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run the real native Godot host, not the synthetic diagnostic app.
+"""Launch the pinned native Godot host, or the explicitly requested synthetic demo.
 
 Pass a dedicated checkout of the pinned gEmuera source and a trusted game
 directory. No private content is downloaded or uploaded by this command.
@@ -17,18 +17,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--upstream", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout.")
+    source.add_argument("--demo", action="store_true", help="Use the original synthetic player, not ERB.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     args = parser.parse_args()
+    if args.demo and any((args.game, args.control, args.watch)):
+        parser.error("--demo does not accept native game, observation or control options.")
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
     dotnet = shutil.which("dotnet")
     if godot is None or dotnet is None:
         parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
+    if args.demo:
+        project = ROOT / "apps" / "player"
+        subprocess.run([dotnet, "build", "EraTW.Next.Player.csproj", "-c", "Debug"], cwd=project, check=True)
+        subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
+                       cwd=project, check=True)
+        return subprocess.call([godot, "--path", str(project)], cwd=project)
     project = args.upstream.resolve(strict=True)
     if args.game is not None:
         game = args.game.resolve(strict=True)

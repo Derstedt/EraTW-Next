@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../packages/runtime/EraTW.Next.Runtime.csproj" />
+    <Compile Include="../../apps/player/SyntheticRuntime.cs" Link="SyntheticRuntime.cs" />
   </ItemGroup>
 </Project>

@@ -17,6 +17,7 @@ internal static class Program
             ("ordered_lossless_output", OrderedOutput),
             ("bounded_backpressure", Backpressure),
             ("cancel_full_queue", CancelFullQueue),
+            ("lantern_branches_are_distinct_and_once_only", LanternBranches),
             ("duplicate_click_one_effect", DuplicateClicks),
             ("choice_id_maps_engine_value", ChoiceMapping),
             ("invalid_input_keeps_request", InvalidInput),
@@ -38,6 +39,11 @@ internal static class Program
             ("large_menu_is_not_rejected_by_text_budget", LargeMenu),
             ("long_speaker_preserved_across_fragments", LongSpeaker)
         };
+        if (args.Length > 0)
+        {
+            cases = cases.Where(test => args.Contains("--only=" + test.Name, StringComparer.Ordinal)).ToArray();
+            if (cases.Length == 0) return 2;
+        }
         var results = new List<object>();
         int failures = 0;
         foreach (var test in cases)
@@ -131,6 +137,29 @@ internal static class Program
         await filled.Task.WaitAsync(Deadline);
         Check(await session.StopAsync(Deadline));
         await Exit(session, ExitKind.Cancelled);
+    }
+
+    private static async Task LanternBranches()
+    {
+        Guid prior = Guid.Empty, priorRequest = Guid.Empty;
+        foreach (var (choice, minutes) in new[] { ("t05.walk", 10), ("t05.listen", 5) })
+        {
+            var session = new RuntimeSession(new EraTW.Next.Demo.SyntheticRuntime { RiversideLantern = true });
+            var request = await Request(session);
+            if (prior != Guid.Empty)
+                Check(session.Submit(new(prior, priorRequest, choice)) == SubmitStatus.WrongSession);
+            Check(session.Submit(new(session.Id, request.RequestId, choice)) == SubmitStatus.Accepted);
+            Check(session.Submit(new(session.Id, request.RequestId, choice)) != SubmitStatus.Accepted);
+            var settlement = new List<string>();
+            await foreach (var frame in session.Frames.ReadAllAsync())
+                if (frame.Output is TextOutput text && text.Text.StartsWith("\u5df2\u6267\u884c", StringComparison.Ordinal))
+                    settlement.Add(text.Text);
+            await Exit(session, ExitKind.Completed);
+            Check(settlement.Count == 1 && settlement[0].Contains($" {minutes} ", StringComparison.Ordinal),
+                "Expected exactly one settlement with this branch's elapsed minutes.");
+            prior = session.Id;
+            priorRequest = request.RequestId;
+        }
     }
 
     private static async Task DuplicateClicks()

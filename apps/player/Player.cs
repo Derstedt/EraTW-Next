@@ -10,6 +10,9 @@ public partial class Player : Control
     private RichTextLabel _text = null!;
     private LineEdit _input = null!;
     private Button _start = null!, _stop = null!, _submit = null!;
+    private Button _lantern = null!;
+    private ColorRect _backdrop = null!, _portrait = null!;
+    private (Color? Sky, Color? Keeper) _lanternPalette = (new Color("152948"), Colors.LightGray);
     private VBoxContainer _choices = null!;
     private InputOutput? _request;
     private readonly List<Button> _choiceButtons = new();
@@ -27,6 +30,9 @@ public partial class Player : Control
 
     public override void _Ready()
     {
+        _backdrop = new ColorRect { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        AddChild(_backdrop);
+        _backdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var margin = new MarginContainer();
         margin.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         foreach (var side in new[] { "left", "right", "top", "bottom" })
@@ -38,7 +44,11 @@ public partial class Player : Control
         _status = new Label { Text = "待启动。此窗口不能作为画蛇又添足兼容证明。" };
         _scene = new Label { Text = "场景：—" };
         column.AddChild(_status);
-        column.AddChild(_scene);
+        var sceneRow = new HBoxContainer();
+        column.AddChild(sceneRow);
+        _portrait = new ColorRect { Visible = false, CustomMinimumSize = new Vector2(28, 28) };
+        sceneRow.AddChild(_portrait);
+        sceneRow.AddChild(_scene);
         _text = new RichTextLabel
         {
             BbcodeEnabled = false, ScrollFollowing = true,
@@ -81,10 +91,12 @@ public partial class Player : Control
         var controls = new HBoxContainer();
         column.AddChild(controls);
         _start = new Button { Text = "启动合成场景" };
+        _lantern = new Button { Text = "河堤灯亭（合成）" };
         _stop = new Button { Text = "停止", Disabled = true };
         _start.Pressed += Start;
+        _lantern.Pressed += () => StartDriver(new SyntheticRuntime { RiversideLantern = true });
         _stop.Pressed += Stop;
-        controls.AddChild(_start); controls.AddChild(_stop);
+        controls.AddChild(_start); controls.AddChild(_lantern); controls.AddChild(_stop);
         GetTree().AutoAcceptQuit = false;
         if (OS.GetCmdlineUserArgs().Contains("--self-test"))
             _ = RunSmokeTestsAsync();
@@ -100,7 +112,11 @@ public partial class Player : Control
             _sequence = 0; _request = null; _offset = 0; _terminalShown = false;
             _visibleBlocks.Clear(); _partial.Clear(); _archivedFromView = 0;
             _partialOmitted = 0; _visibleCharacters = 0;
-            _text.Clear(); _status.Text = $"合成会话 {_session.Id}"; _start.Disabled = true;
+            _backdrop.Visible = _portrait.Visible = false;
+            _scene.Text = "场景：—";
+            _input.Clear();
+            _text.Clear(); _status.Text = $"合成会话 {_session.Id}";
+            _start.Disabled = _lantern.Disabled = true;
             _stop.Disabled = false; RenderPrompt();
         }
         catch (Exception error) { _status.Text = error.Message; }
@@ -143,7 +159,18 @@ public partial class Player : Control
                     }
                     break;
                 case SceneOutput scene:
-                    _scene.Text = $"场景：{scene.SceneId} · {scene.Speaker} · {scene.Expression}";
+                    if (scene.SceneId == SyntheticRuntime.LanternScene)
+                    {
+                        var (sky, keeper) = _lanternPalette;
+                        _backdrop.Color = sky ?? Colors.Black;
+                        _backdrop.Visible = true;
+                        _portrait.Visible = keeper.HasValue;
+                        if (keeper is { } color) _portrait.Color = color;
+                        _scene.Text = $"场景：傍晚·河堤灯亭 · {scene.Speaker}" +
+                            (sky is null ? " [灯亭背景缺失，改用纯色]" : "") +
+                            (keeper is null ? " [值亭人占位缺失，保留姓名]" : "");
+                    }
+                    else _scene.Text = $"场景：{scene.SceneId} · {scene.Speaker} · {scene.Expression}";
                     break;
                 case InputOutput request:
                     _request = request; _offset = 0; RenderPrompt();
@@ -159,7 +186,7 @@ public partial class Player : Control
             var result = session.Completion.GetAwaiter().GetResult();
             _terminalShown = true; _request = null; RenderPrompt();
             _status.Text = $"{result.Kind}: {result.Error?.Message}";
-            _start.Disabled = false; _stop.Disabled = true;
+            _start.Disabled = _lantern.Disabled = false; _stop.Disabled = true;
         }
     }
 
