@@ -8,7 +8,7 @@ namespace EraTW.Next.GEmuera;
 
 // A private local map annotates native options; it never offers new options or performs movement.
 internal sealed record LocalRoute(long Area, long Room, string SourceFile, int SourceLine,
-    string Function, string Value, long ToArea, long ToRoom);
+    string Function, string Value, string Label, long ToArea, long ToRoom);
 
 internal sealed class LocalRoutes(LocalRoute[] routes)
 {
@@ -19,7 +19,7 @@ internal sealed class LocalRoutes(LocalRoute[] routes)
         var rows = JsonSerializer.Deserialize<LocalRoute[]>(input) ?? throw new InvalidDataException("Expected route entries.");
         if (rows.Any(r => r is null || r.Area < 0 || r.Room < 0 || r.ToArea < 0 || r.ToRoom < 0 ||
             r.SourceLine <= 0 || string.IsNullOrEmpty(r.SourceFile) ||
-            string.IsNullOrEmpty(r.Function) || string.IsNullOrEmpty(r.Value)))
+            string.IsNullOrEmpty(r.Function) || string.IsNullOrEmpty(r.Value) || string.IsNullOrWhiteSpace(r.Label)))
             throw new InvalidDataException("Every route needs exact origin, wait, input and destination.");
         return new(rows);
     }
@@ -37,7 +37,8 @@ internal sealed class LocalRoutes(LocalRoute[] routes)
         foreach (var route in routes)
         {
             if (route.Area != area || route.Room != room || route.SourceLine != frame.SourceLine ||
-                route.SourceFile != frame.SourceFile || route.Function != frame.FunctionName || route.Value != choice.Value)
+                route.SourceFile != frame.SourceFile || route.Function != frame.FunctionName ||
+                route.Value != choice.Value || route.Label != choice.Label)
                 continue;
             if (match is not null) return null;
             match = route;

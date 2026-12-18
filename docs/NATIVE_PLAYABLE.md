@@ -139,7 +139,7 @@ python tools/ci/native_control.py .local/gemuera
 
 ## 私有地图与演出配置
 
-- `--route-map 路径` 需要 `--watch` 提供原生观测键 `area`、`room`。映射是 JSON 数组，每项含 `Area`、`Room`、`SourceFile`、`SourceLine`、`Function`、`Value`、`ToArea`、`ToRoom`。按实际 `observe` 返回的源文件拼写、原生等待位置和选项值填写。它只标注本来就有的唯一按钮；费用、拒绝、相遇和到达由原 VM 决定。
+- `--route-map 路径` 需要 `--watch` 提供原生观测键 `area`、`room`。映射是 JSON 数组，每项含 `Area`、`Room`、`SourceFile`、`SourceLine`、`Function`、`Value`、`Label`、`ToArea`、`ToRoom`。按实际 `observe` 返回的源文件拼写、原生等待位置和选项值填写。它只标注本来就有的唯一按钮；费用、拒绝、相遇和到达由原 VM 决定。
 - `--stage-score 路径` 读取本地 JSON：`Lines` 逐项提供 `Source`（`File`、`Line`、`Function`）及 `Text`；`Cues` 的 `Line` 是上述行的 1 起始序号，另需 `Track`、`StartMs`、`DurationMs`。字幕用 `Subtitle`；`Music`、`Ambience`、`Effect`、`Voice` 可引用同目录的本地 `.ogg`。源行与文字不匹配、等待已推进或没有音频设备，不应阻塞原生输入；回看只显示字幕，不重放游戏或默认播放声音。
 - 原生成功加载后，观测帧的 `LoadEpoch` 变化并报告 `LastLoadedSlot`；旧意图不得恢复。它不证明 W2 真实分支对照通过，也不声称传统存档能够直接恢复到任意等待点。
 

@@ -50,7 +50,8 @@ try
             new("area", "A", [0], true, 2L, null), new("room", "R", [0], true, 4L, null)
         ]) };
         var choice = frame.Choices[0];
-        var route = new LocalRoute(2, 4, frame.SourceFile, frame.SourceLine, frame.FunctionName, choice.Value, 3, 4);
+        var route = new LocalRoute(2, 4, frame.SourceFile, frame.SourceLine, frame.FunctionName,
+            choice.Value, choice.Label, 3, 4);
         string file = Path.Combine(root, "routes.json");
         File.WriteAllText(file, JsonSerializer.Serialize(new[] { route }));
         var routes = LocalRoutes.Load(file);
@@ -59,6 +60,9 @@ try
             new("area", "A", [0], true, 9L, null), new("room", "R", [0], true, 4L, null)
         ]) };
         Check(routes.Match(wrongArea, choice) is null, "Same room number elsewhere matched.");
+        var reused = choice with { Label = "Inspect" };
+        Check(routes.Match(frame with { Choices = [reused] }, reused) is null,
+            "An input value reused by another branch inherited the destination.");
         Check(routes.Match(frame with { Choices = [choice, new NativeChoice("Other", choice.Value)] }, choice) is null,
             "An ambiguous native input was relabelled as a route.");
     });
