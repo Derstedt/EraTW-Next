@@ -15,8 +15,10 @@ public partial class NextWorkbench
     private bool _stageMuted;
     private Label? _stageSubtitle;
     private Button? _stageSkip;
+    private TextureRect? _stagePose;
     private readonly Queue<NativeEvent> _stageTail = new();
     private readonly HashSet<string> _stageAvailable = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Texture2D> _stagePoses = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AudioStream> _stageAudio = new(StringComparer.Ordinal);
     private readonly Dictionary<StageTrack, (int Start, string Asset, AudioStreamPlayer Player)> _stagePlaying = new();
 
@@ -43,6 +45,18 @@ public partial class NextWorkbench
                 _stageAudio.Add(cue.Asset, stream);
                 _stageAvailable.Add(cue.Asset);
             }
+            foreach (var cue in _stageScore.Cues.Where(c => c.Track == StageTrack.Pose).DistinctBy(c => c.Asset))
+            {
+                if (string.IsNullOrEmpty(cue.Asset) || Path.GetFileName(cue.Asset) != cue.Asset ||
+                    !cue.Asset.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
+                var asset = Path.Combine(folder, cue.Asset);
+                var info = new FileInfo(asset);
+                if (!info.Exists || info.Length is < 33 or > 2 * 1024 * 1024) continue;
+                using var image = Image.LoadFromFile(asset);
+                if (image is null || image.IsEmpty()) continue;
+                _stagePoses.Add(cue.Asset, ImageTexture.CreateFromImage(image));
+                _stageAvailable.Add(cue.Asset);
+            }
         }
         catch (Exception failure) when (failure is IOException or InvalidDataException
             or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
@@ -58,6 +72,13 @@ public partial class NextWorkbench
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _stageSkip.Pressed += () => RenderStage(skip: true);
         mute.Toggled += pressed => { _stageMuted = pressed; RenderStage(); };
+        _stagePose = new TextureRect
+        {
+            Visible = false, CustomMinimumSize = new Vector2(0, 96),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore
+        };
+        column.AddChild(_stagePose);
         row.AddChild(_stageSubtitle);
         row.AddChild(_stageSkip);
         row.AddChild(mute);
@@ -98,6 +119,13 @@ public partial class NextWorkbench
             new StageMix(Device: AudioServer.GetOutputDevice() != "Dummy", Muted: _stageMuted), skip);
         _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
         _stageSkip.Disabled = view.AtEnd;
+        if (_stagePose is { } display)
+        {
+            var pose = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Pose)?.Value;
+            var texture = pose is not null && _stagePoses.TryGetValue(pose, out var active) ? active : null;
+            if (display.Texture != texture) display.Texture = texture;
+            display.Visible = texture is not null;
+        }
         foreach (var track in _stagePlaying.Keys.ToArray())
             if (!view.Samples.Any(s => s.Track == track && s.StartMs == _stagePlaying[track].Start
                                        && s.Value == _stagePlaying[track].Asset))
@@ -137,6 +165,7 @@ public partial class NextWorkbench
         _stageTail.Clear();
         foreach (var track in _stagePlaying.Keys.ToArray()) StopStageTrack(track);
         if (_stageSubtitle is not null) _stageSubtitle.Text = "";
+        if (_stagePose is not null) { _stagePose.Texture = null; _stagePose.Hide(); }
         if (_stageSkip is not null) _stageSkip.Disabled = true;
     }
 

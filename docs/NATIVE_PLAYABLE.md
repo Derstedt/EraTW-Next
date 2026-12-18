@@ -144,3 +144,5 @@ python tools/ci/native_control.py .local/gemuera
 - 原生成功加载后，观测帧的 `LoadEpoch` 变化并报告 `LastLoadedSlot`；旧意图不得恢复。它不证明 W2 真实分支对照通过，也不声称传统存档能够直接恢复到任意等待点。
 
 W2 本机离线核对：将存档时、同分支推进后、实际读档后的三个原生 `observe` JSON 留在私人目录。运行 `python -m tools.compat.w2_restore saved.json later.json restored.json --slot 2 --field day --field time`；字段按本地观察配置选择。这只核对已声明字段、实际读档代次和等待位置，不验证未观察状态或兼容性；命令本身不会启动游戏。
+
+演出谱的 `Pose` 可使用同目录 PNG 作为临时姿态层。等待推进或动作素材缺失时隐藏；它不会替换工作台的常驻角色资产，也不会从该图片推断剧情或镜头规则。
