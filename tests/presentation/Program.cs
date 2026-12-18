@@ -44,6 +44,24 @@ try
         Check(NativeStatus.Describe(f with { Ended = true }) == "", "Ended status was displayed.");
         Check(NativeStatus.Describe(f with { World = null }) == "", "Missing world was displayed.");
     });
+    Test("local_route_matches_only_exact_observed_native_option", () =>
+    {
+        var frame = ChoiceFrame() with { World = new NativeWorld(null, [
+            new("area", "A", [0], true, 2L, null), new("room", "R", [0], true, 4L, null)
+        ]) };
+        var choice = frame.Choices[0];
+        var route = new LocalRoute(2, 4, frame.SourceFile, frame.SourceLine, frame.FunctionName, choice.Value, 3, 4);
+        string file = Path.Combine(root, "routes.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(new[] { route }));
+        var routes = LocalRoutes.Load(file);
+        Check(routes.Match(frame, choice) == route, "An exact native exit was not labelled.");
+        var wrongArea = frame with { World = new NativeWorld(null, [
+            new("area", "A", [0], true, 9L, null), new("room", "R", [0], true, 4L, null)
+        ]) };
+        Check(routes.Match(wrongArea, choice) is null, "Same room number elsewhere matched.");
+        Check(routes.Match(frame with { Choices = [choice, new NativeChoice("Other", choice.Value)] }, choice) is null,
+            "An ambiguous native input was relabelled as a route.");
+    });
     Test("native_status_location_transition", () =>
     {
         NativeWorld Place(long area) => new(null, [

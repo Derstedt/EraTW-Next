@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit source-bound NPC input points (JSON); requires --control and --watch.")
+    parser.add_argument("--route-map", type=Path, help="Optional local route metadata; requires --watch.")
     parser.add_argument("--background-map", type=Path, help="Optional local background-map.json exported by tools.content.backdrops.")
     parser.add_argument("--portrait", type=Path, help="Optional local sprites.json exported by tools.content.sprites.")
     parser.add_argument("--portrait-target", type=int, help="Exact nonnegative observed target for the exported portrait.")
@@ -33,11 +34,14 @@ def main() -> int:
     parser.add_argument("--trace-function", action="append", default=[], help="Exact native function label to record locally; repeat as needed.")
     args = parser.parse_args()
     if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map, args.portrait,
-                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function)):
+                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function, args.route_map)):
         parser.error("--demo does not accept native game, observation or control options.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
+    if args.route_map is not None and args.watch is None:
+        parser.error("--route-map requires --watch.")
     points = args.npc_points.resolve(strict=True) if args.npc_points is not None else None
+    routes = args.route_map.resolve(strict=True) if args.route_map is not None else None
     background = args.background_map.resolve(strict=True) if args.background_map is not None else None
     portrait = (args.portrait is not None, args.portrait_target is not None, args.portrait_layers is not None)
     if any(portrait) and (not all(portrait) or args.portrait_target < 0):
@@ -75,6 +79,8 @@ def main() -> int:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
+    if routes is not None:
+        options.append("--next-route-map=" + str(routes))
     if background is not None:
         options.append("--next-background-map=" + str(background))
     if all(portrait):

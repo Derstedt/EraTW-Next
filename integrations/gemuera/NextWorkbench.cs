@@ -20,6 +20,7 @@ public partial class NextWorkbench : Control
     private LineEdit _input = null!;
     private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
+    private LocalRoutes? _localRoutes;
     private NativeControl? _control;
     private bool _controlFailureShown, _playerCanSubmit;
     private PresentationJournal? _stream;
@@ -55,6 +56,14 @@ public partial class NextWorkbench : Control
                 GD.PushError("Invalid read-only observation profile: " + failure.Message);
                 GetTree().Quit(2); return;
             }
+        }
+        const string routePrefix = "--next-route-map=";
+        var routeArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(routePrefix, StringComparison.Ordinal));
+        if (routeArg is not null)
+        {
+            try { _localRoutes = LocalRoutes.Load(routeArg[routePrefix.Length..]); }
+            catch (Exception routeError) when (routeError is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { GD.PushWarning("Local route map not loaded: " + routeError.Message); }
         }
         const string tracePrefix = "--next-trace-function=";
         NativeCallTrace.Configure(OS.GetCmdlineUserArgs()
@@ -366,7 +375,10 @@ public partial class NextWorkbench : Control
             bool present = frame is not null && index < frame.Choices.Length;
             button.Visible = present;
             if (!present) continue;
-            button.Text = frame!.Choices[index].Label;
+            var choice = frame!.Choices[index];
+            button.Text = _localRoutes?.Match(frame, choice) is { } route
+                ? string.Create(CultureInfo.InvariantCulture, $"{choice.Label}  \u2192 {route.ToArea}/{route.ToRoom}")
+                : choice.Label;
             button.Disabled = !_playerCanSubmit || _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
