@@ -6,6 +6,9 @@ public partial class NextWorkbench
     private static readonly int[] ReadingSizes = [18, 22, 26, 30, 36];
     private static readonly int[] ReadingSpacings = [0, 4, 8];
     private static readonly int[] ReadingGutters = [4, 12, 24];
+    private static readonly int[] ReadingThemes = [0, 1, 2];
+    private int _readingTheme;
+    private OptionButton _themePicker = null!;
     private int _readingPoints = 18, _readingSpacing = 4, _readingGutter = 12;
     private Button _readingSize = null!;
     private ConfirmationDialog _readingDialog = null!;
@@ -25,6 +28,12 @@ public partial class NextWorkbench
         _readingPicker = AddReadingPicker(controls, "字号", ReadingSizes);
         _spacingPicker = AddReadingPicker(controls, "行距", ReadingSpacings);
         _gutterPicker = AddReadingPicker(controls, "页边距", ReadingGutters);
+        _themePicker = new OptionButton { AccessibilityName = "\u9605\u8bfb\u4e3b\u9898" };
+        _themePicker.AddItem("\u539f\u751f\u9605\u8bfb", 0);
+        _themePicker.AddItem("\u7eb8\u9875", 1);
+        _themePicker.AddItem("\u9ad8\u5bf9\u6bd4", 2);
+        controls.AddChild(_themePicker);
+        _themePicker.ItemSelected += _ => ShowReadingSizePreview();
         _previewMargins = new MarginContainer();
         controls.AddChild(_previewMargins);
         _readingSample = new RichTextLabel
@@ -41,14 +50,16 @@ public partial class NextWorkbench
             _readingPoints = ReadLayoutValue(settings, "points", ReadingSizes, _readingPoints);
             _readingSpacing = ReadLayoutValue(settings, "spacing", ReadingSpacings, _readingSpacing);
             _readingGutter = ReadLayoutValue(settings, "gutter", ReadingGutters, _readingGutter);
+            _readingTheme = ReadLayoutValue(settings, "theme", ReadingThemes, _readingTheme);
         }
         _readingDialog.Confirmed += () =>
         {
-            ApplyReadingLayout(_readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId());
+            ApplyReadingLayout(_readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(),
+                _gutterPicker.GetSelectedId(), _themePicker.GetSelectedId());
             WriteReadingValues(settings);
             if (settings.Save(path) != Error.Ok) GD.PushWarning("Reading settings could not be saved.");
         };
-        ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter);
+        ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter, _readingTheme);
         var exchange = new HBoxContainer();
         controls.AddChild(exchange);
         AddReadingFileAction(exchange, "导入预览", FileDialog.FileModeEnum.OpenFile, file =>
@@ -61,6 +72,7 @@ public partial class NextWorkbench
                 ReadLayoutValue(imported, "spacing", ReadingSpacings, _readingSpacing)));
             _gutterPicker.Select(System.Array.IndexOf(ReadingGutters,
                 ReadLayoutValue(imported, "gutter", ReadingGutters, _readingGutter)));
+            _themePicker.Select(ReadLayoutValue(imported, "theme", ReadingThemes, _readingTheme));
             ShowReadingSizePreview();
         });
         AddReadingFileAction(exchange, "导出布局", FileDialog.FileModeEnum.SaveFile, file =>
@@ -76,6 +88,7 @@ public partial class NextWorkbench
         output.SetValue("reading", "points", _readingPoints);
         output.SetValue("reading", "spacing", _readingSpacing);
         output.SetValue("reading", "gutter", _readingGutter);
+        output.SetValue("reading", "theme", _readingTheme);
     }
 
     private void AddReadingFileAction(HBoxContainer row, string label, FileDialog.FileModeEnum mode,
@@ -121,6 +134,7 @@ public partial class NextWorkbench
         _readingPicker.Select(System.Array.IndexOf(ReadingSizes, _readingPoints));
         _spacingPicker.Select(System.Array.IndexOf(ReadingSpacings, _readingSpacing));
         _gutterPicker.Select(System.Array.IndexOf(ReadingGutters, _readingGutter));
+        _themePicker.Select(_readingTheme);
         ShowReadingSizePreview();
         _readingDialog.PopupCentered();
     }
@@ -128,17 +142,38 @@ public partial class NextWorkbench
     private void ShowReadingSizePreview()
     {
         SetReadingText(_readingSample, _readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId());
+        SetReadingTheme(_readingSample, _themePicker.GetSelectedId());
         SetReadingMargins(_previewMargins, _gutterPicker.GetSelectedId());
     }
 
-    private void ApplyReadingLayout(int points, int spacing, int gutter)
+    private void ApplyReadingLayout(int points, int spacing, int gutter, int theme)
     {
-        (_readingPoints, _readingSpacing, _readingGutter) = (points, spacing, gutter);
+        (_readingPoints, _readingSpacing, _readingGutter, _readingTheme) = (points, spacing, gutter, theme);
+        SetReadingTheme(_transcript, theme);
+        SetReadingTheme(_historyText, theme);
         SetReadingText(_transcript, points, spacing);
         SetReadingText(_historyText, points, spacing);
         SetReadingMargins(_readingMargins, gutter);
         foreach (var choice in _choiceButtons)
             choice.AddThemeFontSizeOverride("font_size", points);
+    }
+
+    private static void SetReadingTheme(RichTextLabel label, int theme)
+    {
+        if (theme == 0)
+        {
+            label.RemoveThemeStyleboxOverride("normal");
+            label.RemoveThemeColorOverride("default_color");
+            return;
+        }
+        var paper = theme == 1;
+        label.AddThemeStyleboxOverride("normal", new StyleBoxFlat
+        {
+            BgColor = paper ? new Color("F5EAD0") : Colors.Black,
+            ContentMarginLeft = 8, ContentMarginRight = 8,
+            ContentMarginTop = 6, ContentMarginBottom = 6
+        });
+        label.AddThemeColorOverride("default_color", paper ? new Color("261B11") : Colors.White);
     }
 
     private static void SetReadingText(RichTextLabel label, int points, int spacing)
