@@ -38,6 +38,9 @@ def compare_restore(saved, later, restored, *, slot, keys):
     if (not saved.get("SourceFile") or type(saved.get("SourceLine")) is not int or saved["SourceLine"] <= 0
             or any(saved.get(key) != restored.get(key) for key in anchor)):
         raise ValueError("The saved and restored waits do not match.")
+    original_path, restored_path = saved.get("WaitCallPath"), restored.get("WaitCallPath")
+    if (original_path is not None or restored_path is not None) and original_path != restored_path:
+        raise ValueError("The saved and restored native call paths do not match.")
     initial, future, recovered = (_state(frame, keys) for frame in (saved, later, restored))
     if any(initial[key][:2] != future[key][:2] for key in keys):
         raise ValueError("The later observation uses a different watch mapping.")
@@ -46,7 +49,8 @@ def compare_restore(saved, later, restored, *, slot, keys):
         raise ValueError("No declared field distinguishes the future branch from the save.")
     mismatched = [key for key in keys if initial[key] != recovered[key]]
     return {"scope": "observed-native-fields-and-wait-only", "passed": not mismatched,
-            "changed_in_future": diverged, "mismatched_after_load": mismatched, "cold": not same_session}
+            "changed_in_future": diverged, "mismatched_after_load": mismatched, "cold": not same_session,
+            "call_path_compared": bool(original_path)}
 
 
 def main():

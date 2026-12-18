@@ -58,12 +58,17 @@ internal sealed partial class EmueraConsole
                 choices.Add(new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value));
             }
         }
-        var code = GlobalStatic.Process?.State?.CurrentLine;
+        var process = GlobalStatic.Process?.State;
+        var code = process?.CurrentLine;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
             code?.ParentLabelLine?.LabelName ?? "",
             Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
-            World: NativeObservation.Capture()) { ButtonGeneration = LastButtonGeneration };
+            World: NativeObservation.Capture())
+        {
+            ButtonGeneration = LastButtonGeneration,
+            WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null
+        };
     }
 }

@@ -183,9 +183,30 @@ def patch_call_trace(text: str) -> str:
     text = replace_once(text, "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));",
         "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));\n"
         "                    EraTW.Next.GEmuera.NativeCallTrace.Record(called, false, functionList.Count);")
-    return replace_once(text, "currentLine = functionList[functionList.Count - 1].ReturnAddress;",
+    text = replace_once(text, "currentLine = functionList[functionList.Count - 1].ReturnAddress;",
         "EraTW.Next.GEmuera.NativeCallTrace.Record(functionList[functionList.Count - 1], true, functionList.Count);\n"
         "            currentLine = functionList[functionList.Count - 1].ReturnAddress;")
+
+
+    return replace_once(text, "public LogicalLine ErrorLine", """// Diagnostic only: no locals, references, stack reconstruction or save writes.
+        internal EraTW.Next.GEmuera.NativeCallSite[] CaptureNextWaitCallPath()
+        {
+            var result = new EraTW.Next.GEmuera.NativeCallSite[functionList.Count];
+            for (int i = 0; i < functionList.Count; i++)
+            {
+                var call = functionList[i];
+                var label = call.CurrentLabel;
+                var ret = call.ReturnAddress;
+                result[i] = new EraTW.Next.GEmuera.NativeCallSite(
+                    new EraTW.Next.GEmuera.NativeSource(label?.Position?.Filename ?? "",
+                        label?.Position?.LineNo ?? 0, label?.LabelName ?? ""),
+                    ret == null ? null : new EraTW.Next.GEmuera.NativeSource(ret.Position?.Filename ?? "",
+                        ret.Position?.LineNo ?? 0, ret.ParentLabelLine?.LabelName ?? ""));
+            }
+            return result;
+        }
+
+        public LogicalLine ErrorLine""")
 
 
 def fixture_image() -> bytes:

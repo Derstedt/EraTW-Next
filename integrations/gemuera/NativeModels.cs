@@ -14,11 +14,14 @@ internal sealed record NativeFrame(
 {
     public long ButtonGeneration { get; init; }
     public long LoadEpoch { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NativeCallSite[]? WaitCallPath { get; init; }
     public int? LastLoadedSlot { get; init; }
     public NativeInputActor InputActor { get; init; } = new("player");
     public NativeInputAccess? InputControl { get; init; }
 }
 internal sealed record NativeSource(string File, int Line, string Function);
+internal sealed record NativeCallSite(NativeSource Callee, NativeSource? ReturnSite);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
     NativeSource? Source = null, NativeFrame? State = null);

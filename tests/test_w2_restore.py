@@ -29,6 +29,17 @@ class W2RestoreTests(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertEqual(["day"], report["mismatched_after_load"])
 
+    def test_same_visible_wait_from_another_native_caller_is_inconclusive(self):
+        site = {"File": "SCENE.ERB", "Line": 5, "Function": "ROOM"}
+        origin = {"File": "TOP.ERB", "Line": 14, "Function": "ROUTE"}
+        self.saved["WaitCallPath"] = [{"Callee": site, "ReturnSite": origin}]
+        restored = frame("b", 1, 7, epoch=1, slot=2)
+        restored["WaitCallPath"] = [{"Callee": site, "ReturnSite": {**origin, "Line": 21}}]
+        with self.assertRaisesRegex(ValueError, "call paths do not match"):
+            self.run_case(restored)
+        restored["WaitCallPath"] = self.saved["WaitCallPath"]
+        self.assertTrue(self.run_case(restored)["call_path_compared"])
+
     def test_correct_values_at_another_wait_are_inconclusive(self):
         with self.assertRaisesRegex(ValueError, "waits do not match"):
             self.run_case({**frame("b", 1, 7, epoch=1, slot=2), "SourceLine": 11})
