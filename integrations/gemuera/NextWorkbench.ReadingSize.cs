@@ -45,12 +45,52 @@ public partial class NextWorkbench
         _readingDialog.Confirmed += () =>
         {
             ApplyReadingLayout(_readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId());
-            settings.SetValue("reading", "points", _readingPoints);
-            settings.SetValue("reading", "spacing", _readingSpacing);
-            settings.SetValue("reading", "gutter", _readingGutter);
+            WriteReadingValues(settings);
             if (settings.Save(path) != Error.Ok) GD.PushWarning("Reading settings could not be saved.");
         };
         ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter);
+        var exchange = new HBoxContainer();
+        controls.AddChild(exchange);
+        AddReadingFileAction(exchange, "导入预览", FileDialog.FileModeEnum.OpenFile, file =>
+        {
+            var imported = new ConfigFile();
+            if (imported.Load(file) != Error.Ok) { GD.PushWarning("Reading layout could not be imported."); return; }
+            _readingPicker.Select(System.Array.IndexOf(ReadingSizes,
+                ReadLayoutValue(imported, "points", ReadingSizes, _readingPoints)));
+            _spacingPicker.Select(System.Array.IndexOf(ReadingSpacings,
+                ReadLayoutValue(imported, "spacing", ReadingSpacings, _readingSpacing)));
+            _gutterPicker.Select(System.Array.IndexOf(ReadingGutters,
+                ReadLayoutValue(imported, "gutter", ReadingGutters, _readingGutter)));
+            ShowReadingSizePreview();
+        });
+        AddReadingFileAction(exchange, "导出布局", FileDialog.FileModeEnum.SaveFile, file =>
+        {
+            var exported = new ConfigFile();
+            WriteReadingValues(exported);
+            if (exported.Save(file) != Error.Ok) GD.PushWarning("Reading layout could not be exported.");
+        });
+    }
+
+    private void WriteReadingValues(ConfigFile output)
+    {
+        output.SetValue("reading", "points", _readingPoints);
+        output.SetValue("reading", "spacing", _readingSpacing);
+        output.SetValue("reading", "gutter", _readingGutter);
+    }
+
+    private void AddReadingFileAction(HBoxContainer row, string label, FileDialog.FileModeEnum mode,
+        System.Action<string> fileSelected)
+    {
+        var dialog = new FileDialog
+        {
+            Title = label, Access = FileDialog.AccessEnum.Filesystem, FileMode = mode,
+            Filters = ["*.cfg ; Reading layout"]
+        };
+        _readingDialog.AddChild(dialog);
+        dialog.FileSelected += fileSelected.Invoke;
+        var button = new Button { Text = label };
+        button.Pressed += () => dialog.PopupCenteredRatio(.7f);
+        row.AddChild(button);
     }
 
     private static int ReadLayoutValue(ConfigFile settings, string key, int[] choices, int fallback)
