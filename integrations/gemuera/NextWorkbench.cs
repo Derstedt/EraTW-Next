@@ -107,7 +107,9 @@ public partial class NextWorkbench : Control
         {
             BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
         };
-        column.AddChild(_transcript);
+        _readingMargins = new MarginContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+        _readingMargins.AddChild(_transcript);
+        column.AddChild(_readingMargins);
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
         column.AddChild(scroll);
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -144,8 +146,9 @@ public partial class NextWorkbench : Control
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
-        BuildReadingSize();
+
         BuildHistory();
+        BuildReadingSize();
         SetLegacy(false);
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
