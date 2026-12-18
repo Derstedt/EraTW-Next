@@ -498,6 +498,50 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(replies[1]["original"], ["原创中文与 🐉"])
         self.assertFalse(self.native.sent)
 
+    def test_authoring_and_play_share_the_final_call_across_processes(self):
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+        from tools.ai.budget import Limits, SharedBudget
+
+        endpoint, profile, provider = (self.folder / f"{s}.json" for s in ("endpoint", "profile", "provider"))
+        budget = SharedBudget(self.folder / "shared.sqlite", "original")
+        budget.configure(Limits(3600, 1, 65536, 64), expected_revision=0)
+        slot = replace(self.slot, bake=True, reuse_keys=("branch",))
+        profile.write_text(canonical({"namespace": "save-A", "slot": asdict(slot)}), encoding="utf-8")
+        request_arrived, release = threading.Event(), threading.Event()
+
+        def hold_response():
+            request_arrived.set()
+            release.wait(8)
+
+        with tcp_native(self.native, endpoint), http_reply(ProviderTests.reply("chat"),
+                                                          before=hold_response) as (url, captured):
+            provider.write_text(canonical({"endpoint": url, "model": "unit", "max_output_tokens": 64}), encoding="utf-8")
+            command = [sys.executable, "-m", "tools.ai", "serve", "--native-endpoint", str(endpoint),
+                       "--mode", "manual", "--network", "--database", str(self.database),
+                       "--profile", str(profile), "--provider", str(provider),
+                       "--budget-database", str(budget.path), "--budget-account", budget.account]
+
+            def run(operation):
+                result = subprocess.run(command, input=canonical({"operation": operation, "manual": True}) + "\n",
+                                        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)["status"]
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                jobs = {pool.submit(run, "bake"), pool.submit(run, "narrate")}
+                try:
+                    self.assertTrue(request_arrived.wait(6))
+                    done, pending = wait(jobs, timeout=5, return_when=FIRST_COMPLETED)
+                    self.assertEqual(len(pending), 1)
+                    self.assertEqual(next(iter(done)).result(), "shared_budget")
+                    self.assertEqual(len(captured), 1)
+                finally:
+                    release.set()
+                self.assertIn(next(iter(pending)).result(), ("draft", "generated"))
+            self.assertEqual(budget.status()["charged_or_reserved"]["calls"], 1)
+            self.assertEqual(len(captured), 1)
+            self.assertFalse(self.native.sent)
+
     def test_cli_persistent_budget_and_permissions_cannot_be_changed_in_requests(self):
         endpoint, profile, provider = (self.folder / f"{s}.json" for s in ("endpoint","profile","provider"))
         profile.write_text(canonical({"namespace": "save-A", "slot": asdict(self.slot)}), encoding="utf-8")
