@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,7 +9,7 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
-if ($Case -eq 'ProgramCounter') {
+if ($Case -ne 'Frame') {
     $addressType = $assembly.GetType('MinorShift.Emuera.GameProc.NativeProgramCounter')
     if ($null -eq $addressType) { throw 'Native program counter roundtrip is not implemented.' }
     $labelCtor = $labelType.GetConstructors()[0]
@@ -22,6 +22,46 @@ if ($Case -eq 'ProgramCounter') {
         $line.ParentLabelLine = $owner
         $owner.NextLine = $line
         return $owner
+    }
+    if ($Case -eq 'CallFrame') {
+        $callType = $assembly.GetType('MinorShift.Emuera.GameProc.CalledFunction', $true)
+        $captureCall = $callType.GetMethod('CaptureNextCall', $flags)
+        $restoreCall = $callType.GetMethod('RestoreNextCall', $flags)
+        if ($null -eq $captureCall -or $null -eq $restoreCall) { throw 'Native call frame restore is not implemented.' }
+        $dictionaryType = $assembly.GetType('MinorShift.Emuera.GameProc.LabelDictionary', $true)
+        $processType = $assembly.GetType('MinorShift.Emuera.GameProc.Process', $true)
+        function NewDispatch {
+            $dictionary = [Activator]::CreateInstance($dictionaryType)
+            # Supply the parsed event lists without booting the game/variable subsystem.
+            $field = $dictionaryType.GetField('eventLabelDic', $flags)
+            $groupType = $field.FieldType.GetGenericArguments()[1].GetElementType()
+            $groups = [Array]::CreateInstance($groupType, 4)
+            for ($i = 0; $i -lt $groups.Length; $i++) { $groups[$i] = [Activator]::CreateInstance($groupType) }
+            foreach ($row in 10, 20, 30) {
+                $handler = NewHandler 'ERB/event.erb' $row
+                $handler.IsEvent = $true
+                $dictionary.AddLabel($handler)
+                $groups[2].Add($handler)
+            }
+            $field.GetValue($dictionary).Add('EVENTCOMEND', $groups)
+            return $dictionary
+        }
+        $source = NewDispatch
+        $process = $processType.GetConstructors()[0].Invoke([object[]]@($null))
+        $processType.GetField('labelDic', $flags).SetValue($process, $source)
+        $call = $callType.GetMethod('CallEventFunction').Invoke($null, [object[]]@($process, 'EVENTCOMEND', $null))
+        $call.ShiftNext()
+        $call.VariadicArgCount = 7
+        $destination = NewDispatch
+        $copy = $restoreCall.Invoke($null, [object[]]@($destination, $captureCall.Invoke($call, $null)))
+        if ($null -eq $copy -or $copy.TopLabel.Position.LineNo -ne 10 -or
+            $copy.CurrentLabel.Position.LineNo -ne 20 -or $copy.VariadicArgCount -ne 7) {
+            throw 'Restored call did not retain its event cursor and variant arguments.'
+        }
+        $copy.ShiftNext()
+        if ($copy.CurrentLabel.Position.LineNo -ne 30) { throw 'Restored events ran out of order.' }
+        'PASS: native event continues from its restored handler, without replaying the first handler.'
+        return
     }
     $original = NewHandler 'ERB/second.erb' 10
     $sameName = NewHandler 'ERB/first.erb' 10
