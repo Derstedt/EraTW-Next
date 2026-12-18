@@ -24,9 +24,13 @@ def main() -> int:
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
+    parser.add_argument("--npc-points", type=Path, help="Explicit source-bound NPC input points (JSON); requires --control and --watch.")
     args = parser.parse_args()
-    if args.demo and any((args.game, args.control, args.watch)):
+    if args.demo and any((args.game, args.control, args.watch, args.npc_points)):
         parser.error("--demo does not accept native game, observation or control options.")
+    if args.npc_points is not None and (args.control is None or args.watch is None):
+        parser.error("--npc-points requires --control and --watch.")
+    points = args.npc_points.resolve(strict=True) if args.npc_points is not None else None
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
@@ -55,6 +59,8 @@ def main() -> int:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
+    if points is not None:
+        options.append("--next-npc-points=" + str(points))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",
                             "--", *options], cwd=project)
 
