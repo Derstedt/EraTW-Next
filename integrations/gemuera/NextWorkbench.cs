@@ -70,6 +70,9 @@ public partial class NextWorkbench : Control
         var history = new Button { Text = "完整历史" };
         history.Pressed += ShowHistory;
         toolbar.AddChild(history);
+        _readingSize = new Button { Text = "正文字号" };
+        toolbar.AddChild(_readingSize);
+        _readingSize.Pressed += OpenReadingSize;
         _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         toolbar.AddChild(_state);
         _stop = new Button { Text = "停止", Disabled = true };
@@ -141,6 +144,7 @@ public partial class NextWorkbench : Control
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
+        BuildReadingSize();
         BuildHistory();
         SetLegacy(false);
         GetTree().AutoAcceptQuit = false;
@@ -188,6 +192,7 @@ public partial class NextWorkbench : Control
     private void SetLegacy(bool enabled)
     {
         _legacy = enabled;
+        _readingSize.Visible = !enabled;
         _modern.Visible = !enabled;
         _native.Visible = enabled;
         _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
