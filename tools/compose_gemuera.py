@@ -238,6 +238,8 @@ def compose(upstream: Path, own: Path) -> None:
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         if path == STATE:
             text = patch_call_trace(text)
+            text = replace_once(text, "internal sealed class ProcessState",
+                                "internal sealed partial class ProcessState")
         elif path == CONTEXT:
             text = replace_once(text, "internal sealed class ExecutionContext",
                                 "internal sealed partial class ExecutionContext")

@@ -19,9 +19,10 @@ internal sealed partial class CalledFunction
             VariadicArgCount, EraFlQuestStartLookup.IsCaptured ? EraFlQuestStartLookup : null);
     }
 
-    internal static CalledFunction? RestoreNextCall(LabelDictionary dictionary, NextCall saved)
+    internal static CalledFunction? RestoreNextCall(LabelDictionary dictionary, NextCall saved,
+        IReadOnlyList<FunctionLabelLine>? labels = null)
     {
-        var labels = dictionary.GetAllLabels(false);
+        labels ??= dictionary.GetAllLabels(false);
         if (saved.Top.Resolve(labels) is not FunctionLabelLine top ||
             saved.Current.Resolve(labels) is not FunctionLabelLine current) return null;
         var continuation = saved.Return?.Resolve(labels);

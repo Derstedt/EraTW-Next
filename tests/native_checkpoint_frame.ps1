@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -16,14 +16,14 @@ if ($Case -ne 'Frame') {
     $posCtor = $labelCtor.GetParameters()[0].ParameterType.GetConstructor([type[]]@([string], [int]))
     $instructionType = $assembly.GetType('MinorShift.Emuera.GameProc.InstructionLine', $true)
     $instructionCtor = $instructionType.GetConstructors() | Where-Object { $_.GetParameters().Length -eq 3 }
-    function NewHandler([string] $file, [int] $row) {
-        $owner = $labelCtor.Invoke([object[]]@($posCtor.Invoke([object[]]@($file, $row)), 'EVENTCOMEND', $null))
+    function NewHandler([string] $file, [int] $row, [string] $name = 'EVENTCOMEND') {
+        $owner = $labelCtor.Invoke([object[]]@($posCtor.Invoke([object[]]@($file, $row)), $name, $null))
         $line = $instructionCtor.Invoke([object[]]@($posCtor.Invoke([object[]]@($file, ($row + 1))), $null, $null))
         $line.ParentLabelLine = $owner
         $owner.NextLine = $line
         return $owner
     }
-    if ($Case -eq 'CallFrame') {
+    if ($Case -in 'CallFrame', 'Stack') {
         $callType = $assembly.GetType('MinorShift.Emuera.GameProc.CalledFunction', $true)
         $captureCall = $callType.GetMethod('CaptureNextCall', $flags)
         $restoreCall = $callType.GetMethod('RestoreNextCall', $flags)
@@ -53,7 +53,39 @@ if ($Case -ne 'Frame') {
         $call.ShiftNext()
         $call.VariadicArgCount = 7
         $destination = NewDispatch
-        $copy = $restoreCall.Invoke($null, [object[]]@($destination, $captureCall.Invoke($call, $null)))
+        if ($Case -eq 'Stack') {
+            $stateType = $assembly.GetType('MinorShift.Emuera.GameProc.ProcessState', $true)
+            $captureStack = $stateType.GetMethod('CaptureNextStack', $flags)
+            $restoreStack = $stateType.GetMethod('RestoreNextStack', $flags)
+            if ($null -eq $captureStack -or $null -eq $restoreStack) { throw 'Native stack restore is not implemented.' }
+            $childLabel = NewHandler 'ERB/sub.erb' 70 'SUBROUTINE'
+            $source.AddLabel($childLabel)
+            $destination.AddLabel((NewHandler 'ERB/sub.erb' 70 'SUBROUTINE'))
+            $child = $callType.GetMethod('CreateCalledFunctionMethod').Invoke($null, [object[]]@($childLabel, 'SUBROUTINE'))
+            $child.updateRetAddress($call.CurrentLabel.NextLine)
+            $state = $stateType.GetConstructors()[0].Invoke([object[]]@($null))
+            $state.SystemState = 'Train_CallEventComEnd'
+            $state.IntoFunction($call, $null, $null)
+            $state.CurrentContext.LocalIntegers[0] = 79
+            $state.IntoFunction($child, $null, $null)
+            $state.CurrentContext.LocalIntegers[0] = 2
+            $state.CurrentLine = $childLabel.NextLine
+            $saved = $captureStack.Invoke($state, $null)
+            $state.CurrentContext.LocalIntegers[0] = 0
+            $copy = $restoreStack.Invoke($null, [object[]]@($null, $destination, $saved))
+            if ($null -eq $copy -or $copy.functionCount -ne 2 -or $copy.CurrentLine.Position.LineNo -ne 71 -or
+                $copy.CurrentContext.LocalIntegers[0] -ne 2 -or $copy.SystemState -ne $state.SystemState) {
+                throw 'The loaded nested stack did not retain its VM state.'
+            }
+            $copy.Return(0)
+            if ($copy.functionCount -ne 1 -or $copy.CurrentLine.Position.LineNo -ne 21 -or
+                $copy.CurrentContext.LocalIntegers[0] -ne 79) {
+                throw 'Native Return did not continue at the reloaded caller.'
+            }
+            'PASS: real VM resumes nested execution and returns to the correct handler with saved locals.'
+            return
+        }
+        $copy = $restoreCall.Invoke($null, [object[]]@($destination, $captureCall.Invoke($call, $null), $null))
         if ($null -eq $copy -or $copy.TopLabel.Position.LineNo -ne 10 -or
             $copy.CurrentLabel.Position.LineNo -ne 20 -or $copy.VariadicArgCount -ne 7) {
             throw 'Restored call did not retain its event cursor and variant arguments.'
