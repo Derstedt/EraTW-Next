@@ -117,6 +117,7 @@ public partial class NextWorkbench : Control
         column.AddChild(_worldStatus);
         BuildBackdrop(column);
         BuildPortrait(column);
+        BuildStage(column);
         _transcript = new RichTextLabel
         {
             BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
@@ -243,6 +244,7 @@ public partial class NextWorkbench : Control
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _ = ObserveBackdropAsync(null);
                 ObservePortrait(null);
+                ClearStage();
                 _worldStatus.Hide();
                 _playerCanSubmit = false;
                 RenderChoices(); RenderInput();
@@ -253,6 +255,7 @@ public partial class NextWorkbench : Control
             for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
             {
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                ObserveStageEvent(entry);
                 ApplyEvent(entry);
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
@@ -269,6 +272,7 @@ public partial class NextWorkbench : Control
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
+            RenderStage();
             // Ownership may change without creating a new journal event.
             bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
             if (canSubmit != _playerCanSubmit)
@@ -290,6 +294,7 @@ public partial class NextWorkbench : Control
         {
             // A corrupt stream is stopped once, not retried and logged every frame.
             // A new session gets a new cursor; the broken history is not deleted.
+            ClearStage();
             _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
             GD.PushError(error.ToString());
@@ -337,6 +342,7 @@ public partial class NextWorkbench : Control
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy) SetLegacy(true);
+                StartStage(frame);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;

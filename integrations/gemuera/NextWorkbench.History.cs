@@ -84,6 +84,8 @@ public partial class NextWorkbench
                 string text = string.Join("\n", page.Select(e =>
                     $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}\n{e.Text}" +
                     (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
+                string reviewed = ReviewStage(journal, page);
+                if (reviewed.Length != 0) text += "\n\n\u6f14\u51fa\u5b57\u5e55\uff08\u53ea\u8bfb\uff09\n" + reviewed;
                 return (Offset: offset, Count: count, Length: page.Count, Text: text);
             });
             if (request != _historyRequest || !IsInsideTree()) return;

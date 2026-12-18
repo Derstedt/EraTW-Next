@@ -1,0 +1,158 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Godot;
+using EraTW.Next.GEmuera;
+
+public partial class NextWorkbench
+{
+    private LocalStageScore? _stageScore;
+    private StageTimeline? _stageTimeline;
+    private Guid _stageSession;
+    private ulong _stageStart;
+    private bool _stageMuted;
+    private Label? _stageSubtitle;
+    private Button? _stageSkip;
+    private readonly Queue<NativeEvent> _stageTail = new();
+    private readonly HashSet<string> _stageAvailable = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AudioStream> _stageAudio = new(StringComparer.Ordinal);
+    private readonly Dictionary<StageTrack, (int Start, string Asset, AudioStreamPlayer Player)> _stagePlaying = new();
+
+    private void BuildStage(VBoxContainer column)
+    {
+        const string prefix = "--next-stage-score=";
+        var arg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal));
+        if (arg is null) return;
+        try
+        {
+            var path = Path.GetFullPath(arg[prefix.Length..]);
+            _stageScore = LocalStageScore.Load(path);
+            var folder = Path.GetDirectoryName(path)!;
+            foreach (var cue in _stageScore.Cues.Where(c => c.Track is StageTrack.Music or StageTrack.Ambience
+                or StageTrack.Effect or StageTrack.Voice).DistinctBy(c => c.Asset))
+            {
+                if (string.IsNullOrEmpty(cue.Asset) || Path.GetFileName(cue.Asset) != cue.Asset ||
+                    !cue.Asset.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)) continue;
+                var asset = Path.Combine(folder, cue.Asset);
+                var info = new FileInfo(asset);
+                if (!info.Exists || info.Length > 8 * 1024 * 1024) continue;
+                var stream = AudioStreamOggVorbis.LoadFromFile(asset);
+                if (stream is null) continue;
+                _stageAudio.Add(cue.Asset, stream);
+                _stageAvailable.Add(cue.Asset);
+            }
+        }
+        catch (Exception failure) when (failure is IOException or InvalidDataException
+            or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
+        {
+            _stageScore = null;
+            GD.PushWarning("Local stage score not loaded: " + failure.Message);
+            return;
+        }
+        var row = new HBoxContainer();
+        _stageSkip = new Button { Text = "\u8df3\u8fc7\u6f14\u51fa", Disabled = true };
+        var mute = new CheckButton { Text = "\u6f14\u51fa\u9759\u97f3" };
+        _stageSubtitle = new Label { SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _stageSkip.Pressed += () => RenderStage(skip: true);
+        mute.Toggled += pressed => { _stageMuted = pressed; RenderStage(); };
+        row.AddChild(_stageSubtitle);
+        row.AddChild(_stageSkip);
+        row.AddChild(mute);
+        column.AddChild(row);
+    }
+
+    private void ObserveStageEvent(NativeEvent entry)
+    {
+        if (_stageScore is null) return;
+        if (_stageTail.Count == 64) _stageTail.Dequeue();
+        _stageTail.Enqueue(entry);
+    }
+
+    private void StartStage(NativeFrame frame)
+    {
+        if (_stageScore is null || _stream is null || _legacy) return;
+        if (_stageSession != frame.SessionId)
+        {
+            _stageTimeline?.Stop();
+            _stageSession = frame.SessionId;
+            _stageTimeline = new StageTimeline(frame.SessionId);
+        }
+        // The recorded state omits screen lines. Only the identical live wait
+        // can start the live timeline, and never a backlog state after advancement.
+        var current = NextBridge.Latest;
+        if (current is null || current.SessionId != frame.SessionId || current.Revision != frame.Revision)
+            return;
+        var clip = _stageScore.Bind(_stageTail.ToArray());
+        if (clip is not null && _stageTimeline!.Start(clip, current))
+            _stageStart = Time.GetTicksMsec();
+    }
+
+    private void RenderStage(bool skip = false)
+    {
+        if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
+        var view = _stageTimeline.Sample(_legacy || _transitioning || _closing ? null : NextBridge.Latest,
+            (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
+            new StageMix(Device: AudioServer.GetOutputDevice() != "Dummy", Muted: _stageMuted), skip);
+        _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
+        _stageSkip.Disabled = view.AtEnd;
+        foreach (var track in _stagePlaying.Keys.ToArray())
+            if (!view.Samples.Any(s => s.Track == track && s.StartMs == _stagePlaying[track].Start
+                                       && s.Value == _stagePlaying[track].Asset))
+                StopStageTrack(track);
+        foreach (var sample in view.Samples)
+        {
+            if (!_stageAudio.TryGetValue(sample.Value, out var stream) ||
+                sample.Track is not (StageTrack.Music or StageTrack.Ambience or StageTrack.Effect or StageTrack.Voice))
+                continue;
+            if (!_stagePlaying.TryGetValue(sample.Track, out var playing))
+            {
+                var player = new AudioStreamPlayer { Stream = stream };
+                AddChild(player);
+                _stagePlaying[sample.Track] = playing = (sample.StartMs, sample.Value, player);
+                player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));
+                if (sample.Loop && stream.GetLength() > 0)
+                    player.Finished += () => player.Play();
+                double offset = sample.OffsetMs / 1000d;
+                if (sample.Loop && stream.GetLength() > 0) offset %= stream.GetLength();
+                if (offset < stream.GetLength()) player.Play((float)offset);
+            }
+            playing.Player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));
+        }
+    }
+
+    private void StopStageTrack(StageTrack track)
+    {
+        var player = _stagePlaying[track].Player;
+        _stagePlaying.Remove(track);
+        player.Stop();
+        player.QueueFree();
+    }
+
+    private void ClearStage()
+    {
+        _stageTimeline?.Stop();
+        _stageTail.Clear();
+        foreach (var track in _stagePlaying.Keys.ToArray()) StopStageTrack(track);
+        if (_stageSubtitle is not null) _stageSubtitle.Text = "";
+        if (_stageSkip is not null) _stageSkip.Disabled = true;
+    }
+
+    private string ReviewStage(PresentationJournal history, IReadOnlyList<NativeEvent> page)
+    {
+        if (_stageScore is null) return "";
+        foreach (var item in page.Reverse())
+        {
+            if (item.Kind != "state") continue;
+            long first = Math.Max(0, item.Sequence - 64);
+            var segment = _stageScore.Bind(history.ReadPage(first, (int)(item.Sequence - first)));
+            if (segment is null) continue;
+            // History never starts a live timeline or plays audio; use the original subtitle text.
+            return string.Join("\n", segment.Cues.Where(c => c.Track == StageTrack.Subtitle)
+                .Select(c => segment.Anchor.Lines.First(l => l.Sequence == c.Line).Text).Distinct());
+        }
+        return "";
+    }
+}

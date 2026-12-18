@@ -12,6 +12,7 @@
     <Compile Include="../../integrations/gemuera/NativeDecision.cs" Link="NativeDecision.cs" />
     <Compile Include="../../integrations/gemuera/NativeInputAuthority.cs" Link="NativeInputAuthority.cs" />
     <Compile Include="../../integrations/gemuera/PresentationJournal.cs" Link="PresentationJournal.cs" />
+    <Compile Include="../../integrations/gemuera/LocalStageScore.cs" Link="LocalStageScore.cs" />
     <Compile Include="../../integrations/gemuera/StageTimeline.cs" Link="StageTimeline.cs" />
   </ItemGroup>
 </Project>
