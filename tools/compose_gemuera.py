@@ -24,6 +24,7 @@ SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
 READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
 STATE = "Scripts/Emuera/GameProc/Process.State.cs"
+CONTEXT = "Scripts/Emuera/GameProc/ExecutionContext.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -229,13 +230,16 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE, CONTEXT)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         if path == STATE:
             text = patch_call_trace(text)
+        elif path == CONTEXT:
+            text = replace_once(text, "internal sealed class ExecutionContext",
+                                "internal sealed partial class ExecutionContext")
         elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:
