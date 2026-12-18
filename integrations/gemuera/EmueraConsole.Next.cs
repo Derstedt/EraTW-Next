@@ -28,6 +28,18 @@ internal sealed partial class EmueraConsole
         return remaining > 0 ? saved with { Timelimit = remaining } : null;
     }
 
+    // Only during VM-owner commit, after restoring the display and retiring the
+    // old mailbox. WaitInput would consume a pending SEQUENCEINPUT and redraw.
+    internal void NextInstallCheckpointWait(GameProc.InputRequest restored)
+    {
+        if (timer is not null) stopTimer();
+        timerID = -1;
+        isTimeout = wait_timeout = false;
+        inputReq = restored;
+        state = restored.NoFocus ? ConsoleState.WaitInputNoFocus : ConsoleState.WaitInput;
+        need_settimer = restored.Timelimit > 0;
+    }
+
     // Hooks capture values only. Journal append cannot call Godot or wait for a
     // consumer, including when deleteLine is nested under addDisplayLine's lock.
     private void NextRecord(string kind, string text = "", int count = 0)

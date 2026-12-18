@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,7 +9,7 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
-if ($Case -eq 'TimedWait') {
+if ($Case -in 'TimedWait', 'InstallWait') {
     $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)
     $capture = $consoleType.GetMethod('NextCaptureCheckpointWait', $flags)
     if ($null -eq $capture) { throw 'Native remaining-wait capture is not implemented.' }
@@ -32,6 +32,20 @@ if ($Case -eq 'TimedWait') {
         $expired = $capture.Invoke($console, [object[]]@([uint32]3000))
         if ($null -eq $saved -or $saved.Timelimit -ne 800 -or $null -ne $expired -or $request.Timelimit -ne 2000) {
             throw 'Timed wait did not preserve only the remaining time or captured an expired wait.'
+        }
+        if ($Case -eq 'InstallWait') {
+            $install = $consoleType.GetMethod('NextInstallCheckpointWait', $flags)
+            if ($null -eq $install) { throw 'Native checkpoint wait installation is not implemented.' }
+            $next = $saved.GetType().GetMethod('Restore', $flags).Invoke($saved, $null)
+            $install.Invoke($console, [object[]]@($next))
+            if ($timer.Enabled -or -not $console.NeedSetTimer() -or $console.NeedSetTimer() -or
+                $consoleType.GetField('timerID', $flags).GetValue($console) -ne $next.ID -or
+                $consoleType.GetField('timer_endTime', $flags).GetValue($console) -
+                $consoleType.GetField('timer_startTime', $flags).GetValue($console) -ne 800) {
+                throw 'Restored timer reused an old request or did not arm once for its saved interval.'
+            }
+            'PASS: restored native wait replaces the old timer and arms once for the saved interval.'
+            return
         }
         'PASS: native active wait captures remaining time without advancing an expired wait.'
     } finally {
