@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,27 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'WaitRequest') {
+    $descriptor = $assembly.GetType('MinorShift.Emuera.GameProc.NativeWaitRequest')
+    if ($null -eq $descriptor) { throw 'Native wait request restore is not implemented.' }
+    $request = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameProc.InputRequest', $true))
+    $request.InputType = 'StrButton'
+    $request.OneInput = $true
+    $request.HasDefValue = $true
+    $request.DefStrValue = 'door'
+    $request.EnablePointerInputMetadata = $true
+    $state = $descriptor.GetMethod('Capture', $flags).Invoke($null, [object[]]@($request))
+    $request.DefStrValue = 'future'
+    $restored = $descriptor.GetMethod('Restore', $flags).Invoke($state, $null)
+    $again = $descriptor.GetMethod('Restore', $flags).Invoke($state, $null)
+    if ($restored.ID -eq $request.ID -or $restored.ID -eq $again.ID -or
+        $restored.InputType -ne 'StrButton' -or $restored.DefStrValue -ne 'door' -or
+        -not ($restored.OneInput -and $restored.HasDefValue -and $restored.EnablePointerInputMetadata)) {
+        throw 'Restored input lost its parameters or reused an identity.'
+    }
+    'PASS: restored native requests preserve input semantics but never reuse an old ID.'
+    return
+}
 if ($Case -ne 'Frame') {
     $addressType = $assembly.GetType('MinorShift.Emuera.GameProc.NativeProgramCounter')
     if ($null -eq $addressType) { throw 'Native program counter roundtrip is not implemented.' }
