@@ -10,8 +10,12 @@ internal static class NativeStatus
 {
     internal static long? ReadNumber(NativeFrame? frame, string key)
     {
-        if (frame is not { Ended: false, Error: null, World: { } world }) return null;
-        object? value = world.Values.FirstOrDefault(v => v.Key == key && v.Available)?.Value;
+        return frame is { Ended: false, Error: null } ? ReadWorldNumber(frame.World, key) : null;
+    }
+
+    private static long? ReadWorldNumber(NativeWorld? world, string key)
+    {
+        object? value = world?.Values.FirstOrDefault(v => v.Key == key && v.Available)?.Value;
         return value switch {
             long number when number >= 0 => number,
             JsonElement json when json.ValueKind == JsonValueKind.Number &&
@@ -30,6 +34,18 @@ internal static class NativeStatus
             if (ReadNumber(frame, key) is long number)
                 parts.Add(label + " " + number.ToString(CultureInfo.InvariantCulture));
         }
+        // Report the observed change, not whether a requested route succeeded.
+        if (frame.RequestId >= 0 &&
+            frame.Receipt is { Outcome: "handled", Progress: "next-wait" } receipt &&
+            receipt.SessionId == frame.SessionId && receipt.ObservedRevision == frame.Revision &&
+            receipt.FollowingRequestId == frame.RequestId &&
+            ReadWorldNumber(receipt.Before, "area") is long fromArea &&
+            ReadWorldNumber(receipt.Before, "room") is long fromRoom &&
+            ReadNumber(frame, "area") is long toArea &&
+            ReadNumber(frame, "room") is long toRoom &&
+            (fromArea != toArea || fromRoom != toRoom))
+            parts.Add(string.Create(CultureInfo.InvariantCulture,
+                $"\u5730\u70b9\u53d8\u5316 {fromArea}/{fromRoom} \u2192 {toArea}/{toRoom}"));
         return string.Join(" \u00b7 ", parts);
     }
 }

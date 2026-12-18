@@ -44,6 +44,26 @@ try
         Check(NativeStatus.Describe(f with { Ended = true }) == "", "Ended status was displayed.");
         Check(NativeStatus.Describe(f with { World = null }) == "", "Missing world was displayed.");
     });
+    Test("native_status_location_transition", () =>
+    {
+        NativeWorld Place(long area) => new(null, [
+            new("area", "A", [0], true, area, null),
+            new("room", "R", [0], true, 4L, null)
+        ]);
+        var wait = ChoiceFrame() with { World = Place(20) };
+        var receipt = new NativeInputReceipt(wait.SessionId, 1, 0, "handled", wait.Revision)
+        {
+            Before = Place(10), After = wait.World, FollowingRequestId = wait.RequestId,
+            Progress = "next-wait"
+        };
+        var observed = wait with { Receipt = receipt };
+        Check(NativeStatus.Describe(observed).Contains("10/4 \u2192 20/4"),
+            "A different area with the same room number was lost.");
+        Check(!NativeStatus.Describe(observed with { Revision = wait.Revision + 1 }).Contains("\u2192"),
+            "An old receipt leaked into a newer observation.");
+        Check(!NativeStatus.Describe(observed with { Receipt = receipt with { Progress = "same-wait" } })
+            .Contains("\u2192"), "An unfinished native wait was counted as movement.");
+    });
     Test("choice_page_follows_decision_not_request", () =>
     {
         NativeFrame WithId(NativeFrame frame) => frame with { DecisionId = NativeDecision.Fingerprint(frame) };
