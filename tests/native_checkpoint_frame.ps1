@@ -54,8 +54,8 @@ if ($Case -in 'TimedWait', 'InstallWait') {
     return
 }
 if ($Case -eq 'IntegerWorld') {
-    $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeIntegerWorld')
-    if ($null -eq $checkpointType) { throw 'Native integer world checkpoint is not implemented.' }
+    $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeBuiltinWorld')
+    if ($null -eq $checkpointType) { throw 'Native built-in world checkpoint is not implemented.' }
     $gameType = $assembly.GetType('MinorShift.Emuera.GameData.GameBase', $true)
     $constantType = $assembly.GetType('MinorShift.Emuera.GameData.ConstantData', $true)
     $dataType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.VariableData', $true)
@@ -76,12 +76,26 @@ if ($Case -eq 'IntegerWorld') {
     function IndexOf([string] $variable) {
         return [int][Enum]::Parse($codeType, $variable) -band [int][Enum]::Parse($codeType, '__LOWERCASE__')
     }
+    $constant.VariableIntArray2DLength[0] = (3L -shl 32) + 4L
+    $constant.VariableIntArray3DLength[0] = (2L -shl 40) + (3L -shl 20) + 4L
+    $constant.VariableIntArray3DLength[1] = 0L
+    $constant.CharacterIntArray2DLength[0] = (2L -shl 32) + 3L
     $from = NewWorld
     $target = NewWorld
     $flag = IndexOf 'FLAG'
     $base = IndexOf 'BASE'
     $temporary = IndexOf 'TFLAG'
     $global = IndexOf 'GLOBAL'
+    $globals = IndexOf 'GLOBALS'
+    $results = IndexOf 'RESULTS'
+    $cstr = IndexOf 'CSTR'
+    $from.DataString[0] = 'same day'
+    $from.DataStringArray[$results][4] = 'choice'
+    $from.DataStringArray[$globals][0] = 'source global'
+    $target.DataStringArray[$globals][0] = 'target global'
+    $from.DataIntegerArray2D[0].SetValue(31L, 1, 3)
+    $from.DataIntegerArray3D[0].SetValue(71L, 1, 2, 3)
+    $target.DataIntegerArray2D[0].SetValue(99L, 2, 3)
     $name = IndexOf 'NAME'
     $number = IndexOf 'NO'
     foreach ($labelText in 'first', 'second') {
@@ -93,13 +107,20 @@ if ($Case -eq 'IntegerWorld') {
     $from.DataIntegerArray[$flag][80] = 2L
     $from.DataIntegerArray[$temporary][3] = 11L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 79L
+    $from.CharacterList[0].DataStringArray[$cstr][2] = 'dialogue'
+    $from.CharacterList[0].DataIntegerArray2D[0].SetValue(13L, 1, 2)
     $target.DataIntegerArray[$global][0] = 42L
     $target.DataIntegerArray[$flag][81] = 99L
     $randomType = $assembly.GetType('MinorShift._Library.MTRandom', $true)
     $rng = $randomType.GetConstructor([type[]]@([long])).Invoke([object[]]@([long]1234))
     [void]$rng.NextInt64(90)
     $checkpoint = $checkpointType.GetMethod('Capture', $flags).Invoke($null, [object[]]@($from, $rng))
+    $options = [System.Text.Json.JsonSerializerOptions]::new()
+    $json = [System.Text.Json.JsonSerializer]::Serialize($checkpoint, $checkpointType, $options)
+    $checkpoint = [System.Text.Json.JsonSerializer]::Deserialize($json, $checkpointType, $options)
     $expectedNext = $rng.NextInt64(997)
+    $from.DataString[0] = 'future'
+    $from.DataIntegerArray3D[0].SetValue(0L, 1, 2, 3)
     $from.DataIntegerArray[$flag][80] = 0L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 77L
     $from.CharacterList[0].DataString[$name] = 'future'
@@ -109,10 +130,18 @@ if ($Case -eq 'IntegerWorld') {
         $target.CharacterList[1].DataInteger[$number] -ne 11 -or
         $target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
         $target.DataIntegerArray[$temporary][3] -ne 11 -or $target.DataIntegerArray[$flag][81] -ne 0 -or
-        $target.DataIntegerArray[$global][0] -ne 42 -or $restored.NextInt64(997) -ne $expectedNext) {
-        throw 'Prepared world lost saved integer state, retained stale state, or touched globals.'
+        $target.DataIntegerArray[$global][0] -ne 42 -or
+        $target.DataStringArray[$globals][0] -ne 'target global' -or
+        $target.DataString[0] -ne 'same day' -or $target.DataStringArray[$results][4] -ne 'choice' -or
+        $target.CharacterList[0].DataStringArray[$cstr][2] -ne 'dialogue' -or
+        $target.CharacterList[0].DataIntegerArray2D[0].GetValue(1, 2) -ne 13 -or
+        $target.DataIntegerArray2D[0].GetValue(1, 3) -ne 31 -or
+        $target.DataIntegerArray2D[0].GetValue(2, 3) -ne 0 -or
+        $target.DataIntegerArray3D[0].GetValue(1, 2, 3) -ne 71 -or
+        $restored.NextInt64(997) -ne $expectedNext) {
+        throw 'Prepared world lost built-in state, retained stale state, or touched globals.'
     }
-    'PASS: native roster order, W2 integer values and RNG restore without changing globals.'
+    'PASS: native built-in data, ordered roster and RNG round-trip through JSON without changing globals.'
     return
 }
 if ($Case -eq 'Random') {
