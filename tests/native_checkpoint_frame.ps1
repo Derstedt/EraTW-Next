@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -44,7 +44,7 @@ if ($Case -ne 'Frame') {
         $owner.NextLine = $line
         return $owner
     }
-    if ($Case -in 'CallFrame', 'Stack') {
+    if ($Case -in 'CallFrame', 'Stack', 'Execution') {
         $callType = $assembly.GetType('MinorShift.Emuera.GameProc.CalledFunction', $true)
         $captureCall = $callType.GetMethod('CaptureNextCall', $flags)
         $restoreCall = $callType.GetMethod('RestoreNextCall', $flags)
@@ -74,7 +74,7 @@ if ($Case -ne 'Frame') {
         $call.ShiftNext()
         $call.VariadicArgCount = 7
         $destination = NewDispatch
-        if ($Case -eq 'Stack') {
+        if ($Case -in 'Stack', 'Execution') {
             $stateType = $assembly.GetType('MinorShift.Emuera.GameProc.ProcessState', $true)
             $captureStack = $stateType.GetMethod('CaptureNextStack', $flags)
             $restoreStack = $stateType.GetMethod('RestoreNextStack', $flags)
@@ -91,9 +91,26 @@ if ($Case -ne 'Frame') {
             $state.IntoFunction($child, $null, $null)
             $state.CurrentContext.LocalIntegers[0] = 2
             $state.CurrentLine = $childLabel.NextLine
-            $saved = $captureStack.Invoke($state, $null)
-            $state.CurrentContext.LocalIntegers[0] = 0
-            $copy = $restoreStack.Invoke($null, [object[]]@($null, $destination, $saved))
+            if ($Case -eq 'Execution') {
+                $execution = $assembly.GetType('MinorShift.Emuera.GameProc.NativeExecutionCheckpoint')
+                if ($null -eq $execution) { throw 'Native execution checkpoint is not implemented.' }
+                $request = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameProc.InputRequest', $true))
+                $request.InputType = 'EnterKey'
+                $saved = $execution.GetMethod('Capture', $flags).Invoke($null, [object[]]@($state, $request))
+                $options = [System.Text.Json.JsonSerializerOptions]::new()
+                $json = [System.Text.Json.JsonSerializer]::Serialize($saved, $execution, $options)
+                $state.CurrentContext.LocalIntegers[0] = 0
+                $data = [System.Text.Json.JsonSerializer]::Deserialize($json, $execution, $options)
+                $restored = $execution.GetMethod('Restore', $flags).Invoke($data, [object[]]@($null, $destination))
+                if ($null -eq $restored -or $restored.Request.InputType -ne 'EnterKey' -or $restored.Request.ID -eq $request.ID) {
+                    throw 'Restored execution did not provide a fresh native wait.'
+                }
+                $copy = $restored.State
+            } else {
+                $saved = $captureStack.Invoke($state, $null)
+                $state.CurrentContext.LocalIntegers[0] = 0
+                $copy = $restoreStack.Invoke($null, [object[]]@($null, $destination, $saved))
+            }
             if ($null -eq $copy -or $copy.functionCount -ne 2 -or $copy.CurrentLine.Position.LineNo -ne 71 -or
                 $copy.CurrentContext.LocalIntegers[0] -ne 2 -or $copy.SystemState -ne $state.SystemState) {
                 throw 'The loaded nested stack did not retain its VM state.'
