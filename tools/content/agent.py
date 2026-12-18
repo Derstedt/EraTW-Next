@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import zipfile
+import uuid
+from pathlib import Path
 from tools.authoring.document import AuthoringError, Edit
-from .catalog import Catalog
+from .catalog import Catalog, refresh
 
 def schema(properties=None, required=None):
     return {"type": "object", "properties": properties or {}, "required": required or [],
@@ -78,17 +80,36 @@ def validate(value, spec, location="arguments"):
 
 
 class ContentTools:
-    def __init__(self, catalog: Catalog, native=None, *, allow_native_input: bool = False):
+    def __init__(self, catalog: Catalog, native=None, *, allow_native_input: bool = False,
+                 refresh_directory: Path | None = None):
         self.catalog = catalog
         self.native = native
         self.allow_native_input = allow_native_input
-        self.tools = list(TOOLS)
+        self.refresh_directory = refresh_directory.resolve() if refresh_directory is not None else None
+        if (self.refresh_directory is not None and catalog.bundle.location.is_dir()
+                and self.refresh_directory.is_relative_to(catalog.bundle.location)):
+            raise AuthoringError("path", "Refresh caches must be outside the game root.")
+        self.tools = []
+        for name, description, spec in TOOLS:
+            if name != "content_status":
+                spec = schema({**spec["properties"], "generation": {
+                    "type": "string", "description": "Generation from content_status; restart pagination after refresh."}},
+                              [*spec["required"], *(["generation"] if self.refresh_directory else [])])
+            self.tools.append((name, description, spec))
+        if self.refresh_directory is not None:
+            self.tools.append(("refresh_content",
+                "Rehash local content and incrementally publish/adopt a complete new index. "
+                "Does not edit or hot-reload the game. Obtain generation from content_status; "
+                "after a change, restart pagination. encodings replaces the prior override map; "
+                "omit it to inherit, or use {} for BOM/UTF-8 defaults.",
+                schema({"generation": S, "encodings": {"type": "object", "additionalProperties": S}},
+                       ["generation"])))
         if native is not None:
             self.tools.extend(NATIVE_TOOLS if allow_native_input else NATIVE_TOOLS[:2])
 
     def descriptors(self):
         return [{"name": name, "description": description, "inputSchema": spec,
-                 "annotations": {"readOnlyHint": name not in {"native_input", "native_choose"}, "destructiveHint": name in {"native_input", "native_choose"},
+                 "annotations": {"readOnlyHint": name not in {"native_input", "native_choose", "refresh_content"}, "destructiveHint": name in {"native_input", "native_choose"},
                                  "openWorldHint": False}}
                 for name, description, spec in self.tools]
 
@@ -103,6 +124,27 @@ class ContentTools:
             if not result.get("ok"):
                 raise AuthoringError("native", result.get("error", "Native request failed."))
             return result
+        arguments = dict(arguments)
+        generation = arguments.pop("generation", None)
+        if generation is not None:
+            self.catalog.require_generation(generation)
+        if name == "refresh_content":
+            destination = self.refresh_directory / (uuid.uuid4().hex + ".sqlite")
+            result = refresh(self.catalog, destination, generation=generation,
+                             encodings=arguments.get("encodings"))
+            if result["changed"]:
+                candidate = Catalog(destination)
+                old, self.catalog = self.catalog, candidate
+                old.close()
+            return {**result, "adopted": True, "game_reloaded": False}
+        result = self._content_call(name, arguments)
+        return {**result, "generation": self.catalog.generation}
+
+    def close(self):
+        """This service owns its current catalog, including adopted generations."""
+        self.catalog.close()
+
+    def _content_call(self, name: str, arguments: dict) -> dict:
         c = self.catalog
         if name == "content_status":
             return c.status()
