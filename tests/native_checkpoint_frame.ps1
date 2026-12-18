@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,64 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'TextDisplay') {
+    $screenType = $assembly.GetType('MinorShift.Emuera.GameView.NativeTextDisplay', $true)
+    $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)
+    $lineType = $assembly.GetType('MinorShift.Emuera.GameView.ConsoleDisplayLine', $true)
+    $buttonType = $assembly.GetType('MinorShift.Emuera.GameView.ConsoleButtonString', $true)
+    $spanType = $assembly.GetType('MinorShift.Emuera.GameView.ConsoleStyledString', $true)
+    $partType = $spanType.BaseType.BaseType
+    $styleType = $assembly.GetType('MinorShift.Emuera.GameView.StringStyle', $true)
+    $colorType = $assembly.GetType('uEmuera.Drawing.Color', $true)
+    $fontStyleType = $assembly.GetType('uEmuera.Drawing.FontStyle', $true)
+    $console = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($consoleType)
+    $generation = $consoleType.GetField('newButtonGeneration', $flags)
+    $style = $styleType.GetConstructors() | Where-Object { $_.GetParameters().Length -eq 4 }
+    $color = $colorType.GetMethod('FromArgb', [type[]]@([int])).Invoke($null, [object[]]@(-16119286))
+    $styleValue = $style.Invoke([object[]]@($color, [Enum]::Parse($fontStyleType, 'Bold'), 'Arial', $null))
+    $spanCtor = $spanType.GetConstructors() | Where-Object { $_.GetParameters().Length -eq 2 }
+    $buttonCtor = $buttonType.GetConstructors() | Where-Object { $_.GetParameters().Length -eq 4 -and $_.GetParameters()[2].ParameterType -eq [long] }
+    $buttons = [Array]::CreateInstance($buttonType, 2)
+    for ($i = 0; $i -lt $buttons.Length; $i++) {
+        $span = $spanCtor.Invoke([object[]]@("choice $i", $styleValue))
+        $span.PointX = 5
+        $span.Width = 83
+        $parts = [Array]::CreateInstance($partType, 1)
+        $parts.SetValue($span, 0)
+        $generation.SetValue($console, $i+7)
+        $button = $buttonCtor.Invoke([object[]]@($console, $parts, 12L, '12'))
+        $button.PointX = 5
+        $button.Width = 90
+        $buttons.SetValue($button, $i)
+    }
+    $line = $lineType.GetConstructors()[0].Invoke([object[]]@($buttons, $true, $false))
+    $line.SetAlignment('RIGHT', 400)
+    $line.IsLineEnd = $false
+    $line.LineNo = 19
+    $backgroundField = $lineType.GetField('TextBackgroundColor')
+    $backgroundField.SetValue($line, $color)
+    $lines = [Array]::CreateInstance($lineType, 1)
+    $lines.SetValue($line, 0)
+    $arguments = [object[]]::new(1)
+    $arguments[0] = $lines
+    $snapshot = $screenType.GetMethod('Capture', $flags).Invoke($null, $arguments)
+    $options = [System.Text.Json.JsonSerializerOptions]::new()
+    $json = [System.Text.Json.JsonSerializer]::Serialize($snapshot, $screenType, $options)
+    $snapshot = [System.Text.Json.JsonSerializer]::Deserialize($json, $screenType, $options)
+    $generation.SetValue($console, 42)
+    $copy = $screenType.GetMethod('Restore', $flags).Invoke($snapshot, [object[]]@($console))
+    if ($copy.Length -ne 1 -or $copy[0].LineNo -ne 19 -or $copy[0].Align -ne 'RIGHT' -or
+        $copy[0].IsLineEnd -or $colorType.GetMethod('ToArgb').Invoke($backgroundField.GetValue($copy[0]), $null) -ne -16119286 -or
+        $copy[0].Buttons[0].Generation -ne 7 -or $copy[0].Buttons[1].Generation -ne 8 -or
+        $copy[0].Buttons[0].Input -ne 12 -or $copy[0].Buttons[1].Input -ne 12 -or
+        $copy[0].Buttons[0].PointX -ne $line.Buttons[0].PointX -or
+        $copy[0].Buttons[1].StrArray[0].Str -ne 'choice 1' -or
+        $copy[0].Buttons[1].StrArray[0].StringStyle.FontStyle -ne 'Bold' -or $console.NewButtonGeneration -ne 42) {
+        throw 'Reconstruction lost native display semantics or changed the active button generation.'
+    }
+    'PASS: native text and repeated choices retain style, line geometry and separate generations.'
+    return
+}
 if ($Case -in 'TimedWait', 'InstallWait') {
     $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)
     $capture = $consoleType.GetMethod('NextCaptureCheckpointWait', $flags)

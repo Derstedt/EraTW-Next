@@ -16,6 +16,8 @@ import zlib
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
+DISPLAY_LINE = "Scripts/Emuera/GameView/ConsoleDisplayLine.cs"
+DISPLAY_BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 HOST = "Scripts/EmueraMain.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
@@ -231,7 +233,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE, CONTEXT, CALL)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE, CONTEXT, CALL, DISPLAY_LINE, DISPLAY_BUTTON)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -246,6 +248,12 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == CALL:
             text = replace_once(text, "internal sealed class CalledFunction",
                                 "internal sealed partial class CalledFunction")
+        elif path == DISPLAY_LINE:
+            text = replace_once(text, "internal sealed class ConsoleDisplayLine",
+                                "internal sealed partial class ConsoleDisplayLine")
+        elif path == DISPLAY_BUTTON:
+            text = replace_once(text, "internal sealed class ConsoleButtonString",
+                                "internal sealed partial class ConsoleButtonString")
         elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:
