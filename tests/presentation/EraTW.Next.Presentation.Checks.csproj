@@ -7,6 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../integrations/gemuera/LocalBackdrop.cs" Link="LocalBackdrop.cs" />
     <Compile Include="../../integrations/gemuera/NativePaths.cs" Link="NativePaths.cs" />
     <Compile Include="../../integrations/gemuera/NativeDecision.cs" Link="NativeDecision.cs" />
     <Compile Include="../../integrations/gemuera/NativeInputAuthority.cs" Link="NativeInputAuthority.cs" />

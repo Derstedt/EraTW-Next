@@ -25,12 +25,14 @@ def main() -> int:
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit source-bound NPC input points (JSON); requires --control and --watch.")
+    parser.add_argument("--background-map", type=Path, help="Optional local background-map.json exported by tools.content.backdrops.")
     args = parser.parse_args()
-    if args.demo and any((args.game, args.control, args.watch, args.npc_points)):
+    if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map)):
         parser.error("--demo does not accept native game, observation or control options.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
     points = args.npc_points.resolve(strict=True) if args.npc_points is not None else None
+    background = args.background_map.resolve(strict=True) if args.background_map is not None else None
     godot = shutil.which(args.godot)
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
@@ -59,6 +61,8 @@ def main() -> int:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
+    if background is not None:
+        options.append("--next-background-map=" + str(background))
     if points is not None:
         options.append("--next-npc-points=" + str(points))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",

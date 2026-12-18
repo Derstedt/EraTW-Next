@@ -131,6 +131,22 @@ try
         authority.Reset();
         Check(!authority.BeginConsume(frame, second.Id, second.Epoch), "Restart revived a submitted token.");
     });
+    Test("local_backdrop_uses_observed_key_and_exact_export_bytes", () =>
+    {
+        byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+4/foAAAAASUVORK5CYII=");
+        string name = "bg-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png)).ToLowerInvariant() + ".png";
+        string export = Path.Combine(root, name);
+        File.WriteAllBytes(export, png);
+        string json = Path.Combine(root, "background-map.json");
+        File.WriteAllText(json, JsonSerializer.Serialize(new { observation = "room", scenes = new Dictionary<string, string> { ["7"] = name } }));
+        var profile = LocalBackdrop.Load(json);
+        var atRoom = ChoiceFrame() with { World = new(null, [new("room", "ROOM", [0], true, 7L, null)]) };
+        Check(profile.Select(atRoom) == name && profile.Read(name).SequenceEqual(png), "Export did not bind to the observed room.");
+        Check(profile.Select(atRoom with { Ended = true }) is null && profile.Select(atRoom with { World = null }) is null,
+            "A stale or unknown place displayed its backdrop.");
+        File.WriteAllBytes(export, png.Concat(new byte[] { 0 }).ToArray());
+        Throws<InvalidDataException>(() => profile.Read(name));
+    });
     Test("legacy_paths_exact_case_and_missing_are_observable", () =>
     {
         string folder = Path.Combine(root, "Csv"); Directory.CreateDirectory(folder);
