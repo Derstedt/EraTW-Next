@@ -80,8 +80,26 @@ if ($Case -eq 'IntegerWorld') {
     $constant.VariableIntArray3DLength[0] = (2L -shl 40) + (3L -shl 20) + 4L
     $constant.VariableIntArray3DLength[1] = 0L
     $constant.CharacterIntArray2DLength[0] = (2L -shl 32) + 3L
+    $declType = $assembly.GetType('MinorShift.Emuera.GameProc.UserDefinedVariableData', $true)
+    function AddCharacterDeclarations($world, [string] $floatName) {
+        $textDecl = [Activator]::CreateInstance($declType)
+        $textDecl.Name = 'MEMO'
+        $textDecl.TypeIsStr = $true
+        $textDecl.CharaData = $true
+        $textDecl.Lengths = [int[]]@(3)
+        [void]$world.CreateUserDefCharaVariable($textDecl)
+        $floatDecl = [Activator]::CreateInstance($declType)
+        $floatDecl.Name = $floatName
+        $floatDecl.TypeIsFloat = $true
+        $floatDecl.CharaData = $true
+        $floatDecl.Dimension = 2
+        $floatDecl.Lengths = [int[]]@(2,3)
+        [void]$world.CreateUserDefCharaVariable($floatDecl)
+    }
     $from = NewWorld
     $target = NewWorld
+    AddCharacterDeclarations $from 'RATIO'
+    AddCharacterDeclarations $target 'RATIO'
     $flag = IndexOf 'FLAG'
     $base = IndexOf 'BASE'
     $temporary = IndexOf 'TFLAG'
@@ -104,6 +122,10 @@ if ($Case -eq 'IntegerWorld') {
         $character.DataInteger[$number] = 11L
         $from.CharacterList.Add($character)
     }
+    $from.CharacterList[0].UserDefCVarDataList[0].SetValue('', 1)
+    $from.CharacterList[0].UserDefCVarDataList[0].SetValue('saved', 2)
+    $savedFloat = [BitConverter]::Int64BitsToDouble(0x7ff8000000000123L)
+    $from.CharacterList[1].UserDefCVarDataList[1].SetValue($savedFloat, 1, 2)
     $from.DataIntegerArray[$flag][80] = 2L
     $from.DataIntegerArray[$temporary][3] = 11L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 79L
@@ -119,13 +141,22 @@ if ($Case -eq 'IntegerWorld') {
     $json = [System.Text.Json.JsonSerializer]::Serialize($checkpoint, $checkpointType, $options)
     $checkpoint = [System.Text.Json.JsonSerializer]::Deserialize($json, $checkpointType, $options)
     $expectedNext = $rng.NextInt64(997)
+    $from.CharacterList[0].UserDefCVarDataList[0].SetValue('future', 2)
     $from.DataString[0] = 'future'
     $from.DataIntegerArray3D[0].SetValue(0L, 1, 2, 3)
     $from.DataIntegerArray[$flag][80] = 0L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 77L
     $from.CharacterList[0].DataString[$name] = 'future'
     $restored = $checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($target))
-    if ($target.CharacterList.Count -ne 2 -or $target.CharacterList[0].DataString[$name] -ne 'first' -or
+    $wrong = NewWorld
+    AddCharacterDeclarations $wrong 'NOT_RATIO'
+    try {
+        [void]$checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($wrong))
+        throw 'Expected mismatched character declaration to reject the checkpoint.'
+    } catch {
+        if ($_.Exception.InnerException -isnot [IO.InvalidDataException]) { throw }
+    }
+    if ($wrong.CharacterList.Count -ne 0 -or $target.CharacterList.Count -ne 2 -or $target.CharacterList[0].DataString[$name] -ne 'first' -or
         $target.CharacterList[1].DataString[$name] -ne 'second' -or
         $target.CharacterList[1].DataInteger[$number] -ne 11 -or
         $target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
@@ -134,6 +165,10 @@ if ($Case -eq 'IntegerWorld') {
         $target.DataStringArray[$globals][0] -ne 'target global' -or
         $target.DataString[0] -ne 'same day' -or $target.DataStringArray[$results][4] -ne 'choice' -or
         $target.CharacterList[0].DataStringArray[$cstr][2] -ne 'dialogue' -or
+        $null -ne $target.CharacterList[0].UserDefCVarDataList[0].GetValue(0) -or
+        $target.CharacterList[0].UserDefCVarDataList[0].GetValue(1) -cne '' -or
+        $target.CharacterList[0].UserDefCVarDataList[0].GetValue(2) -ne 'saved' -or
+        [BitConverter]::DoubleToInt64Bits($target.CharacterList[1].UserDefCVarDataList[1].GetValue(1, 2)) -ne 0x7ff8000000000123L -or
         $target.CharacterList[0].DataIntegerArray2D[0].GetValue(1, 2) -ne 13 -or
         $target.DataIntegerArray2D[0].GetValue(1, 3) -ne 31 -or
         $target.DataIntegerArray2D[0].GetValue(2, 3) -ne 0 -or
@@ -141,7 +176,7 @@ if ($Case -eq 'IntegerWorld') {
         $restored.NextInt64(997) -ne $expectedNext) {
         throw 'Prepared world lost built-in state, retained stale state, or touched globals.'
     }
-    'PASS: native built-in data, ordered roster and RNG round-trip through JSON without changing globals.'
+    'PASS: native built-in and declared character values, roster and RNG round-trip through JSON without changing globals.'
     return
 }
 if ($Case -eq 'Random') {

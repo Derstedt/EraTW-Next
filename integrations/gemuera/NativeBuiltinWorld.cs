@@ -82,14 +82,18 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
         }
     }
 
+    internal sealed record DeclaredCharacterValue(string Name, NativeDeclaredArray Values);
+
     internal sealed record Character(long[] Numbers, string?[] Text, Vector<long>[] Integers,
-        Vector<string>[] Strings, Matrix[] Matrices)
+        Vector<string>[] Strings, Matrix[] Matrices, DeclaredCharacterValue[] Declared)
     {
-        internal static Character Capture(CharacterData chara) =>
+        internal static Character Capture(CharacterData chara, VariableData variables) =>
             new(chara.DataInteger.ToArray(), chara.DataString.ToArray(),
                 chara.DataIntegerArray.Select(Vector<long>.Capture).ToArray(),
                 chara.DataStringArray.Select(Vector<string>.Capture).ToArray(),
-                chara.DataIntegerArray2D.Select(Matrix.Capture).ToArray());
+                chara.DataIntegerArray2D.Select(Matrix.Capture).ToArray(),
+                variables.UserDefinedCharaVarList.Select(token => new DeclaredCharacterValue(token.Name,
+                    NativeDeclaredArray.Capture((Array)chara.UserDefCVarDataList[token.ArrayIndex]))).ToArray());
 
         internal CharacterData Restore(VariableData target)
         {
@@ -102,6 +106,15 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
             for (int slot = 0; slot < Integers.Length; slot++) Integers[slot].RestoreInto(chara.DataIntegerArray[slot]);
             for (int slot = 0; slot < Strings.Length; slot++) Strings[slot].RestoreInto(chara.DataStringArray[slot]);
             Matrix.RestoreAll(Matrices, chara.DataIntegerArray2D);
+            if (Declared.Length != target.UserDefinedCharaVarList.Count)
+                throw new InvalidDataException("The prepared world has different character declarations.");
+            foreach (var token in target.UserDefinedCharaVarList)
+            {
+                var saved = Declared[token.ArrayIndex];
+                if (!string.Equals(saved.Name, token.Name, StringComparison.Ordinal))
+                    throw new InvalidDataException("The prepared world has a different character declaration.");
+                saved.Values.RestoreInto((Array)chara.UserDefCVarDataList[token.ArrayIndex]);
+            }
             return chara;
         }
     }
@@ -112,7 +125,7 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
         variables.DataStringArray.Select((array, index) => index == GlobalString ? null : Vector<string>.Capture(array)).ToArray(),
         variables.DataIntegerArray2D.Select(Matrix.Capture).ToArray(),
         variables.DataIntegerArray3D.Select(Matrix.Capture).ToArray(),
-        variables.CharacterList.Select(Character.Capture).ToArray(),
+        variables.CharacterList.Select(chara => Character.Capture(chara, variables)).ToArray(),
         NativeRandomCheckpoint.Capture(random));
 
     // The caller supplies a detached world prepared with the same definitions.
