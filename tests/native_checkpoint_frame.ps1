@@ -28,12 +28,7 @@ if ($Case -eq 'IntegerWorld') {
     $constant.ItemPrice = [long[]]::new(0)
     $names = $constantType.GetField('names', $flags).GetValue($constant)
     for ($i = 0; $i -lt $names.Length; $i++) { $names[$i] = [string[]]::new(0) }
-    function NewWorld {
-        $data = $dataType.GetConstructors()[0].Invoke([object[]]@($game, $constant))
-        $character = $characterType.GetConstructors()[0].Invoke([object[]]@($constant, $data))
-        $data.CharacterList.Add($character)
-        return $data
-    }
+    function NewWorld { return $dataType.GetConstructors()[0].Invoke([object[]]@($game, $constant)) }
     function IndexOf([string] $variable) {
         return [int][Enum]::Parse($codeType, $variable) -band [int][Enum]::Parse($codeType, '__LOWERCASE__')
     }
@@ -43,6 +38,14 @@ if ($Case -eq 'IntegerWorld') {
     $base = IndexOf 'BASE'
     $temporary = IndexOf 'TFLAG'
     $global = IndexOf 'GLOBAL'
+    $name = IndexOf 'NAME'
+    $number = IndexOf 'NO'
+    foreach ($labelText in 'first', 'second') {
+        $character = $characterType.GetConstructors()[0].Invoke([object[]]@($constant, $from))
+        $character.DataString[$name] = $labelText
+        $character.DataInteger[$number] = 11L
+        $from.CharacterList.Add($character)
+    }
     $from.DataIntegerArray[$flag][80] = 2L
     $from.DataIntegerArray[$temporary][3] = 11L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 79L
@@ -55,13 +58,17 @@ if ($Case -eq 'IntegerWorld') {
     $expectedNext = $rng.NextInt64(997)
     $from.DataIntegerArray[$flag][80] = 0L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 77L
+    $from.CharacterList[0].DataString[$name] = 'future'
     $restored = $checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($target))
-    if ($target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
+    if ($target.CharacterList.Count -ne 2 -or $target.CharacterList[0].DataString[$name] -ne 'first' -or
+        $target.CharacterList[1].DataString[$name] -ne 'second' -or
+        $target.CharacterList[1].DataInteger[$number] -ne 11 -or
+        $target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
         $target.DataIntegerArray[$temporary][3] -ne 11 -or $target.DataIntegerArray[$flag][81] -ne 0 -or
         $target.DataIntegerArray[$global][0] -ne 42 -or $restored.NextInt64(997) -ne $expectedNext) {
         throw 'Prepared world lost saved integer state, retained stale state, or touched globals.'
     }
-    'PASS: W2-style native BASE, FLAG, TFLAG and RNG restore without changing globals.'
+    'PASS: native roster order, W2 integer values and RNG restore without changing globals.'
     return
 }
 if ($Case -eq 'Random') {
