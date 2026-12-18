@@ -17,17 +17,23 @@ internal sealed class WaitCheckpointStore(string folder)
     internal bool SaveAutomatic(CheckpointNode node, Func<byte[]> capture)
     {
         if (_lastAutomatic == node) return false;
-        Write(PathFor(null), node, capture());
+        Write(PathFor(null), node, capture(), keepPrevious: false);
         _lastAutomatic = node;
         return true;
     }
 
     internal void SaveManual(int slot, CheckpointNode node, byte[] payload) =>
-        Write(PathFor(slot), node, payload);
+        Write(PathFor(slot), node, payload, keepPrevious: true);
 
-    internal WaitCheckpoint Read(int? slot, string contentRevision)
+    internal WaitCheckpoint Read(int? slot, string contentRevision) =>
+        ReadVersion(PathFor(slot), contentRevision);
+
+    internal WaitCheckpoint ReadPreviousManual(int slot, string contentRevision) =>
+        ReadVersion(PathFor(slot) + ".previous", contentRevision);
+
+    private static WaitCheckpoint ReadVersion(string path, string contentRevision)
     {
-        using var stream = File.OpenRead(PathFor(slot));
+        using var stream = File.OpenRead(path);
         var result = JsonSerializer.Deserialize<WaitCheckpoint>(stream);
         if (result is not { Version: 1, Node: { } node, Payload.Length: > 0 } ||
             node.ContentRevision != contentRevision)
@@ -42,7 +48,7 @@ internal sealed class WaitCheckpointStore(string folder)
             "manual-" + slot.Value.ToString(CultureInfo.InvariantCulture) + ".checkpoint");
     }
 
-    private static void Write(string target, CheckpointNode node, byte[] payload)
+    private static void Write(string target, CheckpointNode node, byte[] payload, bool keepPrevious)
     {
         if (node.Branch == Guid.Empty || node.Ordinal < 0 || string.IsNullOrWhiteSpace(node.ContentRevision) ||
             string.IsNullOrWhiteSpace(node.Continuation) || payload.Length == 0)
@@ -56,7 +62,10 @@ internal sealed class WaitCheckpointStore(string folder)
                 JsonSerializer.Serialize(stream, new WaitCheckpoint(1, node, payload));
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, target, overwrite: true);
+            if (keepPrevious && File.Exists(target))
+                File.Replace(temporary, target, target + ".previous");
+            else
+                File.Move(temporary, target, overwrite: !keepPrevious);
         }
         finally { File.Delete(temporary); }
     }

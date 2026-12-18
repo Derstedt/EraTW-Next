@@ -83,6 +83,26 @@ try
               NativeStatus.Describe(after).Contains("\u5df2\u8bfb\u6863 2"),
             "The restored native wait did not accept a fresh decision or report the native slot.");
     });
+    Test("manual_checkpoint_keeps_the_last_successfully_displaced_version", () =>
+    {
+        string folder = Path.Combine(root, "manual-with-backup");
+        var store = new WaitCheckpointStore(folder);
+        var older = new CheckpointNode(Guid.NewGuid(), 1, "content-r1", "old");
+        var later = older with { Ordinal = 2, Continuation = "later" };
+        var newest = later with { Ordinal = 3, Continuation = "newest" };
+        store.SaveManual(0, older, [1]);
+        store.SaveManual(0, later, [2]);
+        store.SaveManual(0, newest, [3]);
+        store.SaveAutomatic(older, () => [1]);
+        var reopened = new WaitCheckpointStore(folder);
+        Check(reopened.Read(0, "content-r1").Node == newest &&
+            reopened.ReadPreviousManual(0, "content-r1").Node == later,
+            "Backup was not the immediately preceding successful manual state.");
+        Throws<ArgumentException>(() => store.SaveManual(0, older, []));
+        Check(reopened.ReadPreviousManual(0, "content-r1").Payload.SequenceEqual(new byte[] { 2 }) &&
+            reopened.Read(null, "content-r1").Node == older,
+            "A failed replacement or automatic save affected manual history.");
+    });
     Test("wait_checkpoint_keeps_auto_and_manual_independent", () =>
     {
         string folder = Path.Combine(root, "checkpoint-slots");

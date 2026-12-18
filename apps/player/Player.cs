@@ -12,7 +12,7 @@ public partial class Player : Control
     private WaitCheckpointStore _demoCheckpoints = null!;
     private SyntheticRuntime? _demoDriver;
     private SpinBox _demoSlot = null!;
-    private Button _saveDemo = null!, _loadDemo = null!, _loadDemoAuto = null!;
+    private Button _saveDemo = null!, _loadDemo = null!, _loadDemoAuto = null!, _loadPrevious = null!;
     private bool _loadingDemo;
     private Label _status = null!, _scene = null!, _prompt = null!, _page = null!;
     private RichTextLabel _text = null!;
@@ -112,10 +112,13 @@ public partial class Player : Control
         _saveDemo = new Button { Text = "\u5408\u6210\u5b58\u6863", Disabled = true };
         _loadDemo = new Button { Text = "\u8bfb\u53d6\u9009\u4e2d\u69fd" };
         _loadDemoAuto = new Button { Text = "\u8bfb\u53d6\u5408\u6210\u81ea\u52a8\u6863" };
-        saves.AddChild(_demoSlot); saves.AddChild(_saveDemo); saves.AddChild(_loadDemo); saves.AddChild(_loadDemoAuto);
+        _loadPrevious = new Button { Text = "\u8bfb\u53d6\u69fd\u4f4d\u4e0a\u4e00\u7248" };
+        saves.AddChild(_demoSlot); saves.AddChild(_saveDemo); saves.AddChild(_loadDemo);
+        saves.AddChild(_loadPrevious); saves.AddChild(_loadDemoAuto);
         _saveDemo.Pressed += SaveDemo;
         _loadDemo.Pressed += () => _ = LoadDemoAsync((int)_demoSlot.Value);
         _loadDemoAuto.Pressed += () => _ = LoadDemoAsync(null);
+        _loadPrevious.Pressed += () => _ = LoadDemoAsync((int)_demoSlot.Value, previous: true);
         GetTree().AutoAcceptQuit = false;
         if (OS.GetCmdlineUserArgs().Contains("--self-test"))
             _ = RunSmokeTestsAsync();
@@ -135,15 +138,17 @@ public partial class Player : Control
         { _status.Text = error.Message; }
     }
 
-    private async Task LoadDemoAsync(int? slot)
+    private async Task LoadDemoAsync(int? slot, bool previous = false)
     {
         if (_loadingDemo) return;
         _loadingDemo = true;
-        _loadDemo.Disabled = _loadDemoAuto.Disabled = true;
+        _loadDemo.Disabled = _loadDemoAuto.Disabled = _loadPrevious.Disabled = true;
         try
         {
             // Validate the stored wait before disturbing a running scene.
-            var saved = _demoCheckpoints.Read(slot, SyntheticRuntime.CheckpointRevision);
+            var saved = previous && slot is int manual
+                ? _demoCheckpoints.ReadPreviousManual(manual, SyntheticRuntime.CheckpointRevision)
+                : _demoCheckpoints.Read(slot, SyntheticRuntime.CheckpointRevision);
             if (saved.Node.Continuation is not ("menu" or "name") ||
                 JsonSerializer.Deserialize<long>(saved.Payload) < 0)
                 throw new InvalidDataException("Unknown synthetic checkpoint.");
@@ -156,7 +161,7 @@ public partial class Player : Control
         finally
         {
             _loadingDemo = false;
-            _loadDemo.Disabled = _loadDemoAuto.Disabled = false;
+            _loadDemo.Disabled = _loadDemoAuto.Disabled = _loadPrevious.Disabled = false;
             RenderPrompt();
         }
     }
