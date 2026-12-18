@@ -175,6 +175,17 @@ class BackdropTests(unittest.TestCase):
             export(self.sources, plan, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_export_reports_every_failed_scene_without_publishing(self):
+        valid = self.selection()
+        plan = {"observation": "place", "scenes": {
+            "ready": valid, "stale": {**valid, "revision": "old"},
+            "bad-crop": {**valid, "crop": [0, 0, 0, 0]},
+        }}
+        with self.assertRaises(AuthoringError) as caught:
+            export(self.sources, plan, self.output)
+        self.assertEqual(["stale", "bad-crop"], [item["name"] for item in caught.exception.details["failures"]])
+        self.assertFalse(self.output.exists())
+
     def test_import_dependency_participates_in_revision(self):
         before = self.selection("sandbox")
         self.sandbox.close()

@@ -16,7 +16,7 @@ import time
 import zipfile
 from tools.authoring.document import AuthoringError
 from tools.authoring.publication import publish_new
-from .backdrops import load_json
+from .backdrops import export_error, load_json, require_valid_selections, selection_failure
 from .pck import Pck
 from .raster import image_module
 from .source import Bundle
@@ -137,23 +137,32 @@ def export(sources: dict, plan: dict, destination: Path, *, max_pixels: int = DE
         stage = Path(temp) / "package"
         stage.mkdir()
         emitted, results, rendered = {}, {}, {}
-        prepared = {}
+        prepared, failures = {}, []
         for name, selection in choices.items():
             key = json.dumps(selection, ensure_ascii=False, sort_keys=True)
             if key not in prepared:
-                info = reader.inspect(selection["source"], selection["descriptor"], selection["entry"],
-                                      encoding=selection.get("encoding"), bounds=selection.get("bounds", "strict"),
-                                      consume=lambda image, frame: _emit(stage, emitted, image, "sprite"))
-                if info["revision"] != selection["revision"]:
-                    raise AuthoringError("conflict", "Sprite dependencies changed; inspect and explicitly select again.")
+                try:
+                    info = reader.inspect(selection["source"], selection["descriptor"], selection["entry"],
+                                          encoding=selection.get("encoding"), bounds=selection.get("bounds", "strict"),
+                                          consume=lambda image, frame: _emit(stage, emitted, image, "sprite"))
+                    if info["revision"] != selection["revision"]:
+                        raise AuthoringError("conflict", "Sprite dependencies changed; inspect and explicitly select again.")
+                except AuthoringError as error:
+                    failures.append(selection_failure("sprite", name, error))
+                    continue
                 prepared[key] = info
             results[name] = prepared[key]
         for name, spec in previews.items():
-            image, info = compose(stage, results, spec, max_pixels)
+            try:
+                image, info = compose(stage, results, spec, max_pixels)
+            except AuthoringError as error:
+                failures.append(selection_failure("preview", name, error))
+                continue
             try:
                 rendered[name] = {**info, **_emit(stage, emitted, image, "preview")}
             finally:
                 image.close()
+        require_valid_selections(failures)
         reader.verify()
         manifest = {"format": "eratw-local-sprites-experimental-1", "sprites": results, "previews": rendered,
                     "redistribution_authorized": False, "runtime_validation": "not-performed",
@@ -223,8 +232,7 @@ def main(argv=None):
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
         return 0
     except (AuthoringError, OSError, ValueError, zipfile.BadZipFile) as exc:
-        print(json.dumps({"ok": False, "error": {"code": getattr(exc, "code", "io"),
-                                                "message": str(exc)}}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": export_error(exc)}, ensure_ascii=False))
         return 2
 
 

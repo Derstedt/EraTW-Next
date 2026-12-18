@@ -38,6 +38,22 @@ def load_json(text: str):
         return value
     return json.loads(text, object_pairs_hook=unique)
 
+def selection_failure(kind: str, name: str, error: AuthoringError) -> dict:
+    return {"kind": kind, "name": name, "code": error.code, "message": str(error)}
+
+
+def require_valid_selections(failures: list[dict]) -> None:
+    if failures:
+        first = failures[0]
+        raise AuthoringError(first["code"], first["message"], details={"failures": failures})
+
+
+def export_error(error: Exception) -> dict:
+    result = {"code": getattr(error, "code", "io"), "message": str(error)}
+    if details := getattr(error, "details", None):
+        result["details"] = details
+    return result
+
 
 def inspect(source, path: str, *, frame: int | None = None) -> dict:
     image, info = load_asset(source, path, frame=frame)
@@ -120,18 +136,22 @@ def export(sources: dict, plan: dict, destination: Path) -> dict:
         stage.mkdir()
         profile, provenance, emitted = {"observation": watch, "scenes": {}}, {}, {}
         # Cache output identity/metadata only, not all decoded textures.
-        prepared = {}
+        prepared, failures = {}, []
         for scene, selection in scenes.items():
             identity = json.dumps(selection, sort_keys=True, ensure_ascii=False)
             if identity not in prepared:
                 source = sources[selection["source"]]
-                image, info = load_asset(source, selection["path"], frame=selection.get("frame"))
                 try:
-                    if info["revision"] != selection["revision"]:
-                        raise AuthoringError("conflict", "Selected asset changed; inspect and explicitly select it again.")
-                    data = _png(image, selection)
-                finally:
-                    image.close()
+                    image, info = load_asset(source, selection["path"], frame=selection.get("frame"))
+                    try:
+                        if info["revision"] != selection["revision"]:
+                            raise AuthoringError("conflict", "Selected asset changed; inspect and explicitly select it again.")
+                        data = _png(image, selection)
+                    finally:
+                        image.close()
+                except AuthoringError as error:
+                    failures.append(selection_failure("scene", scene, error))
+                    continue
                 digest = hashlib.sha256(data).hexdigest()
                 filename = "bg-" + digest + ".png"
                 if filename not in emitted:
@@ -143,6 +163,7 @@ def export(sources: dict, plan: dict, destination: Path) -> dict:
             filename, info = prepared[identity]
             profile["scenes"][scene] = filename
             provenance[scene] = info
+        require_valid_selections(failures)
         profile_data = json.dumps(profile, ensure_ascii=False, indent=2).encode("utf-8")
         if len(profile_data) > MAX_PROFILE:
             raise AuthoringError("consumer", "Current UI profile exceeds 32 KiB; no mappings were dropped.")
@@ -195,7 +216,7 @@ def main():
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
         return 0
     except (AuthoringError, OSError, ValueError, zipfile.BadZipFile) as exc:
-        print(json.dumps({"ok": False, "error": {"code": getattr(exc, "code", "io"), "message": str(exc)}}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": export_error(exc)}, ensure_ascii=False))
         return 2
 
 

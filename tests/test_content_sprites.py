@@ -335,6 +335,17 @@ class SpriteTests(unittest.TestCase):
                 export(self.sources,{"sprites":choices},self.output)
             self.assertFalse(self.output.exists())
 
+    def test_export_reports_bad_sprites_and_independent_bad_preview(self):
+        valid = self.select()
+        plan = {"sprites": {"ready": valid, "stale": {**valid, "revision": "old"},
+                            "bad-entry": {**valid, "entry": 999}},
+                "previews": {"bad-frame": {"layers": [{"sprite": "ready", "frame": 999}]}}}
+        with self.assertRaises(AuthoringError) as caught:
+            export(self.sources, plan, self.output)
+        self.assertEqual([("sprite", "stale"), ("sprite", "bad-entry"), ("preview", "bad-frame")],
+                         [(item["kind"], item["name"]) for item in caught.exception.details["failures"]])
+        self.assertFalse(self.output.exists())
+
     def test_existing_racing_destination_is_not_clobbered(self):
         from tools.content.sprites import publish_new
         plan={"sprites":{"x":self.select()}}
