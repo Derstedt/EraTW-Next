@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,25 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'Random') {
+    $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeRandomCheckpoint')
+    if ($null -eq $checkpointType) { throw 'Native RNG checkpoint is not implemented.' }
+    $randomType = $assembly.GetType('MinorShift._Library.MTRandom', $true)
+    $constructor = $randomType.GetConstructor([type[]]@([long]))
+    $active = $constructor.Invoke([object[]]@([long]12345))
+    $uninterrupted = $constructor.Invoke([object[]]@([long]12345))
+    [void]$active.NextInt64(100)
+    [void]$uninterrupted.NextInt64(100)
+    $checkpoint = $checkpointType.GetMethod('Capture', $flags).Invoke($null, [object[]]@($active))
+    $expected = $uninterrupted.NextInt64(1000000)
+    if ($active.NextInt64(1000000) -ne $expected) { throw 'Capturing changed the live RNG.' }
+    $resumed = $checkpointType.GetMethod('Restore', $flags).Invoke($checkpoint, $null)
+    if ($resumed.NextInt64(1000000) -ne $expected -or $resumed.NextDouble() -ne $uninterrupted.NextDouble()) {
+        throw 'Restored RNG did not continue the exact native sequence.'
+    }
+    'PASS: real native MTRandom continues from the snapshot without changing the live stream.'
+    return
+}
 if ($Case -eq 'WaitRequest') {
     $descriptor = $assembly.GetType('MinorShift.Emuera.GameProc.NativeWaitRequest')
     if ($null -eq $descriptor) { throw 'Native wait request restore is not implemented.' }
