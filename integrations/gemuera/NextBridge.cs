@@ -88,6 +88,9 @@ internal static class NextBridge
         global::EmueraThread.instance.ResetNextAuthority();
     }
 
+    internal static bool CanSubmitPlayer(NativeFrame? displayed) =>
+        displayed is not null && global::EmueraThread.instance.CanSubmitNextPlayer(displayed);
+
     public static NativeFrame? Observe() => global::EmueraThread.instance.ObserveNextInput();
     public static NativeAgentPermit? GrantAgent(string context, string role) =>
         global::EmueraThread.instance.GrantNextAgent(context, role);

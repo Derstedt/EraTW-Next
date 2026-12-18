@@ -16,6 +16,13 @@ public partial class EmueraThread
             NextBridge.StoreLatest(frame);
         }
     }
+    internal bool CanSubmitNextPlayer(NativeFrame displayed)
+    {
+        lock (inputGate)
+            return pendingInput is null &&
+                NextBridge.Matches(displayed.SessionId, displayed.RequestId, displayed.Revision) &&
+                _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+    }
     internal NativeFrame? ObserveNextInput()
     {
         lock (inputGate)

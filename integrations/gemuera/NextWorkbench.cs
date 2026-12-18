@@ -21,7 +21,7 @@ public partial class NextWorkbench : Control
     private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
     private NativeControl? _control;
-    private bool _controlFailureShown;
+    private bool _controlFailureShown, _playerCanSubmit;
     private PresentationJournal? _stream;
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
@@ -225,6 +225,8 @@ public partial class NextWorkbench : Control
                 _cursor = 0; _shown = null;
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _worldStatus.Hide();
+                _playerCanSubmit = false;
+                RenderChoices(); RenderInput();
                 AddHistorySession(journal);
             }
             if (_presentationFailure is not null) return;
@@ -245,6 +247,13 @@ public partial class NextWorkbench : Control
                 RenderScreen();
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
+            }
+            // Ownership may change without creating a new journal event.
+            bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
+            if (canSubmit != _playerCanSubmit)
+            {
+                _playerCanSubmit = canSubmit;
+                RenderChoices(); RenderInput();
             }
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
@@ -295,6 +304,7 @@ public partial class NextWorkbench : Control
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
                 if (!NativeDecision.KeepsChoicePage(_shown, frame)) _choiceOffset = 0;
                 _shown = frame;
+                _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 _worldStatus.Text = NativeStatus.Describe(frame);
@@ -322,7 +332,7 @@ public partial class NextWorkbench : Control
 
     private void RenderInput()
     {
-        bool waiting = _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = _playerCanSubmit && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
@@ -341,7 +351,7 @@ public partial class NextWorkbench : Control
             button.Visible = present;
             if (!present) continue;
             button.Text = frame!.Choices[index].Label;
-            button.Disabled = _transitioning || frame.Ended || frame.RequestId < 0 ||
+            button.Disabled = !_playerCanSubmit || _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }
         _page.Text = frame is null || frame.Choices.Length == 0 ? "" :
