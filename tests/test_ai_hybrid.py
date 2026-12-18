@@ -191,12 +191,25 @@ class HybridTests(unittest.TestCase):
                 self.assertIn(result["status"], ("original_preferred", "author_silence"))
         self.assertEqual(len(self.generator.calls), 0)
 
-    def test_only_explicit_gaps_automatically_call(self):
+    def test_gap_mode_static_slot_labels_do_not_auto_generate(self):
         for coverage in ("empty", "sparse"):
-            result = self.step(self.runtime("gaps"), replace(self.slot, coverage=coverage))
-            self.assertEqual(result["status"], "generated")
-            self.assertEqual(result["effects"], "none")
-        self.assertEqual(len(self.generator.calls), 2)
+            with self.subTest(coverage=coverage):
+                result = self.step(self.runtime("gaps"), replace(self.slot, coverage=coverage))
+                self.assertEqual(result["status"], "original_preferred")
+                self.assertEqual(result["original"], self.native.frame["Lines"])
+        self.assertFalse(self.generator.calls)
+
+    def test_gap_mode_uses_reviewed_execution_without_issuing_a_native_action(self):
+        # Stub only the execution evidence reader; this tests the sidecar decision, not H07.
+        context = replace(self.ctx(), dynamic=canonical({"native_output": []}),
+                          execution={"coverage": "supplementable"})
+        with patch("tools.ai.runtime.capture_execution", return_value=context):
+            result = self.step(self.runtime("gaps"), execution=object())
+        self.assertEqual(result["status"], "generated")
+        self.assertEqual(result["overlay"], OUTPUT)
+        self.assertEqual(result["effects"], "none")
+        self.assertEqual(len(self.generator.calls), 1)
+        self.assertFalse(self.native.sent)
 
     def test_manual_generation_is_a_draft_not_automatic_publication(self):
         runtime = self.runtime()

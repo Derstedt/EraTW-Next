@@ -228,8 +228,9 @@ class HybridRuntime:
                                   overlay=self._last[2] if valid else None)
                 if self.policy.mode == "offline":
                     return finish(frame, "offline_miss")
+                # Static slot metadata cannot establish what this branch actually printed.
                 should_generate = manual or (
-                    self.policy.mode == "gaps" and (context.execution is not None or slot.coverage in {"empty", "sparse"}))
+                    self.policy.mode == "gaps" and context.execution is not None)
                 if not should_generate:
                     return finish(frame, "original_preferred")
             if self._attempted.get(task) == context.guard and not (retry and manual and not action):
