@@ -165,16 +165,35 @@ if ($Case -eq 'IntegerWorld') {
     $from.DataIntegerArray[$flag][80] = 0L
     $from.CharacterList[0].DataIntegerArray[$base][1] = 77L
     $from.CharacterList[0].DataString[$name] = 'future'
-    $restored = $checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($target))
+    $oldCharacter = $characterType.GetConstructors()[0].Invoke([object[]]@($constant, $target))
+    $target.CharacterList.Add($oldCharacter)
+    $existingFlagToken = $target.GetSystemVariableToken('FLAG')
+    $existingFlags = $target.DataIntegerArray[$flag]
+    $prepare = $checkpointType.GetMethod('PrepareInto', $flags)
+    $prepared = $prepare.Invoke($checkpoint, [object[]]@($target))
+    if ($target.CharacterList.Count -ne 1 -or -not [object]::ReferenceEquals($target.CharacterList[0], $oldCharacter) -or
+        $target.DataIntegerArray[$flag][81] -ne 99 -or $targetStatics[2].GetArray().GetValue(1) -ne 92) {
+        throw 'Preparing a checkpoint modified the active world before commit.'
+    }
+    $prepared.Commit.Invoke()
+    $restored = $prepared.Random
     $wrong = NewWorld
-    AddCharacterDeclarations $wrong 'NOT_RATIO'
+    AddCharacterDeclarations $wrong 'RATIO'
+    $wrongStatics = AddStaticDeclarations $wrong 50
+    $wrong.DataString[0] = 'unchanged'
+    $wrong.DataIntegerArray[$flag][80] = 41L
+    $dataType.GetField('userDefinedStaticVarList', $flags).GetValue($wrong).RemoveAt(2)
     try {
-        [void]$checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($wrong))
-        throw 'Expected mismatched character declaration to reject the checkpoint.'
+        [void]$prepare.Invoke($checkpoint, [object[]]@($wrong))
+        throw 'Expected mismatched static declaration to reject the checkpoint.'
     } catch {
         if ($_.Exception.InnerException -isnot [IO.InvalidDataException]) { throw }
     }
-    if ($wrong.CharacterList.Count -ne 0 -or $target.CharacterList.Count -ne 2 -or $target.CharacterList[0].DataString[$name] -ne 'first' -or
+    if ($wrong.CharacterList.Count -ne 0 -or $wrong.DataString[0] -ne 'unchanged' -or
+        $wrong.DataIntegerArray[$flag][80] -ne 41 -or $wrongStatics[0].GetArray().GetValue(1) -ne 50 -or
+        -not [object]::ReferenceEquals($target.GetSystemVariableToken('FLAG'), $existingFlagToken) -or
+        -not [object]::ReferenceEquals($target.DataIntegerArray[$flag], $existingFlags) -or
+        $target.CharacterList.Count -ne 2 -or $target.CharacterList[0].DataString[$name] -ne 'first' -or
         $target.CharacterList[1].DataString[$name] -ne 'second' -or
         $target.CharacterList[1].DataInteger[$number] -ne 11 -or
         $target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
@@ -196,7 +215,7 @@ if ($Case -eq 'IntegerWorld') {
         $restored.NextInt64(997) -ne $expectedNext) {
         throw 'Prepared world lost built-in state, retained stale state, or touched globals.'
     }
-    'PASS: native built-in, character DIM, static DIM, roster and RNG round-trip without rolling back globals.'
+    'PASS: native world prepares without writes; commit restores roster and variables without replacing bound tokens.'
     return
 }
 if ($Case -eq 'Random') {

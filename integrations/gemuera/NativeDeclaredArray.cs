@@ -20,13 +20,18 @@ internal sealed record NativeDeclaredArray(int[] Shape, long[]? Integers, long[]
         throw new InvalidDataException("Unsupported script-declared variable type.");
     }
 
-    internal void RestoreInto(Array target)
+    internal void Validate(Array target)
     {
         var type = target.GetType().GetElementType();
         if (Shape.Length != target.Rank || !Shape.SequenceEqual(Enumerable.Range(0, target.Rank).Select(target.GetLength)) ||
             (type == typeof(long) ? Integers?.Length : type == typeof(double) ? FloatBits?.Length :
                 type == typeof(string) ? Text?.Length : null) != target.Length)
             throw new InvalidDataException("The script declaration does not match the checkpoint.");
+    }
+
+    internal void RestoreInto(Array target)
+    {
+        var type = target.GetType().GetElementType();
 
         var indices = new int[target.Rank];
         for (int cell = 0; cell < target.Length; cell++)

@@ -56,18 +56,29 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
             return new(new[] { array.GetLength(0), array.GetLength(1), array.GetLength(2) }, entries.ToArray());
         }
 
-        internal static void RestoreAll(Matrix[] saved, Array[] target)
+        internal static Action PrepareAll(Matrix[] saved, Array[] target)
         {
             if (saved.Length != target.Length)
                 throw new InvalidDataException("The prepared world has different matrix definitions.");
             for (int slot = 0; slot < saved.Length; slot++)
-                saved[slot].RestoreInto(target[slot]);
+                saved[slot].Validate(target[slot]);
+            return () =>
+            {
+                for (int slot = 0; slot < saved.Length; slot++)
+                    saved[slot].RestoreInto(target[slot]);
+            };
+        }
+
+        private void Validate(Array array)
+        {
+            if (Shape.Length != array.Rank || Shape.Where((size, rank) => size != array.GetLength(rank)).Any())
+                throw new InvalidDataException("The prepared world has a different matrix shape.");
+            if (Entries.Any(entry => (uint)entry.Key >= (uint)array.Length))
+                throw new InvalidDataException("A saved matrix entry is outside its definition.");
         }
 
         private void RestoreInto(Array array)
         {
-            if (Shape.Length != array.Rank || Shape.Where((size, rank) => size != array.GetLength(rank)).Any())
-                throw new InvalidDataException("The prepared world has a different matrix shape.");
             Array.Clear(array);
             int width = Shape[1];
             if (array is long[,] matrix)
@@ -106,7 +117,7 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
             Text.CopyTo(chara.DataString, 0);
             for (int slot = 0; slot < Integers.Length; slot++) Integers[slot].RestoreInto(chara.DataIntegerArray[slot]);
             for (int slot = 0; slot < Strings.Length; slot++) Strings[slot].RestoreInto(chara.DataStringArray[slot]);
-            Matrix.RestoreAll(Matrices, chara.DataIntegerArray2D);
+            Matrix.PrepareAll(Matrices, chara.DataIntegerArray2D)();
             if (Declared.Length != target.UserDefinedCharaVarList.Count)
                 throw new InvalidDataException("The prepared world has different character declarations.");
             foreach (var token in target.UserDefinedCharaVarList)
@@ -114,7 +125,9 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
                 var saved = Declared[token.ArrayIndex];
                 if (!string.Equals(saved.Name, token.Name, StringComparison.Ordinal))
                     throw new InvalidDataException("The prepared world has a different character declaration.");
-                saved.Values.RestoreInto((Array)chara.UserDefCVarDataList[token.ArrayIndex]);
+                var array = (Array)chara.UserDefCVarDataList[token.ArrayIndex];
+                saved.Values.Validate(array);
+                saved.Values.RestoreInto(array);
             }
             return chara;
         }
@@ -130,23 +143,38 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
         variables.NextCaptureStaticDeclarations(),
         NativeRandomCheckpoint.Capture(random));
 
-    // The caller supplies a detached world prepared with the same definitions.
-    internal MTRandom RestoreInto(VariableData target)
+    internal sealed record PreparedWorld(MTRandom Random, Action Commit);
+
+    // Called on the VM owner, using its fixed, already parsed definitions.
+    // Existing variable tokens cache the original backing containers.
+    internal PreparedWorld PrepareInto(VariableData target)
     {
         if (target.DataString.Length != Text.Length || target.DataIntegerArray.Length != Integers.Length ||
-            target.DataStringArray.Length != Strings.Length || target.CharacterList.Count != 0)
+            target.DataStringArray.Length != Strings.Length)
             throw new InvalidDataException("The prepared world does not match the checkpoint.");
         var random = Random.Restore();
         var roster = Characters.Select(chara => chara.Restore(target)).ToArray();
-        Text.CopyTo(target.DataString, 0);
+        var restoreMatrices = Matrix.PrepareAll(Matrices, target.DataIntegerArray2D);
+        var restoreCubes = Matrix.PrepareAll(Cubes, target.DataIntegerArray3D);
+        var restoreStatics = target.NextPrepareStaticDeclarations(StaticDeclarations);
         for (int index = 0; index < Integers.Length; index++)
-            if (index != GlobalInteger) Integers[index]!.RestoreInto(target.DataIntegerArray[index]);
+            if (index != GlobalInteger && (Integers[index] is not { Length: >= 0, Entries: not null }))
+                throw new InvalidDataException("The checkpoint is missing an integer vector.");
         for (int index = 0; index < Strings.Length; index++)
-            if (index != GlobalString) Strings[index]!.RestoreInto(target.DataStringArray[index]);
-        Matrix.RestoreAll(Matrices, target.DataIntegerArray2D);
-        Matrix.RestoreAll(Cubes, target.DataIntegerArray3D);
-        target.NextRestoreStaticDeclarations(StaticDeclarations);
-        target.CharacterList.AddRange(roster);
-        return random;
+            if (index != GlobalString && (Strings[index] is not { Length: >= 0, Entries: not null }))
+                throw new InvalidDataException("The checkpoint is missing a text vector.");
+        return new(random, () =>
+        {
+            Text.CopyTo(target.DataString, 0);
+            for (int index = 0; index < Integers.Length; index++)
+                if (index != GlobalInteger) Integers[index]!.RestoreInto(target.DataIntegerArray[index]);
+            for (int index = 0; index < Strings.Length; index++)
+                if (index != GlobalString) Strings[index]!.RestoreInto(target.DataStringArray[index]);
+            restoreMatrices();
+            restoreCubes();
+            restoreStatics();
+            target.CharacterList.Clear();
+            target.CharacterList.AddRange(roster);
+        });
     }
 }
