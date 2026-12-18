@@ -105,6 +105,22 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.raw, self.source.read_bytes())
         self.assert_no_staging()
 
+    def test_export_receipt_does_not_sign_a_later_replacement(self):
+        published = []
+        later = self.root / "another-writer.tmp"
+        later.write_bytes(b"another writer's output")
+
+        def publish_then_replace(source, destination):
+            published.append(hashlib.sha256(source.read_bytes()).hexdigest())
+            publish_new(source, destination)
+            os.replace(later, destination)
+
+        with patch("tools.authoring.workspace.publish_new", side_effect=publish_then_replace):
+            result = self.export()
+        self.assertEqual(published, [result["sha256"]])
+        self.assertEqual(b"another writer's output", self.destination.read_bytes())
+        self.assert_no_staging()
+
     def test_export_publication_failure_has_no_partial_target(self):
         with patch("tools.authoring.workspace.publish_new", side_effect=PermissionError("denied")):
             with self.assertRaises(PermissionError):
