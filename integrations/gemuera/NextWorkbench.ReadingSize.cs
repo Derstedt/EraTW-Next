@@ -34,9 +34,33 @@ public partial class NextWorkbench
             CustomMinimumSize = new Vector2(300, 100)
         };
         _previewMargins.AddChild(_readingSample);
-        _readingDialog.Confirmed += () => ApplyReadingLayout(
-            _readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId());
+        const string path = "user://next-reading.cfg";
+        var settings = new ConfigFile();
+        if (settings.Load(path) == Error.Ok)
+        {
+            _readingPoints = ReadLayoutValue(settings, "points", ReadingSizes, _readingPoints);
+            _readingSpacing = ReadLayoutValue(settings, "spacing", ReadingSpacings, _readingSpacing);
+            _readingGutter = ReadLayoutValue(settings, "gutter", ReadingGutters, _readingGutter);
+        }
+        _readingDialog.Confirmed += () =>
+        {
+            ApplyReadingLayout(_readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId());
+            settings.SetValue("reading", "points", _readingPoints);
+            settings.SetValue("reading", "spacing", _readingSpacing);
+            settings.SetValue("reading", "gutter", _readingGutter);
+            if (settings.Save(path) != Error.Ok) GD.PushWarning("Reading settings could not be saved.");
+        };
         ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter);
+    }
+
+    private static int ReadLayoutValue(ConfigFile settings, string key, int[] choices, int fallback)
+    {
+        var value = settings.GetValue("reading", key, fallback);
+        if (value.VariantType != Variant.Type.Int) return fallback;
+        long number = value.AsInt64();
+        foreach (int choice in choices)
+            if (choice == number) return choice;
+        return fallback;
     }
 
     private OptionButton AddReadingPicker(VBoxContainer parent, string text, int[] sizes)
