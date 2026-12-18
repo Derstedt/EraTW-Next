@@ -57,10 +57,10 @@ def main() -> int:
     args = parser.parse_args()
     client = NativeClient(args.endpoint)
     # One application-level request on stdin, exactly one response on stdout.
-    request = json.load(sys.stdin)
+    request = json.load(sys.stdin.buffer)
     operation = request.pop("operation")
     result = client.request(operation, **request)
-    print(json.dumps(result, ensure_ascii=False))
+    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
     return 0 if result.get("ok") else 1
 
 
