@@ -38,7 +38,8 @@ class PlayerDemoSourceTests(unittest.TestCase):
     def test_native_launch_passes_explicit_npc_points(self):
         points = str(run_player.ROOT / "tests" / "test_player_demo_source.py")
         args = ["run_player", "--upstream", str(run_player.ROOT), "--control", "endpoint.json",
-                "--watch", points, "--npc-points", points, "--trace-function", "SCENE"]
+                "--watch", points, "--npc-points", points, "--trace-function", "SCENE",
+                "--route-map", points, "--stage-score", points]
         with patch("sys.argv", args), patch.object(run_player.shutil, "which", side_effect=lambda name: name), patch.object(
             run_player.subprocess, "run"
         ), patch.object(run_player.subprocess, "call", return_value=0) as start:
@@ -46,3 +47,5 @@ class PlayerDemoSourceTests(unittest.TestCase):
         self.assertIn("--next-npc-points=" + points, start.call_args.args[0])
         self.assertIn("--next-watch=" + points, start.call_args.args[0])
         self.assertIn("--next-trace-function=SCENE", start.call_args.args[0])
+        self.assertIn("--next-route-map=" + points, start.call_args.args[0])
+        self.assertIn("--next-stage-score=" + points, start.call_args.args[0])
