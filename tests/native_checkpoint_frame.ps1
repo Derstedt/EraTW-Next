@@ -308,6 +308,7 @@ if ($Case -ne 'Frame') {
             $restoreStack = $stateType.GetMethod('RestoreNextStack', $flags)
             if ($null -eq $captureStack -or $null -eq $restoreStack) { throw 'Native stack restore is not implemented.' }
             $childLabel = NewHandler 'ERB/sub.erb' 70 'SUBROUTINE'
+            if ($Case -eq 'VmCheckpoint') { $childLabel.LocalFloatLength = 1 }
             $source.AddLabel($childLabel)
             $destination.AddLabel((NewHandler 'ERB/sub.erb' 70 'SUBROUTINE'))
             $child = $callType.GetMethod('CreateCalledFunctionMethod').Invoke($null, [object[]]@($childLabel, 'SUBROUTINE'))
@@ -354,12 +355,17 @@ if ($Case -ne 'Frame') {
                 [void]$evaluator.GetNextRand(100L)
                 $captureVm = $processType.GetMethod('NextCaptureVmCheckpoint', $flags)
                 $prepareVm = $processType.GetMethod('NextPrepareVmCheckpoint', $flags)
+                $floatBits = 0x7ff8000000000123L
+                $state.CurrentContext.LocalFloats[0] = [BitConverter]::Int64BitsToDouble($floatBits)
+                $state.CurrentContext.ArgFloats = [double[]]@([BitConverter]::Int64BitsToDouble([long]::MinValue))
                 $saved = $captureVm.Invoke($process, $null)
                 $options = [System.Text.Json.JsonSerializerOptions]::new()
                 $json = [System.Text.Json.JsonSerializer]::Serialize($saved, $vmType, $options)
                 $decoded = [System.Text.Json.JsonSerializer]::Deserialize($json, $vmType, $options)
                 $expectedRandom = $evaluator.GetNextRand(9999L)
                 $state.CurrentContext.LocalIntegers[0] = 0
+                $state.CurrentContext.LocalFloats[0] = 0
+                $state.CurrentContext.ArgFloats[0] = 0
                 $evaluator.VariableData.DataIntegerArray[$flag][80] = 0L
                 $processType.GetField('labelDic', $flags).SetValue($process, $destination)
 
@@ -374,6 +380,8 @@ if ($Case -ne 'Frame') {
                 $copy = $process.State
                 if ($evaluator.VariableData.DataIntegerArray[$flag][80] -ne 2 -or
                     $evaluator.GetNextRand(9999L) -ne $expectedRandom -or
+                    [BitConverter]::DoubleToInt64Bits($copy.CurrentContext.LocalFloats[0]) -ne $floatBits -or
+                    [BitConverter]::DoubleToInt64Bits($copy.CurrentContext.ArgFloats[0]) -ne [long]::MinValue -or
                     -not [object]::ReferenceEquals($copy, $processType.GetField('originalState', $flags).GetValue($process)) -or
                     -not [object]::ReferenceEquals($request, $consoleType.GetField('inputReq', $flags).GetValue($console))) {
                     throw 'VM commit lost world state/RNG or prematurely changed the console wait.'
