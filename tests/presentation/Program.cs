@@ -79,6 +79,26 @@ try
               NativeStatus.Describe(after).Contains("\u5df2\u8bfb\u6863 2"),
             "The restored native wait did not accept a fresh decision or report the native slot.");
     });
+    Test("wait_checkpoint_keeps_auto_and_manual_independent", () =>
+    {
+        string folder = Path.Combine(root, "checkpoint-slots");
+        var store = new WaitCheckpointStore(folder);
+        var first = new CheckpointNode(Guid.NewGuid(), 1, "content-r1", "first-choice");
+        var second = first with { Ordinal = 2, Continuation = "second-choice" };
+        Check(store.SaveAutomatic(first, () => [1]), "First waiting node was not saved.");
+        Check(!store.SaveAutomatic(first, () => throw new Exception("Redraw captured again.")),
+            "A redraw replaced the rolling save.");
+        store.SaveManual(0, first, [1]);
+        Check(store.SaveAutomatic(second, () => [2]), "A distinct node did not roll the automatic slot.");
+        var reopened = new WaitCheckpointStore(folder);
+        Check(reopened.Read(null, "content-r1").Node == second &&
+            reopened.Read(null, "content-r1").Payload.SequenceEqual(new byte[] { 2 }) &&
+            reopened.Read(0, "content-r1").Node == first, "Automatic save overwrote the free slot.");
+        Throws<InvalidDataException>(() => reopened.Read(0, "content-r2"));
+        Throws<IOException>(() => store.SaveAutomatic(second with { Ordinal = 3 },
+            () => throw new IOException("VM snapshot failed.")));
+        Check(reopened.Read(null, "content-r1").Node == second, "A failed capture erased the last valid save.");
+    });
     Test("native_status_location_transition", () =>
     {
         NativeWorld Place(long area) => new(null, [
