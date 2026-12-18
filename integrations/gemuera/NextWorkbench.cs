@@ -284,7 +284,7 @@ public partial class NextWorkbench : Control
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
-                if (_shown?.RequestId != frame.RequestId) _choiceOffset = 0;
+                if (!NativeDecision.KeepsChoicePage(_shown, frame)) _choiceOffset = 0;
                 _shown = frame;
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";

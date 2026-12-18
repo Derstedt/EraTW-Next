@@ -16,6 +16,8 @@ void Throws<T>(Action action) where T : Exception
 }
 void Test(string name, Action action)
 {
+    if (args.Any(arg => arg.StartsWith("--only=", StringComparison.Ordinal)) &&
+        !args.Contains("--only=" + name, StringComparer.Ordinal)) return;
     action(); passed++; Console.WriteLine("PASS " + name);
 }
 PresentationJournal New() => new(Path.Combine(root, Guid.NewGuid() + ".etnlog"), Guid.NewGuid());
@@ -23,6 +25,19 @@ try
 {
     NativeFrame ChoiceFrame() => new(Guid.NewGuid(), 1, 2, "IntValue", 80, "WaitInput",
         ["Choose a path"], [new NativeChoice("East", "10")], false, "MAP.ERB", 8, "MAP");
+    Test("choice_page_follows_decision_not_request", () =>
+    {
+        NativeFrame WithId(NativeFrame frame) => frame with { DecisionId = NativeDecision.Fingerprint(frame) };
+        var first = WithId(ChoiceFrame());
+        Check(NativeDecision.KeepsChoicePage(first, WithId(first with { RequestId = 100, Revision = 20 })),
+            "Transport refresh forced page one.");
+        Check(!NativeDecision.KeepsChoicePage(first, WithId(first with { Choices = [new NativeChoice("West", "20")] })),
+            "Changed choices kept an old page.");
+        Check(!NativeDecision.KeepsChoicePage(first, WithId(first with { SessionId = Guid.NewGuid() })),
+            "New session inherited choice page.");
+        Check(!NativeDecision.KeepsChoicePage(first, first with { Ended = true }), "Terminal frame kept a page.");
+        Check(!NativeDecision.KeepsChoicePage(null, first), "First frame inherited choice page.");
+    });
     Test("decision_refresh_excludes_transport_identity_only", () =>
     {
         var first = ChoiceFrame();

@@ -21,6 +21,11 @@ internal static class NativeDecision
             frame.Ended, frame.Error, frame.World, frame.Receipt
         })));
 
+    // A transport-only redisplay must not send a reader back to page one.
+    internal static bool KeepsChoicePage(NativeFrame? previous, NativeFrame next) =>
+        previous is { DecisionId: not null } && !next.Ended &&
+        previous.SessionId == next.SessionId && previous.DecisionId == next.DecisionId;
+
     public static bool Allows(NativeFrame? frame, string context, string value) =>
         frame is { Ended: false, Error: null } && frame.RequestId >= 0 &&
         frame.InputType is "IntValue" or "StrValue" &&
