@@ -22,6 +22,7 @@ CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
 READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
+STATE = "Scripts/Emuera/GameProc/Process.State.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -173,6 +174,19 @@ def patch_utils(text: str) -> str:
     return text
 
 
+def patch_call_trace(text: str) -> str:
+    text = replace_once(text, "functionList.Add(call);",
+        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeCallTrace.Record(call, false, functionList.Count);")
+    text = replace_once(text, "TryFinalizeEraFlGMapLoad(called);",
+        "EraTW.Next.GEmuera.NativeCallTrace.Record(called, true, functionList.Count);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
+    text = replace_once(text, "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));",
+        "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));\n"
+        "                    EraTW.Next.GEmuera.NativeCallTrace.Record(called, false, functionList.Count);")
+    return replace_once(text, "currentLine = functionList[functionList.Count - 1].ReturnAddress;",
+        "EraTW.Next.GEmuera.NativeCallTrace.Record(functionList[functionList.Count - 1], true, functionList.Count);\n"
+        "            currentLine = functionList[functionList.Count - 1].ReturnAddress;")
+
+
 def fixture_image() -> bytes:
     """Original 2x2 RGBA probe, generated in the private composed checkout."""
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -193,12 +207,14 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path == THREAD:
+        if path == STATE:
+            text = patch_call_trace(text)
+        elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:
             text = patch_print(text)

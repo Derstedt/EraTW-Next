@@ -30,9 +30,10 @@ def main() -> int:
     parser.add_argument("--portrait-target", type=int, help="Exact nonnegative observed target for the exported portrait.")
     parser.add_argument("--portrait-layers", help="Explicit ordered sprite aliases separated by commas.")
     parser.add_argument("--reduced-motion", action="store_true", help="Show the first PNG of each bound portrait layer.")
+    parser.add_argument("--trace-function", action="append", default=[], help="Exact native function label to record locally; repeat as needed.")
     args = parser.parse_args()
     if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map, args.portrait,
-                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion)):
+                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function)):
         parser.error("--demo does not accept native game, observation or control options.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
@@ -81,6 +82,7 @@ def main() -> int:
                     "--next-portrait-layers=" + args.portrait_layers]
         if args.reduced_motion:
             options.append("--next-reduced-motion")
+    options.extend("--next-trace-function=" + label for label in args.trace_function)
     if points is not None:
         options.append("--next-npc-points=" + str(points))
     return subprocess.call([godot, "--path", str(project), "res://Next/NextWorkbench.tscn",

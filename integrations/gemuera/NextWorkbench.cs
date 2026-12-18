@@ -56,6 +56,9 @@ public partial class NextWorkbench : Control
                 GetTree().Quit(2); return;
             }
         }
+        const string tracePrefix = "--next-trace-function=";
+        NativeCallTrace.Configure(OS.GetCmdlineUserArgs()
+            .Where(a => a.StartsWith(tracePrefix, StringComparison.Ordinal)).Select(a => a[tracePrefix.Length..]));
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -295,6 +298,8 @@ public partial class NextWorkbench : Control
     {
         switch (entry.Kind)
         {
+            case "trace-enter":
+            case "trace-return": break; // Diagnostics remain in history, not the live transcript.
             case "begin": _screen.Clear(); break;
             case "append": _screen.AddLast(entry.Text); break;
             case "clear": _screen.Clear(); break;
