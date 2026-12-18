@@ -97,6 +97,200 @@ class PackPreviewTests(unittest.TestCase):
                               cwd=ROOT, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                               text=True, encoding="utf-8", capture_output=True, timeout=15)
 
+    def context_file(self, package, revision=None, *, peers=None, requires=None, version="1"):
+        """Caller-authored local facts, not draft metadata or real installation evidence."""
+        path = self.root / "local-context.json"
+        facts = {"package_sha256": pp.load_package(package).sha256,
+                 "expected_revision": revision,
+                 "candidate": {"id": "practice.lantern", "version": version,
+                               "requires": requires or {}, "conflicts": []},
+                 "peers": peers or []}
+        path.write_text(json.dumps(facts, ensure_ascii=True), encoding="utf-8")
+        return path
+
+    def peer(self, *, name="ERB/library.erb", identity="practice.library", version="1"):
+        folder = self.root / ("peer-" + str(len(list(self.root.glob("peer-*")))))
+        folder.mkdir()
+        item = folder / name
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b"; original peer fixture, never executed\r\n")
+        archive = folder.with_suffix(".zip")
+        Workspace(folder).export({name: sha(item.read_bytes())}, archive,
+                                 baseline=BASELINE, author="Original practice", license_id="CC0-1.0")
+        return {"archive": archive.name, "package_sha256": pp.load_package(archive).sha256,
+                "id": identity, "version": version, "requires": {}, "conflicts": []}
+
+    @unittest.skipUnless(WRITE_PLATFORMS, "existing publication adapter requires Linux/Windows")
+    def test_context_cli_practice_roundtrip_and_reopen(self):
+        """Separate processes, real export and disk snapshots at every selection."""
+        library = self.peer()
+        context = self.context_file(self.v1, peers=[library], requires={library['id']: '1'})
+
+        def invoke(*args, code=0):
+            command = self.cli(*args)
+            self.assertEqual(code, command.returncode, command.stdout + command.stderr)
+            self.assertEqual('', command.stderr)
+            return json.loads(command.stdout)
+
+        original = snapshot(self.root)
+        first = invoke('preview', self.v1, '--baseline', BASELINE, '--context', context)['result']
+        self.assertEqual(original, snapshot(self.root))
+        self.assertEqual('satisfied', first['preflight']['status'])
+        created = invoke('create', self.v1, '--baseline', BASELINE, '--context', context,
+                         '--expected-context', first['preflight']['context_sha256'],
+                         '--expected-package', first['package_sha256'], '--experimental-write')['result']
+        lab = Path(created['lab'])
+        self.addCleanup(shutil.rmtree, lab)
+        self.assertTrue(created['context_required'])
+        first_tree = snapshot(Path(created['content']))
+        context = self.context_file(self.v2, created['expected_revision'], peers=[library],
+                                    requires={library['id']: '1'}, version='2')
+        reviewed = invoke('preview', self.v2, '--lab', lab, '--baseline', BASELINE,
+                          '--context', context)['result']
+        self.assertTrue(reviewed['preflight']['same_work_replacement'])
+        no_context = invoke('preview', self.v2, '--lab', lab, '--baseline', BASELINE, code=1)['result']
+        self.assertEqual('unknown', no_context['preflight']['status'])
+        before = snapshot(lab / 'versions')
+        refused = invoke('upgrade', lab, self.v2, '--baseline', BASELINE,
+                         '--expected-package', self.p2.sha256, '--expected-revision', created['expected_revision'],
+                         '--experimental-write', code=2)
+        self.assertEqual('context_required', refused['error']['code'])
+        self.assertEqual(before, snapshot(lab / 'versions'))
+        updated = invoke('upgrade', lab, self.v2, '--baseline', BASELINE, '--context', context,
+                         '--expected-context', reviewed['preflight']['context_sha256'],
+                         '--expected-package', self.p2.sha256, '--expected-revision', created['expected_revision'],
+                         '--experimental-write')['result']
+        self.assertEqual(V2, (Path(updated['content']) / SCENE).read_bytes())
+        self.assertEqual('satisfied', updated['preflight']['status'])
+        versions = snapshot(lab / 'versions')
+        context = self.context_file(self.v1, updated['expected_revision'], peers=[library],
+                                    requires={library['id']: '1'})
+        reviewed = invoke('preview', self.v1, '--lab', lab, '--baseline', BASELINE, '--context', context)['result']
+        stale = invoke('rollback', lab, '--to', self.p1.sha256, '--baseline', BASELINE,
+                       '--context', context, '--expected-context', reviewed['preflight']['context_sha256'],
+                       '--expected-revision', created['expected_revision'], '--experimental-write', code=2)
+        self.assertEqual('conflict', stale['error']['code'])
+        self.assertEqual(updated['expected_revision'], pp.status(lab, BASELINE)['expected_revision'])
+        restored = invoke('rollback', lab, '--to', self.p1.sha256, '--baseline', BASELINE,
+                          '--context', context, '--expected-context', reviewed['preflight']['context_sha256'],
+                          '--expected-revision', updated['expected_revision'], '--experimental-write')['result']
+        reopened = invoke('status', lab, '--baseline', BASELINE)['result']
+        self.assertEqual(restored['expected_revision'], reopened['expected_revision'])
+        self.assertEqual(self.p1.sha256, reopened['active'])
+        self.assertEqual('practice.lantern', reopened['work_id'])
+        self.assertEqual(first_tree, snapshot(Path(reopened['content'])))
+        self.assertEqual(versions, snapshot(lab / 'versions'))
+        original.pop(context.name)
+        after = snapshot(self.root)
+        after.pop(context.name)
+        self.assertEqual(original, after)  # No archive, peer or author's original was written.
+
+    @unittest.skipUnless(WRITE_PLATFORMS, "existing publication adapter requires Linux/Windows")
+    def test_context_diagnostics_and_rejections_preserve_selection_and_content(self):
+        context = self.context_file(self.v1)
+        created = pp.create_lab(self.v1, BASELINE, self.p1.sha256, experimental_write=True,
+                                context=context, expected_context=sha(context.read_bytes()))
+        lab = Path(created['lab'])
+        self.addCleanup(shutil.rmtree, lab)
+        cases = [
+            ('missing_dependency', lambda c: c['candidate']['requires'].update({'missing.work': '1'})),
+            ('dependency_version', lambda c: (c['peers'].append(self.peer(version='2')),
+                                              c['candidate']['requires'].update({'practice.library': '1'}))),
+            ('mutually_exclusive', lambda c: (c['peers'].append(self.peer()),
+                                              c['candidate']['conflicts'].append('practice.library'))),
+            ('mutually_exclusive', lambda c: c['peers'].append({**self.peer(), 'conflicts': ['practice.lantern']})),
+            ('facts_unknown', lambda c: c['candidate'].pop('requires')),
+            ('selection_changed', lambda c: c.update(expected_revision='0' * 64)),
+            ('package_changed', lambda c: c.update(package_sha256=self.p1.sha256)),
+            ('different_work', lambda c: c['candidate'].update(id='another.work')),
+            ('peer_changed', lambda c: c['peers'].append({**self.peer(), 'package_sha256': '0' * 64})),
+            ('duplicate_archive', lambda c: c['peers'].append({**self.peer(), 'archive': self.v2.name,
+                                                             'package_sha256': self.p2.sha256})),
+            ('path_conflict', lambda c: c['peers'].append(self.peer(name=SCENE))),
+            ('path_conflict', lambda c: c['peers'].append(self.peer(name=SCENE.replace('ERB/', 'erb/')))),
+            ('path_conflict', lambda c: c['peers'].append(self.peer(name='ERB'))),
+            ('path_conflict', lambda c: c['peers'].extend([self.peer(name='notes/é.txt', identity='one.work'),
+                                                         self.peer(name='notes/e\u0301.txt', identity='two.work')])),
+        ]
+        for expected, mutate in cases:
+            with self.subTest(expected=expected):
+                context = self.context_file(self.v2, created['expected_revision'], version='2')
+                facts = json.loads(context.read_bytes())
+                mutate(facts)
+                context.write_text(json.dumps(facts), encoding='utf-8')
+                before = snapshot(lab / 'versions')
+                selection = (lab / pp.SELECTION).read_bytes()
+                source = snapshot(self.root)
+                review = pp.preview(self.v2, BASELINE, lab=lab, context=context)
+                self.assertFalse(review['applicable_to_experiment'])
+                codes = [d['code'] for d in review['preflight']['diagnostics']]
+                self.assertIn(expected, codes)
+                self.assertEqual(source, snapshot(self.root))
+                if expected == 'path_conflict':
+                    diagnostic = next(d for d in review['preflight']['diagnostics'] if d['code'] == expected)
+                    self.assertTrue(diagnostic['path'])
+                    self.assertTrue(diagnostic['other_path'])
+                    self.assertTrue(pp._is_digest(diagnostic['other_package_sha256']))
+                with self.assertRaises(AuthoringError) as caught:
+                    pp.upgrade(lab, self.v2, BASELINE, created['expected_revision'], self.p2.sha256,
+                               context=context, expected_context=sha(context.read_bytes()), experimental_write=True)
+                self.assertEqual('preflight', caught.exception.code)
+                self.assertEqual(selection, (lab / pp.SELECTION).read_bytes())
+                self.assertEqual(before, snapshot(lab / 'versions'))
+                self.assertFalse((lab / 'versions' / self.p2.sha256).exists())
+        for name in ('../outside.zip', '/absolute.zip', 'C:/outside.zip', 'bad\x00.zip', 'bad\ud800.zip'):
+            with self.subTest(unsafe_peer=name):
+                context = self.context_file(self.v2, created['expected_revision'], peers=[{**self.peer(), 'archive': name}])
+                with self.assertRaises(AuthoringError):
+                    pp.preview(self.v2, BASELINE, lab=lab, context=context)
+                command = self.cli('preview', self.v2, '--lab', lab, '--baseline', BASELINE, '--context', context)
+                self.assertEqual(2, command.returncode)
+                self.assertEqual('', command.stderr)
+                self.assertEqual(created['expected_revision'], pp.status(lab, BASELINE)['expected_revision'])
+        # Missing context fields fail before any new root is created.
+        context.write_text('{}')
+        with patch.object(pp.tempfile, 'mkdtemp', side_effect=AssertionError('must reject first')):
+            with self.assertRaises(AuthoringError):
+                pp.create_lab(self.v1, BASELINE, self.p1.sha256, context=context,
+                              expected_context=sha(context.read_bytes()), experimental_write=True)
+
+    @unittest.skipUnless(WRITE_PLATFORMS, "existing publication adapter requires Linux/Windows")
+    def test_context_rechecks_before_selection_and_cannot_silently_change_review(self):
+        for kind in ('context', 'candidate', 'peer'):
+            with self.subTest(kind=kind):
+                self.v2.write_bytes(self.p2.archive)
+                library = self.peer()
+                context = self.context_file(self.v1, peers=[library])
+                created = pp.create_lab(self.v1, BASELINE, self.p1.sha256, experimental_write=True,
+                                        context=context, expected_context=sha(context.read_bytes()))
+                lab = Path(created['lab'])
+                self.addCleanup(shutil.rmtree, lab)
+                context = self.context_file(self.v2, created['expected_revision'], peers=[library], version='2')
+                digest = sha(context.read_bytes())
+                before = snapshot(lab / 'versions' / self.p1.sha256)
+                real_stage = pp._stage
+
+                def stage_and_change(root, pack):
+                    real_stage(root, pack)
+                    if kind == 'context':
+                        context.write_bytes(context.read_bytes() + b'\n')
+                    elif kind == 'candidate':
+                        self.v2.write_bytes(self.p1.archive)
+                    else:
+                        (context.parent / library['archive']).write_bytes(self.p1.archive)
+
+                with patch.object(pp, '_stage', side_effect=stage_and_change), self.assertRaises(AuthoringError) as caught:
+                    pp.upgrade(lab, self.v2, BASELINE, created['expected_revision'], self.p2.sha256,
+                               context=context, expected_context=digest, experimental_write=True)
+                self.assertEqual('preflight' if kind == 'peer' else 'conflict', caught.exception.code)
+                observed = pp.status(lab, BASELINE)
+                self.assertEqual(created['expected_revision'], observed['expected_revision'])
+                self.assertEqual(self.p1.sha256, observed['active'])
+                self.assertEqual(before, snapshot(lab / 'versions' / self.p1.sha256))
+                # A complete unselected version may remain for inspection, never a partial activation.
+                self.assertEqual(self.p2.archive, pp._stored(lab, self.p2.sha256).archive)
+        self.v2.write_bytes(self.p2.archive)
+
     def test_actual_export_preview_and_all_change_categories_without_writes(self):
         original = snapshot(self.root)
         with patch.object(pp, "publish_new", side_effect=AssertionError("preview writes")), \
