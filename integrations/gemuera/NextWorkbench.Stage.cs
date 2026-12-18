@@ -13,6 +13,7 @@ public partial class NextWorkbench
     private Guid _stageSession;
     private ulong _stageStart;
     private bool _stageMuted;
+    private StageMix _stageMix = new(Device: true);
     private Label? _stageSubtitle;
     private Button? _stageSkip;
     private TextureRect? _stagePose;
@@ -83,6 +84,23 @@ public partial class NextWorkbench
         row.AddChild(_stageSkip);
         row.AddChild(mute);
         column.AddChild(row);
+        var options = new Button { Text = "\u6f14\u51fa\u97f3\u91cf", ToggleMode = true };
+        row.AddChild(options);
+        var levels = new VBoxContainer { Visible = false };
+        options.Toggled += visible => levels.Visible = visible;
+        column.AddChild(levels);
+        AddLevel("\u97f3\u4e50", gain => _stageMix with { Music = gain });
+        AddLevel("\u73af\u5883", gain => _stageMix with { Ambience = gain });
+        AddLevel("\u97f3\u6548", gain => _stageMix with { Effect = gain });
+        AddLevel("\u4eba\u58f0", gain => _stageMix with { Voice = gain });
+
+        void AddLevel(string label, Func<float, StageMix> adjust)
+        {
+            levels.AddChild(new Label { Text = label });
+            var slider = new HSlider { MinValue = 0, MaxValue = 100, Step = 1, Value = 100 };
+            slider.ValueChanged += value => { _stageMix = adjust((float)value / 100); RenderStage(); };
+            levels.AddChild(slider);
+        }
     }
 
     private void ObserveStageEvent(NativeEvent entry)
@@ -116,7 +134,7 @@ public partial class NextWorkbench
         if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
         var view = _stageTimeline.Sample(_legacy || _transitioning || _closing ? null : NextBridge.Latest,
             (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
-            new StageMix(Device: AudioServer.GetOutputDevice() != "Dummy", Muted: _stageMuted), skip);
+            _stageMix with { Device = AudioServer.GetOutputDevice() != "Dummy", Muted = _stageMuted }, skip);
         _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
         _stageSkip.Disabled = view.AtEnd;
         if (_stagePose is { } display)
