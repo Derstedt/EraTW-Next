@@ -69,6 +69,7 @@ internal sealed class StageSegment
             var e = events[i];
             if (e.SessionId != anchor.Session || e.Sequence <= 0 ||
                 e.Sequence != anchor.Boundary - (events.Count - 1 - i) || e.State is not null) return null;
+            if (e.Kind is "trace-enter" or "trace-return") continue;
             if (e.Kind != "append" || printed >= anchor.Lines.Length ||
                 e.Source is not { Line: > 0 } source || string.IsNullOrWhiteSpace(source.File) ||
                 string.IsNullOrWhiteSpace(e.Text) ||

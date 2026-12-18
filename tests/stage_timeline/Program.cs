@@ -15,7 +15,7 @@ var live = new NativeFrame(session, 4, 9, "IntValue", 900, "WaitInput", [line],
     source.File, 8, source.Function);
 string decision = NativeDecision.Fingerprint(live);
 live = live with { DecisionId = decision };
-var anchor = new StageAnchor(session, 2, decision, [new(1, source, line)]);
+var anchor = new StageAnchor(session, 3, decision, [new(1, source, line)]);
 ImmutableArray<StageCue> cues = [
     new(Camera, 0, 400, 1, "pan"), new(Pose, 0, 150, 1, "stand"),
     new(Animation, 0, 400, 1, "close-umbrella"), new(Subtitle, 0, 400, 1),
@@ -29,6 +29,7 @@ using (var log = new PresentationJournal(path, session))
 {
     // Match NextBridge.Publish: fingerprint the live frame, then omit screen lines on disk.
     log.Append("append", line, source: source);
+    log.Append("trace-return", count: 1, source: source);
     log.Append("state", state: live with { Lines = [] });
     log.Append("append", line, source: source);
     log.Append("state", state: live with { Lines = [], Revision = 5, RequestId = 10 });
@@ -37,7 +38,7 @@ try
 {
     var bytes = File.ReadAllBytes(path);
     using var history = PresentationJournal.OpenReadOnly(path);
-    var page = history.ReadPage(0, 2);
+    var page = history.ReadPage(0, 3);
     var segment = StageSegment.Bind(page, anchor, cues) ?? throw new Exception("Binding failed");
     var clock = new StageTimeline(session);
     Check(!clock.Start(segment, live with { Choices = [] }), "Changed choice with stale identity accepted");
@@ -62,13 +63,14 @@ try
     Check(!missing.Sample(live, 175, partial, mix).Samples.Any(s => s.Track == Pose), "Old pose leaked");
     Check(missing.Sample(live with { Revision = 5, RequestId = 10 }, 190, ready, mix).Samples.IsEmpty
         && missing.Sample(live, 200, ready, mix).Samples.IsEmpty, "Old loops revived");
-    var both = history.ReadPage(0, 4);
-    var across = anchor with { Boundary = 4, Lines = [new(1, source, line), new(3, source, line)] };
+    var both = history.ReadPage(0, 5);
+    var across = anchor with { Boundary = 5, Lines = [new(1, source, line), new(4, source, line)] };
     Check(StageSegment.Bind(both, across, cues) is null &&
-        StageSegment.Bind([both[0], both[3]], anchor with { Boundary = 4 }, cues) is null &&
+        StageSegment.Bind([both[0], both[4]], anchor with { Boundary = 5 }, cues) is null &&
+        StageSegment.Bind([page[0], page[1] with { Kind = "clear" }, page[2]], anchor, cues) is null &&
         StageSegment.Bind(page, anchor with { Lines = [new(1, source with { Line = 8 }, line)] }, cues) is null &&
         StageSegment.Bind(page, anchor, [new(Voice, 0, 50, 1, "reading", Loop: true)]) is null,
-        "Crossed state, gap, wrong source or looping speech accepted");
+        "Crossed state, gap, mutation, wrong source or looping speech accepted");
     Console.WriteLine("PASS silent device, missing layer, generation cancellation and invalid bindings");
 
     var authority = new NativeInputAuthority();
