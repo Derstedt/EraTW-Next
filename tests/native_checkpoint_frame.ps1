@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,61 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'IntegerWorld') {
+    $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeIntegerWorld')
+    if ($null -eq $checkpointType) { throw 'Native integer world checkpoint is not implemented.' }
+    $gameType = $assembly.GetType('MinorShift.Emuera.GameData.GameBase', $true)
+    $constantType = $assembly.GetType('MinorShift.Emuera.GameData.ConstantData', $true)
+    $dataType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.VariableData', $true)
+    $characterType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.CharacterData', $true)
+    $codeType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.VariableCode', $true)
+    $configuration = $assembly.GetType('MinorShift.Emuera.Config', $true)
+    foreach ($name in 'PalamLvDef', 'ExpLvDef') {
+        $setterArgs = [object[]]::new(1)
+        $setterArgs[0] = [Collections.Generic.List[long]]::new()
+        $configuration.GetProperty($name).GetSetMethod($true).Invoke($null, $setterArgs)
+    }
+    $game = [Activator]::CreateInstance($gameType)
+    $constant = [Activator]::CreateInstance($constantType)
+    $constant.ItemPrice = [long[]]::new(0)
+    $names = $constantType.GetField('names', $flags).GetValue($constant)
+    for ($i = 0; $i -lt $names.Length; $i++) { $names[$i] = [string[]]::new(0) }
+    function NewWorld {
+        $data = $dataType.GetConstructors()[0].Invoke([object[]]@($game, $constant))
+        $character = $characterType.GetConstructors()[0].Invoke([object[]]@($constant, $data))
+        $data.CharacterList.Add($character)
+        return $data
+    }
+    function IndexOf([string] $variable) {
+        return [int][Enum]::Parse($codeType, $variable) -band [int][Enum]::Parse($codeType, '__LOWERCASE__')
+    }
+    $from = NewWorld
+    $target = NewWorld
+    $flag = IndexOf 'FLAG'
+    $base = IndexOf 'BASE'
+    $temporary = IndexOf 'TFLAG'
+    $global = IndexOf 'GLOBAL'
+    $from.DataIntegerArray[$flag][80] = 2L
+    $from.DataIntegerArray[$temporary][3] = 11L
+    $from.CharacterList[0].DataIntegerArray[$base][1] = 79L
+    $target.DataIntegerArray[$global][0] = 42L
+    $target.DataIntegerArray[$flag][81] = 99L
+    $randomType = $assembly.GetType('MinorShift._Library.MTRandom', $true)
+    $rng = $randomType.GetConstructor([type[]]@([long])).Invoke([object[]]@([long]1234))
+    [void]$rng.NextInt64(90)
+    $checkpoint = $checkpointType.GetMethod('Capture', $flags).Invoke($null, [object[]]@($from, $rng))
+    $expectedNext = $rng.NextInt64(997)
+    $from.DataIntegerArray[$flag][80] = 0L
+    $from.CharacterList[0].DataIntegerArray[$base][1] = 77L
+    $restored = $checkpointType.GetMethod('RestoreInto', $flags).Invoke($checkpoint, [object[]]@($target))
+    if ($target.DataIntegerArray[$flag][80] -ne 2 -or $target.CharacterList[0].DataIntegerArray[$base][1] -ne 79 -or
+        $target.DataIntegerArray[$temporary][3] -ne 11 -or $target.DataIntegerArray[$flag][81] -ne 0 -or
+        $target.DataIntegerArray[$global][0] -ne 42 -or $restored.NextInt64(997) -ne $expectedNext) {
+        throw 'Prepared world lost saved integer state, retained stale state, or touched globals.'
+    }
+    'PASS: W2-style native BASE, FLAG, TFLAG and RNG restore without changing globals.'
+    return
+}
 if ($Case -eq 'Random') {
     $checkpointType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.NativeRandomCheckpoint')
     if ($null -eq $checkpointType) { throw 'Native RNG checkpoint is not implemented.' }
