@@ -39,10 +39,11 @@ try
     var bytes = File.ReadAllBytes(path);
     using var history = PresentationJournal.OpenReadOnly(path);
     var page = history.ReadPage(0, 3);
-    var score = new LocalStageScore([new(source, line)], [.. cues]);
+    var score = new LocalStageScore(new(source.File, 8, source.Function), [new(source, line)], [.. cues]);
     var segment = score.Bind(page) ?? throw new Exception("Score did not bind to the native wait");
     Check(segment.Anchor.Lines.SequenceEqual(anchor.Lines) && segment.Anchor.Boundary == anchor.Boundary &&
-        (score with { Lines = [new(source, "other line")] }).Bind(page) is null,
+        (score with { Lines = [new(source, "other line")] }).Bind(page) is null &&
+        (score with { Wait = source with { Line = 19 } }).Bind(page) is null,
         "A local score was attached to unrelated source text.");
     var clock = new StageTimeline(session);
     Check(!clock.Start(segment, live with { Choices = [] }), "Changed choice with stale identity accepted");

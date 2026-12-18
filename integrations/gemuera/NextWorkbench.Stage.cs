@@ -142,12 +142,17 @@ public partial class NextWorkbench
 
     private string ReviewStage(PresentationJournal history, IReadOnlyList<NativeEvent> page)
     {
-        if (_stageScore is null) return "";
-        foreach (var item in page.Reverse())
+        if (_stageScore is null || page.Count == 0) return "";
+        // Reuse the caller's page and fetch at most one preceding slice; the
+        // per-wait binding below never reopens the journal.
+        long offset = page[0].Sequence - 1;
+        long first = Math.Max(0, offset - 63);
+        var records = (first == offset ? page :
+            history.ReadPage(first, (int)(offset - first)).Concat(page).ToArray()).ToArray();
+        for (int i = records.Length - 1; i >= offset - first; i--)
         {
-            if (item.Kind != "state") continue;
-            long first = Math.Max(0, item.Sequence - 64);
-            var segment = _stageScore.Bind(history.ReadPage(first, (int)(item.Sequence - first)));
+            if (records[i].Kind != "state") continue;
+            var segment = _stageScore.Bind(records[Math.Max(0, i - 63)..(i + 1)]);
             if (segment is null) continue;
             // History never starts a live timeline or plays audio; use the original subtitle text.
             return string.Join("\n", segment.Cues.Where(c => c.Track == StageTrack.Subtitle)
