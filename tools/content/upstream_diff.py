@@ -94,7 +94,8 @@ def _inspect(path: str, old: Bundle, new: Bundle, left: str | None, right: str |
     for side, bundle in [('before', old), ('after', new)]:
         if len(bundle.folded.get(path.casefold(), [])) > 1:
             change['review'].append(side + ':case_ambiguous')
-    if not path.casefold().endswith(('.erb', '.erh', '.csv', '.xml')):
+    # Keep the byte-level change, but a case collision cannot resolve an active identity.
+    if change['review'] or not path.casefold().endswith(('.erb', '.erh', '.csv', '.xml')):
         return change
     sides = []
     for side, bundle, revision in [('before', old, left), ('after', new, right)]:

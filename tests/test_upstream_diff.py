@@ -56,6 +56,21 @@ class UpstreamDiffTests(unittest.TestCase):
         self.assertEqual([(i['kind'], i['id'], i['status']) for f in report['changes'] for i in f['records']],
                          [('interaction', '17', 'modified'), ('map', 'EXIT', 'added'), ('kojo', 'ASK', 'modified')])
 
+    def test_case_collision_keeps_file_change_but_not_record_identity(self):
+        candidate = self.root / 'case-collision.zip'
+        with zipfile.ZipFile(candidate, 'w') as archive:
+            for name, data in self.files.items():
+                archive.writestr('release/' + name, data)
+            archive.writestr('release/CSV/TRAIN.csv', b'17,Alternate\n')
+        from tools.content.upstream_diff import compare
+
+        report = compare(self.old, candidate, details=True)
+        self.assertEqual(report['files']['added'], 1)
+        self.assertEqual(report['review_files'], 1)
+        self.assertNotIn('interaction', report['impacts'])
+        self.assertEqual(report['changes'][0]['review'], ['after:case_ambiguous'])
+        self.assertEqual(report['changes'][0]['records'], [])
+
     def test_missing_access_does_not_mean_resource_deleted(self):
         import os
         from unittest.mock import patch
