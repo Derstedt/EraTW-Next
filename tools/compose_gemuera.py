@@ -255,6 +255,8 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == CONTENT:
             text = patch_content(text)
         elif path == SAVE:
+            text = replace_once(text, "internal sealed class VariableEvaluator",
+                                "internal sealed partial class VariableEvaluator")
             anchor = "\t\t\treturn true;\n\t\t}\n\n\t\tpublic void DelData(int dataIndex)"
             text = replace_once(text, anchor, "\t\t\tEraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);\n" + anchor)
         elif path == VARIABLE:

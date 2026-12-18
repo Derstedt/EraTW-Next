@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -272,7 +272,7 @@ if ($Case -ne 'Frame') {
         $owner.NextLine = $line
         return $owner
     }
-    if ($Case -in 'CallFrame', 'Stack', 'Execution') {
+    if ($Case -in 'CallFrame', 'Stack', 'Execution', 'VmCheckpoint') {
         $callType = $assembly.GetType('MinorShift.Emuera.GameProc.CalledFunction', $true)
         $captureCall = $callType.GetMethod('CaptureNextCall', $flags)
         $restoreCall = $callType.GetMethod('RestoreNextCall', $flags)
@@ -302,7 +302,7 @@ if ($Case -ne 'Frame') {
         $call.ShiftNext()
         $call.VariadicArgCount = 7
         $destination = NewDispatch
-        if ($Case -in 'Stack', 'Execution') {
+        if ($Case -in 'Stack', 'Execution', 'VmCheckpoint') {
             $stateType = $assembly.GetType('MinorShift.Emuera.GameProc.ProcessState', $true)
             $captureStack = $stateType.GetMethod('CaptureNextStack', $flags)
             $restoreStack = $stateType.GetMethod('RestoreNextStack', $flags)
@@ -319,7 +319,66 @@ if ($Case -ne 'Frame') {
             $state.IntoFunction($child, $null, $null)
             $state.CurrentContext.LocalIntegers[0] = 2
             $state.CurrentLine = $childLabel.NextLine
-            if ($Case -eq 'Execution') {
+            if ($Case -eq 'VmCheckpoint') {
+                $vmType = $assembly.GetType('MinorShift.Emuera.GameProc.NativeVmCheckpoint', $true)
+                $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)
+                $console = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($consoleType)
+                $consoleState = $consoleType.GetField('state', $flags)
+                $consoleState.SetValue($console, [Enum]::Parse($consoleState.FieldType, 'WaitInput'))
+                $request = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameProc.InputRequest', $true))
+                $request.InputType = 'EnterKey'
+                $consoleType.GetField('inputReq', $flags).SetValue($console, $request)
+
+                $configuration = $assembly.GetType('MinorShift.Emuera.Config', $true)
+                foreach ($name in 'PalamLvDef', 'ExpLvDef') {
+                    $setterArgs = [object[]]::new(1)
+                    $setterArgs[0] = [Collections.Generic.List[long]]::new()
+                    $configuration.GetProperty($name).GetSetMethod($true).Invoke($null, $setterArgs)
+                }
+                $game = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameData.GameBase', $true))
+                $constantType = $assembly.GetType('MinorShift.Emuera.GameData.ConstantData', $true)
+                $constant = [Activator]::CreateInstance($constantType)
+                $constant.ItemPrice = [long[]]::new(0)
+                $names = $constantType.GetField('names', $flags).GetValue($constant)
+                for ($i = 0; $i -lt $names.Length; $i++) { $names[$i] = [string[]]::new(0) }
+                $evaluatorType = $assembly.GetType('MinorShift.Emuera.GameData.Variable.VariableEvaluator', $true)
+                $evaluator = $evaluatorType.GetConstructors()[0].Invoke([object[]]@($game, $constant, 1234L))
+                $flagCode = $assembly.GetType('MinorShift.Emuera.GameData.Variable.VariableCode', $true)
+                $flag = [int][Enum]::Parse($flagCode, 'FLAG') -band [int][Enum]::Parse($flagCode, '__LOWERCASE__')
+                $process = $processType.GetConstructors()[0].Invoke([object[]]@($console))
+                $processType.GetField('labelDic', $flags).SetValue($process, $source)
+                $processType.GetField('state', $flags).SetValue($process, $state)
+                $processType.GetField('originalState', $flags).SetValue($process, $state)
+                $processType.GetField('vEvaluator', $flags).SetValue($process, $evaluator)
+                $evaluator.VariableData.DataIntegerArray[$flag][80] = 2L
+                [void]$evaluator.GetNextRand(100L)
+                $captureVm = $processType.GetMethod('NextCaptureVmCheckpoint', $flags)
+                $prepareVm = $processType.GetMethod('NextPrepareVmCheckpoint', $flags)
+                $saved = $captureVm.Invoke($process, $null)
+                $options = [System.Text.Json.JsonSerializerOptions]::new()
+                $json = [System.Text.Json.JsonSerializer]::Serialize($saved, $vmType, $options)
+                $decoded = [System.Text.Json.JsonSerializer]::Deserialize($json, $vmType, $options)
+                $expectedRandom = $evaluator.GetNextRand(9999L)
+                $state.CurrentContext.LocalIntegers[0] = 0
+                $evaluator.VariableData.DataIntegerArray[$flag][80] = 0L
+                $processType.GetField('labelDic', $flags).SetValue($process, $destination)
+
+                $prepared = $prepareVm.Invoke($process, [object[]]@($decoded))
+                if ($null -eq $prepared -or $prepared.Request.ID -eq $request.ID -or
+                    $prepared.Request.InputType -ne 'EnterKey' -or
+                    -not [object]::ReferenceEquals($state, $process.State) -or
+                    $evaluator.VariableData.DataIntegerArray[$flag][80] -ne 0) {
+                    throw 'Preparing the VM checkpoint changed the live VM or did not renew the wait.'
+                }
+                $prepared.CommitVm.Invoke()
+                $copy = $process.State
+                if ($evaluator.VariableData.DataIntegerArray[$flag][80] -ne 2 -or
+                    $evaluator.GetNextRand(9999L) -ne $expectedRandom -or
+                    -not [object]::ReferenceEquals($copy, $processType.GetField('originalState', $flags).GetValue($process)) -or
+                    -not [object]::ReferenceEquals($request, $consoleType.GetField('inputReq', $flags).GetValue($console))) {
+                    throw 'VM commit lost world state/RNG or prematurely changed the console wait.'
+                }
+            } elseif ($Case -eq 'Execution') {
                 $execution = $assembly.GetType('MinorShift.Emuera.GameProc.NativeExecutionCheckpoint')
                 if ($null -eq $execution) { throw 'Native execution checkpoint is not implemented.' }
                 $request = [Activator]::CreateInstance($assembly.GetType('MinorShift.Emuera.GameProc.InputRequest', $true))
