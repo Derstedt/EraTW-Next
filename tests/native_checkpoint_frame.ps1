@@ -96,10 +96,27 @@ if ($Case -eq 'IntegerWorld') {
         $floatDecl.Lengths = [int[]]@(2,3)
         [void]$world.CreateUserDefCharaVariable($floatDecl)
     }
+    function AddStaticDeclarations($world, [long] $offset) {
+        $result = [Collections.Generic.List[object]]::new()
+        for ($i = 0; $i -lt 4; $i++) {
+            $decl = [Activator]::CreateInstance($declType)
+            $decl.Name = @('COUNTER', 'LOCAL_CACHE', 'LOCAL_CACHE', 'GLOBAL_COUNTER')[$i]
+            $decl.Lengths = [int[]]@(2)
+            $decl.Private = $i -in 1, 2
+            $decl.Global = $i -eq 3
+            $token = if ($decl.Private) { $world.CreatePrivateVariable($decl) } else { $world.CreateUserDefVariable($decl) }
+            $values = $token.GetArray()
+            $values[1] = $offset + $i
+            $result.Add($token)
+        }
+        return ,$result
+    }
     $from = NewWorld
     $target = NewWorld
     AddCharacterDeclarations $from 'RATIO'
     AddCharacterDeclarations $target 'RATIO'
+    $sourceStatics = AddStaticDeclarations $from 30
+    $targetStatics = AddStaticDeclarations $target 90
     $flag = IndexOf 'FLAG'
     $base = IndexOf 'BASE'
     $temporary = IndexOf 'TFLAG'
@@ -142,6 +159,7 @@ if ($Case -eq 'IntegerWorld') {
     $checkpoint = [System.Text.Json.JsonSerializer]::Deserialize($json, $checkpointType, $options)
     $expectedNext = $rng.NextInt64(997)
     $from.CharacterList[0].UserDefCVarDataList[0].SetValue('future', 2)
+    $sourceStatics[1].GetArray().SetValue(5L, 1)
     $from.DataString[0] = 'future'
     $from.DataIntegerArray3D[0].SetValue(0L, 1, 2, 3)
     $from.DataIntegerArray[$flag][80] = 0L
@@ -164,6 +182,8 @@ if ($Case -eq 'IntegerWorld') {
         $target.DataIntegerArray[$global][0] -ne 42 -or
         $target.DataStringArray[$globals][0] -ne 'target global' -or
         $target.DataString[0] -ne 'same day' -or $target.DataStringArray[$results][4] -ne 'choice' -or
+        $targetStatics[0].GetArray().GetValue(1) -ne 30 -or $targetStatics[1].GetArray().GetValue(1) -ne 31 -or
+        $targetStatics[2].GetArray().GetValue(1) -ne 32 -or $targetStatics[3].GetArray().GetValue(1) -ne 93 -or
         $target.CharacterList[0].DataStringArray[$cstr][2] -ne 'dialogue' -or
         $null -ne $target.CharacterList[0].UserDefCVarDataList[0].GetValue(0) -or
         $target.CharacterList[0].UserDefCVarDataList[0].GetValue(1) -cne '' -or
@@ -176,7 +196,7 @@ if ($Case -eq 'IntegerWorld') {
         $restored.NextInt64(997) -ne $expectedNext) {
         throw 'Prepared world lost built-in state, retained stale state, or touched globals.'
     }
-    'PASS: native built-in and declared character values, roster and RNG round-trip through JSON without changing globals.'
+    'PASS: native built-in, character DIM, static DIM, roster and RNG round-trip without rolling back globals.'
     return
 }
 if ($Case -eq 'Random') {

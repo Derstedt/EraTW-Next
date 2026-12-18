@@ -7,10 +7,11 @@ using MinorShift._Library;
 
 namespace MinorShift.Emuera.GameData.Variable;
 
-// Built-in state only. User variables and active VM ownership are separate.
+// World value snapshot. Active VM ownership and frame-local state are separate.
 internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vector<long>?[] Integers,
     NativeBuiltinWorld.Vector<string>?[] Strings, NativeBuiltinWorld.Matrix[] Matrices,
-    NativeBuiltinWorld.Matrix[] Cubes, NativeBuiltinWorld.Character[] Characters, NativeRandomCheckpoint Random)
+    NativeBuiltinWorld.Matrix[] Cubes, NativeBuiltinWorld.Character[] Characters,
+    NativeBuiltinWorld.DeclaredValue[] StaticDeclarations, NativeRandomCheckpoint Random)
 {
     private const int GlobalInteger = (int)(VariableCode.GLOBAL & VariableCode.__LOWERCASE__);
     private const int GlobalString = (int)(VariableCode.GLOBALS & VariableCode.__LOWERCASE__);
@@ -82,17 +83,17 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
         }
     }
 
-    internal sealed record DeclaredCharacterValue(string Name, NativeDeclaredArray Values);
+    internal sealed record DeclaredValue(string Name, NativeDeclaredArray Values);
 
     internal sealed record Character(long[] Numbers, string?[] Text, Vector<long>[] Integers,
-        Vector<string>[] Strings, Matrix[] Matrices, DeclaredCharacterValue[] Declared)
+        Vector<string>[] Strings, Matrix[] Matrices, DeclaredValue[] Declared)
     {
         internal static Character Capture(CharacterData chara, VariableData variables) =>
             new(chara.DataInteger.ToArray(), chara.DataString.ToArray(),
                 chara.DataIntegerArray.Select(Vector<long>.Capture).ToArray(),
                 chara.DataStringArray.Select(Vector<string>.Capture).ToArray(),
                 chara.DataIntegerArray2D.Select(Matrix.Capture).ToArray(),
-                variables.UserDefinedCharaVarList.Select(token => new DeclaredCharacterValue(token.Name,
+                variables.UserDefinedCharaVarList.Select(token => new DeclaredValue(token.Name,
                     NativeDeclaredArray.Capture((Array)chara.UserDefCVarDataList[token.ArrayIndex]))).ToArray());
 
         internal CharacterData Restore(VariableData target)
@@ -126,6 +127,7 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
         variables.DataIntegerArray2D.Select(Matrix.Capture).ToArray(),
         variables.DataIntegerArray3D.Select(Matrix.Capture).ToArray(),
         variables.CharacterList.Select(chara => Character.Capture(chara, variables)).ToArray(),
+        variables.NextCaptureStaticDeclarations(),
         NativeRandomCheckpoint.Capture(random));
 
     // The caller supplies a detached world prepared with the same definitions.
@@ -143,6 +145,7 @@ internal sealed record NativeBuiltinWorld(string?[] Text, NativeBuiltinWorld.Vec
             if (index != GlobalString) Strings[index]!.RestoreInto(target.DataStringArray[index]);
         Matrix.RestoreAll(Matrices, target.DataIntegerArray2D);
         Matrix.RestoreAll(Cubes, target.DataIntegerArray3D);
+        target.NextRestoreStaticDeclarations(StaticDeclarations);
         target.CharacterList.AddRange(roster);
         return random;
     }
