@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../packages/runtime/EraTW.Next.Runtime.csproj" />
+    <Compile Include="../../integrations/gemuera/WaitCheckpointStore.cs" Link="WaitCheckpointStore.cs" />
   </ItemGroup>
 </Project>

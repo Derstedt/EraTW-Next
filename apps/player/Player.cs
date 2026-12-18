@@ -1,11 +1,19 @@
 using EraTW.Next.Runtime;
 using EraTW.Next.Demo;
 using Godot;
+using EraTW.Next.GEmuera;
+using System.IO;
+using System.Text.Json;
 
 public partial class Player : Control
 {
     private readonly SessionHost _host = new();
     private RuntimeSession? _session;
+    private WaitCheckpointStore _demoCheckpoints = null!;
+    private SyntheticRuntime? _demoDriver;
+    private SpinBox _demoSlot = null!;
+    private Button _saveDemo = null!, _loadDemo = null!, _loadDemoAuto = null!;
+    private bool _loadingDemo;
     private Label _status = null!, _scene = null!, _prompt = null!, _page = null!;
     private RichTextLabel _text = null!;
     private LineEdit _input = null!;
@@ -97,18 +105,69 @@ public partial class Player : Control
         _lantern.Pressed += () => StartDriver(new SyntheticRuntime { RiversideLantern = true });
         _stop.Pressed += Stop;
         controls.AddChild(_start); controls.AddChild(_lantern); controls.AddChild(_stop);
+        _demoCheckpoints = new WaitCheckpointStore(ProjectSettings.GlobalizePath("user://demo-checkpoints"));
+        var saves = new HBoxContainer();
+        column.AddChild(saves);
+        _demoSlot = new SpinBox { MinValue = 0, MaxValue = 99, Step = 1, AccessibilityName = "\u5408\u6210\u5b58\u6863\u4f4d" };
+        _saveDemo = new Button { Text = "\u5408\u6210\u5b58\u6863", Disabled = true };
+        _loadDemo = new Button { Text = "\u8bfb\u53d6\u9009\u4e2d\u69fd" };
+        _loadDemoAuto = new Button { Text = "\u8bfb\u53d6\u5408\u6210\u81ea\u52a8\u6863" };
+        saves.AddChild(_demoSlot); saves.AddChild(_saveDemo); saves.AddChild(_loadDemo); saves.AddChild(_loadDemoAuto);
+        _saveDemo.Pressed += SaveDemo;
+        _loadDemo.Pressed += () => _ = LoadDemoAsync((int)_demoSlot.Value);
+        _loadDemoAuto.Pressed += () => _ = LoadDemoAsync(null);
         GetTree().AutoAcceptQuit = false;
         if (OS.GetCmdlineUserArgs().Contains("--self-test"))
             _ = RunSmokeTestsAsync();
     }
 
-    private void Start() => StartDriver(new SyntheticRuntime());
+    private void Start() => StartDriver(new SyntheticRuntime { Checkpoints = _demoCheckpoints });
+
+    private void SaveDemo()
+    {
+        if (_loadingDemo || _request is null || _demoDriver?.AtWait is not { } snapshot) return;
+        try
+        {
+            _demoCheckpoints.SaveManual((int)_demoSlot.Value, snapshot.Node, snapshot.Payload);
+            _status.Text = "\u5408\u6210\u624b\u52a8\u6863\u5df2\u4fdd\u5b58\u3002";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { _status.Text = error.Message; }
+    }
+
+    private async Task LoadDemoAsync(int? slot)
+    {
+        if (_loadingDemo) return;
+        _loadingDemo = true;
+        _loadDemo.Disabled = _loadDemoAuto.Disabled = true;
+        try
+        {
+            // Validate the stored wait before disturbing a running scene.
+            var saved = _demoCheckpoints.Read(slot, SyntheticRuntime.CheckpointRevision);
+            if (saved.Node.Continuation is not ("menu" or "name") ||
+                JsonSerializer.Deserialize<long>(saved.Payload) < 0)
+                throw new InvalidDataException("Unknown synthetic checkpoint.");
+            if (!await _host.StopAsync(TimeSpan.FromSeconds(3)))
+            { _status.Text = "\u65e7\u5408\u6210\u4f1a\u8bdd\u5c1a\u672a\u505c\u6b62\uff0c\u672a\u8bfb\u6863\u3002"; return; }
+            StartDriver(new SyntheticRuntime { Checkpoints = _demoCheckpoints, Resume = saved });
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        { _status.Text = error.Message; }
+        finally
+        {
+            _loadingDemo = false;
+            _loadDemo.Disabled = _loadDemoAuto.Disabled = false;
+            RenderPrompt();
+        }
+    }
 
     private void StartDriver(IRuntimeDriver driver)
     {
         try
         {
+            if (_loadingDemo && driver is SyntheticRuntime { Resume: null }) return;
             _session = _host.Start(driver);
+            _demoDriver = driver as SyntheticRuntime;
             _sequence = 0; _request = null; _offset = 0; _terminalShown = false;
             _visibleBlocks.Clear(); _partial.Clear(); _archivedFromView = 0;
             _partialOmitted = 0; _visibleCharacters = 0;
@@ -211,6 +270,7 @@ public partial class Player : Control
     {
         foreach (var button in _choiceButtons) button.Visible = false;
         _submit.Disabled = true; _input.Editable = false; _page.Text = "";
+        _saveDemo.Disabled = _loadingDemo || _request is null || _demoDriver?.AtWait is null;
         if (_request is not { } request) { _prompt.Text = ""; return; }
         _prompt.Text = request.Prompt.Label;
         if (request.Prompt.Kind == InputKind.Choice)
@@ -240,7 +300,7 @@ public partial class Player : Control
 
     private void Submit(string value)
     {
-        if (_session is not { } session || _request is not { } request) return;
+        if (_loadingDemo || _session is not { } session || _request is not { } request) return;
         var result = session.Submit(new(session.Id, request.RequestId, value));
         _status.Text = $"输入：{result}";
         if (result != SubmitStatus.Invalid)

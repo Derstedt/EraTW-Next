@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using EraTW.Next.Runtime;
+using EraTW.Next.GEmuera;
+using EraTW.Next.Demo;
 
 internal static class Program
 {
@@ -18,6 +20,7 @@ internal static class Program
             ("bounded_backpressure", Backpressure),
             ("cancel_full_queue", CancelFullQueue),
             ("lantern_branches_are_distinct_and_once_only", LanternBranches),
+            ("authored_wait_checkpoint_resumes_without_advancing_time", CheckpointResume),
             ("duplicate_click_one_effect", DuplicateClicks),
             ("choice_id_maps_engine_value", ChoiceMapping),
             ("invalid_input_keeps_request", InvalidInput),
@@ -88,6 +91,50 @@ internal static class Program
     {
         var result = await session.Completion.WaitAsync(Deadline);
         Check(result.Kind == expected, $"Expected {expected}, got {result.Kind}: {result.Error}");
+    }
+
+    private static async Task CheckpointResume()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "eratw-demo-node-" + Guid.NewGuid().ToString("N"));
+        var store = new WaitCheckpointStore(folder);
+        var host = new SessionHost();
+        try
+        {
+            var before = host.Start(new SyntheticRuntime { Checkpoints = store });
+            var menu = await Request(before);
+            Check(before.Submit(new(before.Id, menu.RequestId, "walk")) == SubmitStatus.Accepted);
+            menu = await Request(before);
+            var checkpoint = store.Read(null, SyntheticRuntime.CheckpointRevision);
+            Check(JsonSerializer.Deserialize<long>(checkpoint.Payload) == 10 && checkpoint.Node.Continuation == "menu");
+            store.SaveManual(0, checkpoint.Node, checkpoint.Payload);
+            Check(before.Submit(new(before.Id, menu.RequestId, "name")) == SubmitStatus.Accepted);
+            var name = await Request(before);
+            Check(name.Prompt.Kind == InputKind.Text &&
+                store.Read(null, SyntheticRuntime.CheckpointRevision).Node.Continuation == "name");
+            Check(await host.StopAsync(Deadline));
+
+            var resumed = host.Start(new SyntheticRuntime { Checkpoints = store,
+                Resume = store.Read(0, SyntheticRuntime.CheckpointRevision) });
+            var restored = await Request(resumed);
+            Check(restored.Prompt.Kind == InputKind.Choice &&
+                store.Read(null, SyntheticRuntime.CheckpointRevision).Node.Continuation == "name",
+                "Read executed an action or overwrote the rolling save.");
+            Check(resumed.Submit(new(before.Id, name.RequestId, "")) == SubmitStatus.WrongSession);
+            Check(resumed.Submit(new(resumed.Id, restored.RequestId, "rest")) == SubmitStatus.Accepted);
+            await Request(resumed);
+            Check(JsonSerializer.Deserialize<long>(store.Read(null, SyntheticRuntime.CheckpointRevision).Payload) == 15,
+                "Resume advanced time before the next user action.");
+            Check(JsonSerializer.Deserialize<long>(store.Read(0, SyntheticRuntime.CheckpointRevision).Payload) == 10);
+        }
+        finally
+        {
+            await host.StopAsync(Deadline);
+            if (Directory.Exists(folder))
+            {
+                foreach (var file in Directory.GetFiles(folder)) File.Delete(file);
+                Directory.Delete(folder);
+            }
+        }
     }
 
     private static async Task OrderedOutput()
