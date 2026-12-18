@@ -25,6 +25,18 @@ try
 {
     NativeFrame ChoiceFrame() => new(Guid.NewGuid(), 1, 2, "IntValue", 80, "WaitInput",
         ["Choose a path"], [new NativeChoice("East", "10")], false, "MAP.ERB", 8, "MAP");
+    Test("observed_status_never_carries_unavailable_or_terminal_values", () =>
+    {
+        var f = ChoiceFrame() with { World = new NativeWorld(5, [
+            new NativeWatchedValue("area", "A", [0], true, 42L, null),
+            new NativeWatchedValue("room", "R", [0], false, 12L, "stale"),
+            new NativeWatchedValue("target", "TARGET", [0], true, -1L, null),
+            new NativeWatchedValue("private", "FLAG", [0], true, 123L, null)
+        ]) };
+        Check(NativeStatus.Describe(f) == "\u533a\u57df 42", "An unavailable, unset or private field leaked.");
+        Check(NativeStatus.Describe(f with { Ended = true }) == "", "Ended status was displayed.");
+        Check(NativeStatus.Describe(f with { World = null }) == "", "Missing world was displayed.");
+    });
     Test("choice_page_follows_decision_not_request", () =>
     {
         NativeFrame WithId(NativeFrame frame) => frame with { DecisionId = NativeDecision.Fingerprint(frame) };

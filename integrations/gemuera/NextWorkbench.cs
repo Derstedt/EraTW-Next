@@ -15,7 +15,7 @@ public partial class NextWorkbench : Control
     private PanelContainer _modern = null!;
     private StyleBoxFlat _background = null!;
     private RichTextLabel _transcript = null!;
-    private Label _state = null!, _source = null!, _page = null!;
+    private Label _state = null!, _source = null!, _page = null!, _worldStatus = null!;
     private VBoxContainer _choices = null!;
     private LineEdit _input = null!;
     private Button _send = null!, _restart = null!, _stop = null!;
@@ -98,6 +98,8 @@ public partial class NextWorkbench : Control
         _modern.AddChild(column);
         _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
         column.AddChild(_source);
+        _worldStatus = new Label { Visible = false };
+        column.AddChild(_worldStatus);
         _transcript = new RichTextLabel
         {
             BbcodeEnabled = false, Threaded = true, ScrollFollowing = true, SizeFlagsVertical = SizeFlags.ExpandFill
@@ -217,6 +219,7 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
+                _worldStatus.Hide();
                 AddHistorySession(journal);
             }
             if (_presentationFailure is not null) return;
@@ -242,6 +245,7 @@ public partial class NextWorkbench : Control
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
+                _worldStatus.Hide();
                 _send.Disabled = true; _input.Editable = false;
             }
         }
@@ -288,6 +292,8 @@ public partial class NextWorkbench : Control
                 _shown = frame;
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
+                _worldStatus.Text = NativeStatus.Describe(frame);
+                _worldStatus.Visible = _worldStatus.Text.Length > 0;
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy) SetLegacy(true);
