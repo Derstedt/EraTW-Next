@@ -50,7 +50,14 @@ def records(path: str, doc: SourceDocument):
                 yield {"kind": "interaction", "name": ",".join(fields[:2]),
                        "event": fields[0], "start": start, "end": end,
                        "line": line, "data": {"fields": fields, "availability": "requires-native-state"}}
-    if lower.startswith("resources/") and lower.endswith(".csv"):
+    if lower.startswith("resources/"):
+        yield from resource_records(path, doc)
+
+
+def resource_records(path: str, doc: SourceDocument):
+    """Read one explicitly selected resource descriptor; do not infer activation."""
+    lower = path.casefold()
+    if lower.endswith(".csv"):
         animations = {False: None, True: None}
         for line, (start, end, text) in enumerate(doc.lines(), 1):
             text = text.strip()
@@ -77,7 +84,7 @@ def records(path: str, doc: SourceDocument):
                    "line": line, "data": {"format": "csv", "role": role, "source": source,
                    "target": target, "parameters": fields[2:], "fields": fields,
                    "activation": "commented-runtime-specific" if optional else "declared"}}
-    if lower.startswith("resources/") and lower.endswith(".xml"):
+    if lower.endswith(".xml"):
         # These are descriptor metadata; loading/activation remains engine-specific.
         if "<!DOCTYPE" in doc.text.upper() or "<!ENTITY" in doc.text.upper():
             raise ValueError("XML entities are not asset mappings.")
