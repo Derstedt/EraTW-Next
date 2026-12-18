@@ -89,17 +89,38 @@ public partial class NextWorkbench
         var levels = new VBoxContainer { Visible = false };
         options.Toggled += visible => levels.Visible = visible;
         column.AddChild(levels);
-        AddLevel("\u97f3\u4e50", gain => _stageMix with { Music = gain });
-        AddLevel("\u73af\u5883", gain => _stageMix with { Ambience = gain });
-        AddLevel("\u97f3\u6548", gain => _stageMix with { Effect = gain });
-        AddLevel("\u4eba\u58f0", gain => _stageMix with { Voice = gain });
+        const string levelsPath = "user://next-stage-volume.cfg";
+        var settings = new ConfigFile();
+        if (settings.Load(levelsPath) != Error.Ok) settings = new ConfigFile();
+        AddLevel("music", "\u97f3\u4e50", gain => _stageMix with { Music = gain });
+        AddLevel("ambience", "\u73af\u5883", gain => _stageMix with { Ambience = gain });
+        AddLevel("effect", "\u97f3\u6548", gain => _stageMix with { Effect = gain });
+        AddLevel("voice", "\u4eba\u58f0", gain => _stageMix with { Voice = gain });
 
-        void AddLevel(string label, Func<float, StageMix> adjust)
+        void AddLevel(string key, string label, Func<float, StageMix> adjust)
         {
+            var saved = settings.GetValue("stage", key, 100);
+            int initial = saved.VariantType == Variant.Type.Int && saved.AsInt64() is >= 0 and <= 100
+                ? (int)saved.AsInt64() : 100;
+            _stageMix = adjust(initial / 100f);
             levels.AddChild(new Label { Text = label });
-            var slider = new HSlider { MinValue = 0, MaxValue = 100, Step = 1, Value = 100 };
-            slider.ValueChanged += value => { _stageMix = adjust((float)value / 100); RenderStage(); };
+            var slider = new HSlider { MinValue = 0, MaxValue = 100, Step = 1, Value = initial };
+            bool dragging = false;
+            slider.DragStarted += () => dragging = true;
+            slider.DragEnded += changed => { dragging = false; if (changed) Save(slider.Value); };
+            slider.ValueChanged += value =>
+            {
+                _stageMix = adjust((float)value / 100);
+                RenderStage();
+                if (!dragging) Save(value);
+            };
             levels.AddChild(slider);
+
+            void Save(double value)
+            {
+                settings.SetValue("stage", key, (int)value);
+                if (settings.Save(levelsPath) != Error.Ok) GD.PushWarning("Stage volume could not be saved.");
+            }
         }
     }
 
