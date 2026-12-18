@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -31,6 +32,8 @@ internal sealed class NativeControl : IDisposable
 
     public NativeControl(string endpointFile, Func<string, Task<bool>> lifecycle)
     {
+        var pointsArg = Godot.OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-npc-points="));
+        NativeInputRoles.Configure(pointsArg is null ? null : pointsArg["--next-npc-points=".Length..], FirstWindow.SelectedGamePath);
         _endpointFile = Path.GetFullPath(endpointFile);
         _lifecycle = lifecycle;
         _listener.Start();
@@ -122,7 +125,7 @@ internal sealed class NativeControl : IDisposable
         switch (operation)
         {
             case "observe":
-                var frame = NextBridge.Latest;
+                var frame = NextBridge.Observe();
                 return new { ok = true, frame, receipt = frame?.Receipt,
                     journalCount = NextBridge.Journal?.Count ?? 0 };
             case "history":
@@ -149,6 +152,22 @@ internal sealed class NativeControl : IDisposable
                 bool choiceQueued = NextBridge.Choose(context, choice);
                 return new { ok = true, queued = choiceQueued,
                     execution = choiceQueued ? "pending" : "not-submitted" };
+            case "grant_agent":
+                // Trusted local controller operation, deliberately not exposed
+                // by the AI JSONL service or the model's tool vocabulary.
+                var grant = NextBridge.GrantAgent(request.GetProperty("context").GetString()!,
+                    request.GetProperty("role").GetString()!);
+                return new { ok = true, granted = grant is not null, permit = grant };
+            case "revoke_agent":
+                bool revoked = NextBridge.RevokeAgent(request.GetProperty("session").GetGuid(),
+                    request.GetProperty("permit").GetGuid());
+                return new { ok = true, revoked };
+            case "agent_choose":
+                bool agentQueued = NextBridge.ChooseAgent(request.GetProperty("context").GetString()!,
+                    request.GetProperty("value").GetString()!, request.GetProperty("permit").GetGuid());
+                return new { ok = true, queued = agentQueued,
+                    execution = agentQueued ? "pending" : "not-submitted",
+                    intent = agentQueued ? request.GetProperty("permit").GetGuid() : (Guid?)null };
             case "close":
                 bool scheduled = await _lifecycle(operation);
                 return new { ok = scheduled, operation, execution = "scheduled" };
