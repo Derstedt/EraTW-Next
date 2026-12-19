@@ -351,6 +351,8 @@ def patch_n01(path: str, text: str) -> str:
         text = replace_once(text, "string extents = position.Filename.Substring(",
                             'if (ErbLoader.N01Selected) return string.Empty;\n            string extents = position.Filename.Substring(')
     elif path.endswith("/ErbLoader.cs"):
+        text = replace_once(text, "string FunctionNotFoundName = null;",
+                            "if (LinkN01DeferredMissing(func)) continue;\n\t\t\t\t\tstring FunctionNotFoundName = null;")
         text = replace_once(text, "internal sealed class ErbLoader", "internal sealed partial class ErbLoader")
         for name in ("LoadErbFilesAsync(string erbDir, bool displayReport, LabelDictionary labelDictionary, bool useLazyLoading = false)",
                      "LoadErbsAsync(List<string> path, LabelDictionary labelDictionary, bool isLazyLoading = false)"):

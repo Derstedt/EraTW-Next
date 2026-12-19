@@ -228,8 +228,10 @@ internal sealed partial class ErbLoader
                         && !IdentifierDictionary.IsEventLabelName(key) && !IdentifierDictionary.IsSystemLabelName(key),
                         "missing procedure shape");
             var terms = Items(value.GetProperty("args"), 256).Select(Operand).ToArray();
-            return new SpCallArgment(new SingleTerm(spelling), Array.Empty<IOperandTerm>(), terms)
+            var missing = new SpCallArgment(new SingleTerm(spelling), Array.Empty<IOperandTerm>(), terms)
                 { IsConst = true, ConstStr = spelling };
+            if (kind == "call") n01DeferredMissing.Add(missing);
+            return missing;
         }
         if (kind is "trycall" or "tryjump") Require(!Nil(exact), "missing static TRY spelling");
         bool firstForm = kind == "call" && Nil(exact);

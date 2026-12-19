@@ -876,6 +876,22 @@ namespace MinorShift.Emuera.GameProc
         }
 
         private int packageOpIndex = -1;
+        private readonly HashSet<Argument> n01DeferredMissing = new();
+
+        private bool LinkN01DeferredMissing(InstructionLine line)
+        {
+            if (!n01DeferredMissing.Contains(line.Argument)) return false;
+            Require(line.FunctionCode == FunctionCode.CALL && line.Argument is SpCallArgment
+            {
+                IsConst: true, CallFunc: null, UDFArgument: null, SubNames.Length: 0, RowArgs.Length: 0
+            } && line.JumpTo == null, "deferred CALL link shape");
+            var missing = (SpCallArgment)line.Argument;
+            string key = Config.ICFunction ? missing.ConstStr.ToUpper() : missing.ConstStr;
+            Require(labelDic.GetNonEventLabel(key) == null && labelDic.GetEventLabels(key) == null,
+                "deferred CALL target unexpectedly bound");
+            // The native CALL instruction raises its missing-target error when actually reached.
+            return true;
+        }
 
         internal bool LoadN01(LabelDictionary dictionary)
         {
@@ -1211,6 +1227,7 @@ namespace MinorShift.Emuera.GameProc
                             Require(missing.UDFArgument == null && op.JumpTo == null && labelDic.GetNonEventLabel(key) == null
                                     && labelDic.GetEventLabels(key) == null, "missing TRY target");
                         }
+                        else if (LinkN01DeferredMissing(op)) { }
                         else if (op.Argument is SpCallArgment call)
                             Require(call.IsConst && call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
                                     && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
