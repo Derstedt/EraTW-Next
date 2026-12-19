@@ -592,6 +592,66 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=new):
                 compile_pack(self.root, profile=profile)
 
+    def test_native_gcreated_expression(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'entry.erb'
+        source = b'@SYSTEM_TITLE\nRETURN GCREATED(0) + GCREATED(LOCAL:1) + GCREATED(2147483647)'
+        entry.write_bytes(source)
+        result = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops'][0]['value']
+        first, last = result['args']
+        self.assertEqual(first['args'] + [last], [
+            dict(type='Builtin', name='GCREATED', args=[gid])
+            for gid in (0, dict(type='Slot', bank='LOCAL', indices=[1]), 2147483647)])
+        for arg in (b'', b'1,2', b'-1', b'2147483648', b'"sprite"', b'LOCAL + 1'):
+            entry.write_bytes(b'@SYSTEM_TITLE\nRETURN GCREATED(' + arg + b')')
+            with self.assertRaises(ValueError, msg=arg):
+                compile_pack(self.root, profile=profile)
+        entry.write_bytes(source + b'\n@GCREATED\nRETURN 0')
+        with self.assertRaises(ValueError):
+            compile_pack(self.root, profile=profile)
+
+    def test_unavailable_native_operations(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'entry.erb'
+        entry.write_text('@SYSTEM_TITLE\nRETURN 1 + GETMILLISECOND()', encoding='utf-8')
+        result = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops'][0]
+        self.assertEqual(result['kind'], 'return')
+        self.assertEqual(result['value'], dict(type='Expr', op='+', args=[
+            1, dict(type='Builtin', name='GETMILLISECOND', args=[])]))
+        entry.write_text('@SYSTEM_TITLE\nGCREATE 1,2,2\nGCREATE LOCAL:0,1,8192\nRETURN 0', encoding='utf-8')
+        ops = json.loads(compile_pack(self.root, profile=profile))['units'][0]['ops']
+        self.assertEqual([(op['kind'], op['value']) for op in ops[:2]], [
+            ('gcreate', [1, 2, 2]), ('gcreate', [dict(type='Slot', bank='LOCAL', indices=[0]), 1, 8192])])
+        entry.write_text('@SYSTEM_TITLE\nGETTIME\nRETURN 0', encoding='utf-8')
+        self.assertIn(b'get-time', compile_pack(self.root, profile=profile))
+
+    def test_varsize_const_vector_exact(self):
+        from tools.n01.pack import _pack
+        profile = Profile.native_rules()
+        (self.root / 'consts.erh').write_bytes(b'#DIM CONST MEMO_IDS, 3 = 4, 5, 6')
+        entry = self.root / 'entry.erb'
+        entry.write_text('@SYSTEM_TITLE\n#DIMS CONST DISP_MEMO, 3 = "a", "b", "c"\n'
+                         '#DIM CONST LOCAL_IDS = 7, 8\n'
+                         'RETURN VARSIZE("DISP_MEMO") + VARSIZE("LOCAL_IDS") + VARSIZE("MEMO_IDS", 0)\n',
+                         encoding='utf-8')
+        build = Session().build(self.root, profile, native=True)
+        self.assertFalse(build.files[entry.name][0].issues)
+        value = build.files[entry.name][0].ops[0].value
+        self.assertEqual((value.args[0].args, value.args[1]), ((3, 2), 3))
+        self.assertFalse(any(type(arg).__name__ == 'Builtin' for arg in (*value.args[0].args, value.args[1])))
+        self.assertEqual(json.loads(_pack(build))['units'][0]['ops'][0]['kind'], 'return')
+        cases = ((b'', 'VARSIZE(ARG)'), (b'', '#DIMS DISP_MEMO, 2\nRETURN VARSIZE("DISP_MEMO")'),
+                 (b'#DIM MEMO_IDS, 3\n', 'VARSIZE("MEMO_IDS")'),
+                 (b'#DIM CONST MEMO_IDS, 3 = 4, 5, 6\n', 'VARSIZE("MEMO_IDS", 1)'),
+                 (b'#DIM CONST MEMO_IDS, 3 = 4, 5, 6\n', 'VARSIZE("memo_ids")'),
+                 (b'#DEFINE MEMO_IDS 3\n', 'VARSIZE("MEMO_IDS")'),
+                 (b'', '@MEMO_IDS\n#FUNCTION\nRETURNF 1\n@Probe\nRETURN VARSIZE("MEMO_IDS")'))
+        for i, (header, body) in enumerate(cases):
+            case = self.root / f'bad{i}'; case.mkdir()
+            (case / 'consts.erh').write_bytes(header)
+            (case / 'entry.erb').write_text('@SYSTEM_TITLE\n' + body, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=body): compile_pack(case, profile=profile)
+
     def test_ir49_sumarray_frozen_extent(self):
         profile = Profile.native_rules()
         entry, story = self.root / 'sum.erb', self.root / 'sum.story'
@@ -772,6 +832,51 @@ class NativePackTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=new):
                 compile_pack(self.root, profile=profile)
 
+    def test_itemprice_sale_format(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'sale.erb'
+        (self.root / 'CSV').mkdir()
+        (self.root / 'CSV/VariableSize.CSV').write_bytes(b'ITEMPRICE,150\n')
+        raw = ('@SYSTEM_TITLE\n#DIM 候補番号\n#DIM 売却個数\n'
+               'PRINTFORML {ITEMPRICE:(候補番号) / 2 * 売却個数}\n'
+               'MONEY:0 += ITEMPRICE:(候補番号) / 2 * 売却個数\nRETURN 0').encode()
+        entry.write_bytes(raw)
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops], ['format', 'newline', 'store', 'return'])
+        self.assertEqual(ops[0]['value']['fragments'][0]['op'], '*')
+        self.assertEqual(ops[2]['value']['value']['op'], '*')
+        for bad in ('PRINTFORML {ITEMPRICE:150 / 2 * 1}',
+                    'PRINTFORML {ITEMPRICE:(候補番号) / 0 * 売却個数}'):
+            entry.write_text('@SYSTEM_TITLE\n#DIM 候補番号\n#DIM 売却個数\n' + bad, encoding='utf-8')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
+    def test_itemprice_stable_axis_arithmetic(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'shop.erb'
+        (self.root / 'CSV').mkdir()
+        (self.root / 'CSV/VariableSize.CSV').write_bytes(b'ITEMPRICE,150\n')
+        text = ('@SYSTEM_TITLE\n#DIM 候補番号\n#DIM 売却個数\n'
+                'MONEY:0 += ITEMPRICE:(候補番号) / 2 * 売却個数\n'
+                'MONEY:0 += ITEMPRICE:(候補番号) / 0 * 7\nRETURN 0')
+        raw = text.encode(); entry.write_bytes(raw)
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([o['kind'] for o in ops], ['store', 'store', 'return'])
+        self.assertEqual(ops[0]['value']['value']['args'][0]['args'][1], 2)
+        self.assertEqual(ops[0]['value']['value']['args'][1], dict(type='Slot', bank='売却個数', indices=[0]))
+        self.assertEqual(ops[1]['value']['value']['args'][1], 7)
+        for op in ops[:2]:
+            line, start, stop = op['at']
+            self.assertEqual(raw[start:stop], raw.splitlines()[line - 1])
+        for old, new in (('/ 2 *', '/ -2 *'), ('/ 2 *', '/ (売却個数) *'),
+                         ('* 売却個数', '* (売却個数 + 1)'), ('(候補番号) /', '(候補番号 + 1) /'),
+                         ('* 売却個数', '* RAND:2')):
+            entry.write_bytes(text.replace(old, new).encode())
+            with self.assertRaises(ValueError, msg=new):
+                compile_pack(self.root, profile=profile)
+
     def test_ir50_dialogue_name_cells(self):
         profile = Profile.native_rules()
         entry = self.root / 'harbor.erb'
@@ -948,6 +1053,28 @@ class NativePackTests(unittest.TestCase):
                          ('#DIM Cells', '#DIM DYNAMIC Cells'), ('LineBuf:1++', 'LineBuf:ARG++'),
                          ('LineBuf:1++', 'CALL Stamp,LineBuf,3'), ('= MarkKey', '= RAND:2'),
                          ('Stamp,Cells,3', 'Stamp,Cells,RAND:2')):
+            with self.assertRaises(ValueError, msg=new):
+                packet(script.replace(old, new))
+
+    def test_ref_signature_allows_dynamic_locals(self):
+        entry = self.root / 'locals.erb'
+        profile = Profile.native_rules()
+        script = ('@SYSTEM_TITLE\n#DIM Cells,3\nCALL Stamp,Cells,3\nRETURN Cells:1\n'
+                  '@Stamp(LineBuf,MarkKey)\n#DIM REF LineBuf,0\n#DIM MarkKey\n'
+                  '#DIM DYNAMIC Scratch, 3\n#DIM DYNAMIC CNT_CHARA\n'
+                  'LineBuf:01 = MarkKey\nLineBuf:1++\nLineBuf = LineBuf:2\nRETURN LineBuf:1')
+
+        def packet(text):
+            entry.write_bytes(text.encode())
+            return json.loads(compile_pack(self.root, profile=profile))['units']
+
+        caller, writer = packet(script)
+        self.assertEqual([p['default'] for p in writer['params']], [None, 0])
+        self.assertEqual([o['kind'] for o in writer['ops']], ['store'] * 3 + ['return'])
+        for old, new in (('LineBuf,MarkKey)', 'LineBuf:0,MarkKey)'),
+                         ('#DIM DYNAMIC CNT_CHARA', '#DIM StaticExtra'),
+                         ('LineBuf:01 = MarkKey', 'LineBuf:01 = RAND:2'),
+                         ('#DIM DYNAMIC CNT_CHARA', '#DIM DYNAMIC REF LineBuf')):
             with self.assertRaises(ValueError, msg=new):
                 packet(script.replace(old, new))
 
@@ -2429,19 +2556,43 @@ RETURNF ARG''', encoding='utf-8')
             with self.assertRaises(ValueError, msg=after):
                 compile_pack(self.root, profile=profile)
 
+    def test_printlc_plain_left_padded_no_newline(self):
+        profile = Profile.native_rules()
+        entry = self.root / 'printlc.erb'
+        raw = '@SYSTEM_TITLE\nPRINTLC 已使用 50%{RAND:2}\nRETURN 0'.encode()
+        entry.write_bytes(raw)
+        packet = json.loads(compile_pack(self.root, profile=profile))
+        ops = packet['units'][0]['ops']
+        self.assertEqual([op['kind'] for op in ops], ['format-lc', 'return'])
+        self.assertEqual(ops[0]['value'], '已使用 50%{RAND:2}')
+        self.assertIsInstance(ops[0]['value'], str)
+        line, begin, end = ops[0]['at']
+        self.assertEqual(raw[begin:end], raw.splitlines()[line - 1])
+        for bad in (b'PRINTSINGLEFORMS 1', b'PRINTLCK 1'):
+            entry.write_bytes(b'@SYSTEM_TITLE\n' + bad + b'\nRETURN 0')
+            with self.assertRaises(ValueError, msg=bad):
+                compile_pack(self.root, profile=profile)
+
     def test_ir45_padded_name_tables(self):
         profile = Profile.native_rules()
         entry = self.root / 'tables.erb'
-        raw = b'@SYSTEM_TITLE\nPRINTFORML %TALENTNAME:LOCAL,6,RIGHT%:%ABLNAME:2,8,LEFT%\nRETURN 0'
+        raw = (b'@SYSTEM_TITLE\nPRINTFORML %TALENTNAME:LOCAL,6,RIGHT%:%ABLNAME:2,8,LEFT%:'
+               b'%CALLNAME:LOCAL,10,RIGHT%:%CALLNAME:MASTER,12,LEFT%\nRETURN 0')
         entry.write_bytes(raw)
         packet = json.loads(compile_pack(self.root, profile=profile))
         parts = packet['units'][0]['ops'][0]['value']['fragments']
         self.assertEqual([(p['type'], p['value']['bank'], p['value']['indices'], p['width'], p['align'])
                           for p in parts if isinstance(p, dict)],
-                         [('PaddedText', 'TALENTNAME', ['LOCAL'], 6, 'RIGHT'), ('PaddedText', 'ABLNAME', [2], 8, 'LEFT')])
-        for bad in (b'LOCAL,4097', b'(LOCAL + 1),6'):
-            entry.write_bytes(raw.replace(b'LOCAL,6', bad))
-            with self.assertRaises(ValueError):
+                         [('PaddedText', 'TALENTNAME', ['LOCAL'], 6, 'RIGHT'),
+                          ('PaddedText', 'ABLNAME', [2], 8, 'LEFT'),
+                          ('PaddedText', 'CALLNAME', ['LOCAL'], 10, 'RIGHT'),
+                          ('PaddedText', 'CALLNAME', ['MASTER'], 12, 'LEFT')])
+        for bad in (b'LOCAL,4097', b'(LOCAL + 1),6', b'CALLNAME:LOCAL,4097',
+                    b'CALLNAME:(LOCAL + 1),6,LEFT', b'CALLNAME:LOCAL,LOCAL,LEFT',
+                    b'CALLNAME:LOCAL,6,CENTER'):
+            entry.write_bytes(raw.replace(b'CALLNAME:LOCAL,10,RIGHT', bad)
+                              if bad.startswith(b'CALLNAME') else raw.replace(b'LOCAL,6', bad))
+            with self.assertRaises(ValueError, msg=bad):
                 compile_pack(self.root, profile=profile)
 
     def test_ir44_display_reads_and_shadows(self):

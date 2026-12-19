@@ -82,16 +82,18 @@ def normal_text_outputs(unit: Unit) -> frozenset[str] | None:
     results = set()
     for i in range(1, len(ops) - 3, 2):
         arm, result = ops[i], ops[i + 1]
-        if (arm.kind != 'case' or not arm.value or result.kind != 'return-text-method'
-                or not all(isinstance(key, Literal) for key in arm.value)):
+        if (arm.kind == 'case' and (not arm.value or not all(isinstance(key, Literal) for key in arm.value))
+                or arm.kind not in ('case', 'default') or result.kind != 'return-text-method'):
             return None
         if isinstance(result.value, Literal):
             results.add(result.value.text)
-        elif result.value == param.dest:
+        elif arm.kind == 'case' and result.value == param.dest:
             # The host compares equal strings ordinally. No intervening operation
             # can change the slot between selecting this arm and returning it.
             results.update(key.text for key in arm.value)
         else:
+            # A default arm returning its input is unbounded: it cannot certify
+            # a finite dispatch domain.
             return None
     return frozenset(results)
 

@@ -79,6 +79,21 @@ class IdentifierTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     session.build(root, profile=profile, native=True)
 
+    def test_native_binary_power_literal(self):
+        from tools.n01.terms import Unsupported, expression
+
+        symbols = Symbols(native=True, macro_names=set())
+        self.assertEqual(expression('1p0', symbols), 1)
+        self.assertEqual(expression('1P62', symbols), 1 << 62)
+        with self.assertRaises(Unsupported):
+            expression('1p63', symbols)
+        for bad in ('1p0 + 1', '1 + 1p0', '(1p0)', '1p0:1'):
+            with self.subTest(bad=bad), self.assertRaises(Unsupported):
+                expression(bad, symbols)
+        symbols.macro_names.add('1P1')
+        with self.assertRaises(Unsupported):
+            expression('1p1', symbols)
+
     def test_exact_csv_keys(self):
         symbols = Symbols(native=True)
         raw = '1,雾（晨）\n2,潮・岸\n3,潮·岸\n4,风+雪\n5,潮・岸\n6,\n7,海　风'.encode()

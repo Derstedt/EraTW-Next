@@ -56,10 +56,13 @@ class NativeFormatTests(unittest.TestCase):
         mapper = ('@MapKey(ARGS)\n#FUNCTIONS\n[SKIPSTART]\nRETURNF "off"\n[SKIPEND]\n'
                   'SELECTCASE ARGS\nCASE "red", "amber"\nRETURNF ARGS\n'
                   'CASE "sky"\nRETURNF "blue"\nENDSELECT\nTHROW missing')
+        fallback = mapper.replace('CASE "sky"\nRETURNF "blue"',
+                                  'CASEELSE\nRETURNF "other"')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             session = Session()
             for body, expected in ((mapper, {'red', 'amber', 'blue'}),
+                                   (fallback, {'red', 'amber', 'other'}),
                                    (mapper.replace('THROW missing', 'RETURNF ARGS'), None),
                                    (mapper.replace('RETURNF ARGS', 'RETURNF ARGS:1'), None),
                                    (mapper.replace('RETURNF ARGS', 'ARGS = other\nRETURNF ARGS'), None)):
@@ -293,6 +296,27 @@ class NativeFormatTests(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=bad):
                     Symbols(native=True).header('garden.erh', ('#' + bad).encode(), strict=True)
 
+    def test_core66_floor_saved_integer_extent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry, header = root / 'garden.erb', root / 'garden.erh'
+            header.write_bytes(b'#DIM CHARADATA SAVEDATA Petals,Width\n#DIM CONST Width = 3\n')
+            entry.write_bytes(b'@SYSTEM_TITLE\nPetals:0:2 = 7')
+            build = Session().build(root, Profile.native_rules())
+            decl = build.symbols.shared['Petals']
+            self.assertEqual((decl.kind, decl.chara, decl.save, decl.size, decl.second),
+                             ('int', True, True, 3, None))
+            self.assertEqual(build.manifest[decl.source].path, header.name)
+            self.assertEqual(decl.line, 1)
+            self.assertNotIn('Width', build.symbols.shared)
+            self.assertFalse(build.files[entry.name][0].issues)
+            self.assertIsInstance(build.draft(entry.name), str)
+            with self.assertRaises((Invalid, Unsupported)):
+                expression('Petals:0:3', build.symbols, actual=True)
+            header.write_bytes(b'#DIM CHARADATA SAVEDATA Petals,Width\n')
+            unresolved = Session().build(root, Profile.native_rules())
+            self.assertNotIn('Petals', unresolved.symbols.shared)
+
     def test_time_macro_is_a_live_read(self):
         raw = b'#DEFINE Dawn TIME:3\n'
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,7 +358,7 @@ class NativeFormatTests(unittest.TestCase):
         symbols = Symbols(native=True)
         symbols.header('tide.erh', header, strict=True)
         self.assertFalse(dynamic_name(formatted('Tide{ARG}{DAY,3}', symbols)))
-        for bad in ('{DAY,ARG}', '{DAY,4097}', '{DAY+1,3}', '{BASE:ARGS:0}', '{MAXBASE:0:("")}'):
+        for bad in ('{DAY,4097}', '{DAY+1,3}', '{BASE:ARGS:0}', '{MAXBASE:0:("")}'):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 formatted(bad, symbols)
         self.assertEqual(str(case_values('0 TO TideMark', False, symbols)[0]), '0 TO TideMark:0')
@@ -342,6 +366,36 @@ class NativeFormatTests(unittest.TestCase):
         for bad in ('TideMark:ARG', 'TideMark:2', 'IS > TideMark:2', '0 TO ARGS'):
             with self.assertRaises((Invalid, Unsupported), msg=bad):
                 case_values(bad, False, symbols)
+
+    def test_dynamic_integer_padding_width(self):
+        from tools.n01.terms import PaddedInteger, Slot
+
+        symbols = Symbols(native=True)
+        padded = formatted('{DAY,ARG,RIGHT}', symbols).fragments[0]
+        self.assertIsInstance(padded, PaddedInteger)
+        self.assertEqual(padded.width, Slot('ARG', (0,)))
+        self.assertEqual(formatted('{DAY,ARG,RIGHT}', symbols).fragments[0], padded)
+        for bad in ('{DAY,ARG+1}', '{DAY,UNKNOWN}', '{DAY,NO}', '{DAY,4097}', '{DAY,ARG,CENTER}'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                formatted(bad, symbols)
+
+    def test_dynamic_text_padding_right_width(self):
+        from tools.n01.terms import PaddedText, Slot
+
+        symbols = Symbols(native=True)
+        padded = formatted('%ARGS,ARG,RIGHT%', symbols).fragments[0]
+        self.assertEqual(padded, PaddedText(Slot('ARGS', (0,)), Slot('ARG', (0,)), 'RIGHT'))
+        for bad in ('%ARGS,ARG+1,RIGHT%', '%ARGS,UNKNOWN,RIGHT%', '%ARGS,NO,RIGHT%',
+                    '%ARGS,ARG,CENTER%'):
+            with self.assertRaises((Invalid, Unsupported), msg=bad):
+                formatted(bad, symbols)
+
+    def test_dynamic_name_padding_width(self):
+        from tools.n01.terms import PaddedText, Slot
+
+        symbols = Symbols(native=True, macro_names=set())
+        padded = formatted('%CALLNAME:LOCAL,ARG,RIGHT%', symbols).fragments[0]
+        self.assertEqual(padded, PaddedText(Slot('CALLNAME', ('LOCAL',)), Slot('ARG', (0,)), 'RIGHT'))
 
     def test_native_repetition_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:

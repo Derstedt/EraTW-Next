@@ -55,6 +55,38 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(project(raw + '\n@BudBad_1'), frozenset())
         self.assertIsNone(project(raw + '\n@BudOther_902\nCALL Oak3'))
 
+    def test_native_case_literal_or(self):
+        def parse(case):
+            raw = f'@entry\nSELECTCASE ARG\nCASE {case}\nRETURN 1\nENDSELECT'.encode()
+            return lower(raw, author=False, aliases={}, symbols=Symbols(native=True))[0]
+
+        for case, expected in (('0 || 2', 1), ('0 || 0', 0), ('2 || 0', 1),
+                                ('9223372036854775807 || 0', 1)):
+            unit = parse(case)
+            self.assertFalse(unit.issues, case)
+            self.assertEqual(unit.ops[1].value, (expected,), case)
+        for case in ('ARG || 2', 'RAND:2 || 0', '0 || ARG', '01 || 2',
+                     '9223372036854775808 || 0'):
+            unit = parse(case)
+            self.assertFalse(unit.ops)
+            self.assertEqual(unit.issues[0].code, 'case-value', case)
+
+    def test_native_case_rand_diagnostic_contract(self):
+        from tools.n01.terms import Unsupported, expression
+
+        def parse(case):
+            raw = f'@entry\nSELECTCASE ARG\nCASE {case}\nRETURN 1\nENDSELECT'.encode()
+            return lower(raw, author=False, aliases={}, symbols=Symbols(native=True))[0]
+
+        for case in ('RAND:2', 'RAND:2 || 0', 'IS > RAND:2'):
+            unit = parse(case)
+            self.assertFalse(unit.ops, case)
+            self.assertEqual(unit.issues[0].code, 'case-value', case)
+        for text in ('RAND:2', 'RAND:2 || 0'):
+            with self.assertRaises(Unsupported, msg=text) as caught:
+                expression(text, Symbols(native=True))
+            self.assertEqual(caught.exception.args, ('random-policy',), text)
+
     def test_possible_spellings(self):
         def parse(suffix):
             return _form_method('Bud%ARGS%_' + suffix + '()', Symbols(native=True)).form
@@ -366,6 +398,204 @@ class DispatchTests(unittest.TestCase):
         failed = bind({'panel.erb': units[:2] + broken}, package=package)['panel.erb']
         self.assertEqual([u.issues[0].via for u in failed[:2]], [('panel.erb', 1), ('panel.erb', 2)])
 
+    def test_native_case_constant_arithmetic(self):
+        from tools.n01.compiler import Inclusive
+
+        def parse(case):
+            raw = f'@entry\nSELECTCASE ARG\nCASE {case}\nRETURN 1\nENDSELECT'.encode()
+            return lower(raw, author=False, aliases={}, symbols=Symbols(native=True))[0]
+
+        for case, expected in (('1 + 2 * (3 + 4)', 15), ('10 - 3 * 2', 4),
+                               ('3 + 4 TO 2 * 5', Inclusive(7, 10))):
+            unit = parse(case)
+            self.assertFalse(unit.issues, case)
+            self.assertEqual(unit.ops[1].value, (expected,), case)
+        for case in ('9223372036854775807 + 1', '3037000500 * 3037000500',
+                     'ARG + 1'):
+            unit = parse(case)
+            self.assertFalse(unit.ops)
+            self.assertEqual(unit.issues[0].code, 'case-value', case)
+
+    def test_native_repeat_bound_normalization(self):
+        def parse(bounds, **options):
+            raw = '@Entry\n' + ''.join(f'REPEAT {bound}\nWAIT\nREND\n' for bound in bounds)
+            return lower(raw.encode(), author=False, aliases={},
+                         symbols=Symbols(builtins=BUILTINS, **options))[0]
+
+        unit = parse(('ARG', 'LOCAL', 'MAX(2, 9, 3)', 'MIN(7, 4)', 'ARG:2'), native=True)
+        self.assertFalse(unit.issues)
+        loops = [op.value for op in unit.ops if op.kind == 'repeat']
+        self.assertEqual([loop.limit for loop in loops],
+                         [Slot('ARG', (0,)), Slot('LOCAL', (0,)), 9, 4, Slot('ARG', (2,))])
+        self.assertTrue(all(loop.counter == Slot('COUNT', (0,)) for loop in loops))
+        for bound, options in (('MAX(ARG, 3)', {}), ('MAX(1, 0)', {}), ('MIN(2, -1)', {}),
+                               ('ARG:LOCAL', {}), ('LOCAL', {'headers_known': False}),
+                               ('MAX(2, 3)', {'reserved': {'COUNT'}})):
+            bad = parse((bound,), native=True, **options)
+            self.assertTrue(bad.issues, bound)
+            self.assertFalse(bad.ops, bound)
+        self.assertTrue(parse(('ARG',), native=False).issues)
+
+    def test_native_for_text_extent(self):
+        def parse(raw, macros=frozenset()):
+            symbols = Symbols(native=True, builtins=BUILTINS, macro_names=set(macros))
+            return lower(raw, author=False, aliases={}, symbols=symbols)[0]
+
+        raw = (b'@Entry\n#DIM LINENUM\n#DIMS AA,50\n#DIMS SPOTNAME,100\n'
+               b'FOR LINENUM,0,VARSIZE("AA")\nNEXT\n'
+               b'FOR LINENUM,0,VARSIZE("SPOTNAME")\nNEXT\n'
+               b'FOR LINENUM,3,VARSIZE("AA", 0),2\nNEXT')
+        unit = parse(raw)
+        self.assertFalse(unit.issues)
+        counter = Slot('LINENUM', (0,))
+        self.assertEqual([op.value for op in unit.ops if op.kind == 'for'],
+                         [(counter, 0, 50, 1), (counter, 0, 100, 1), (counter, 3, 50, 2)])
+        at = unit.ops[0].at
+        self.assertEqual(raw[at.start:at.stop], b'FOR LINENUM,0,VARSIZE("AA")')
+        for bad in (raw.replace(b'#DIMS AA', b'#DIMS DYNAMIC AA'),
+                    raw.replace(b'"AA", 0', b'"AA", 1'), raw.replace(b'"AA"', b'"aa"'),
+                    raw.replace(b'VARSIZE("AA")', b'VARSIZE("AA") + 1'),
+                    b'@Entry\n#DIMS AA,50\nRETURN VARSIZE("AA")'):
+            self.assertTrue(parse(bad).issues, bad)
+        self.assertTrue(parse(raw, {'AA'}).issues)
+
+    def test_native_varset_short_range(self):
+        def parse(body, **options):
+            symbols = Symbols(native=True, macro_names=set(), **options)
+            return lower(b'@Entry\n' + body, author=False, aliases={}, symbols=symbols)[0]
+
+        line = b'VARSET TFLAG, 0, 951,958'
+        unit = parse(line + b'\nVARSET FLAG, 7, 4, 2\nVARSET LOCAL, 9, 0, 1\nVARSET TFLAG, 0')
+        self.assertFalse(unit.issues)
+        self.assertEqual([op.kind for op in unit.ops], ['store'] * 10 + ['fill'])
+        self.assertEqual([(op.value.dest, op.value.value) for op in unit.ops[:-1]],
+                         [(Slot('TFLAG', (i,)), 0) for i in range(951, 958)] +
+                         [(Slot('FLAG', (2,)), 7), (Slot('FLAG', (3,)), 7), (Slot('LOCAL', (0,)), 9)])
+        self.assertEqual([tuple(op.at) for op in unit.ops[:7]], [(2, 7, 7 + len(line))] * 7)
+        for body in (b'VARSET FLAG, 1, 3, 3', b'VARSET FLAG, 1, 17, 0',
+                     b'#LOCALSIZE 3\nVARSET LOCAL, 0, 4, 2', b'VARSET TFLAG, ARG, 0, 1',
+                     b'VARSET LOCAL, 1, ARG, 3', b'SIF ARG\n' + line):
+            bad = parse(body)
+            self.assertEqual(bad.issues[0].code, 'fill-range', body)
+            self.assertFalse(bad.ops, body)
+        self.assertEqual(parse(line, reserved={'TFLAG'}).issues[0].code, 'fill-range')
+
+    def test_native_local_list_store(self):
+        def parse(body):
+            raw = b'@Entry\n' + body
+            symbols = Symbols(native=True, macro_names=set())
+            return lower(raw, author=False, aliases={}, symbols=symbols)[0]
+
+        for line, start, expected in ((b'LOCAL = 5, 6, 7, 14, 111', 0, [5, 6, 7, 14, 111]),
+                                      (b'LOCAL:2 = 8, 9', 2, [8, 9])):
+            unit = parse(line)
+            self.assertFalse(unit.issues)
+            self.assertEqual([op.value.value for op in unit.ops], expected)
+            for i, op in enumerate(unit.ops, start):
+                self.assertEqual(op.kind, 'store')
+                self.assertEqual(op.value.dest, Slot('LOCAL', (i,)))
+                self.assertEqual(tuple(op.at), (2, 7, 7 + len(line)))
+
+        for body in (b'#LOCALSIZE 3\nLOCAL:2 = 8, 9', b'LOCAL = 1, ARG',
+                     b'LOCAL:ARG = 1, 2', b'SIF ARG\nLOCAL = 1, 2',
+                     b'[IF_DEBUG]\nLOCAL = 1, 2\n[ENDIF]', b'{\nLOCAL = 1, 2\n}'):
+            bad = parse(body)
+            self.assertTrue(bad.issues, body)
+            self.assertFalse(bad.ops, body)
+
+    def test_native_substring_commands(self):
+        from tools.n01.terms import Builtin, Literal, TextStore
+
+        def parse(body, *, builtins=BUILTINS, **options):
+            symbols = Symbols(native=True, builtins=builtins, **options)
+            return lower(b'@Entry\n' + body, author=False, aliases={}, symbols=symbols)[0]
+
+        unit = parse(b'#DIMS AA, 4\n#DIM LINENUM\n#DIM X_POINT\nSUBSTRINGU AA:LINENUM, X_POINT, 1\n'
+                     b'SUBSTRING "a,b"\nSUBSTRINGU RESULTS, 2')
+        self.assertFalse(unit.issues)
+        dest = Slot('RESULTS', (0,))
+        self.assertEqual([op.kind for op in unit.ops], ['string-store'] * 3)
+        self.assertEqual(unit.ops[0].value.dest, dest)
+        self.assertEqual(unit.ops[0].value.value.name, 'SUBSTRINGU')
+        text, start, count = unit.ops[0].value.value.args
+        self.assertEqual(text.bank, 'AA')
+        self.assertEqual((start, count), (Slot('X_POINT', (0,)), 1))
+        self.assertEqual(unit.ops[1].value, TextStore(dest, Builtin('SUBSTRING', (Literal('a,b'),))))
+        self.assertEqual(unit.ops[2].value, TextStore(dest, Builtin('SUBSTRINGU', (dest, 2))))
+        for body in (b'SUBSTRING 1', b'SUBSTRINGU ARGS, "x"', b'SUBSTRING ARGS, 0, 1, 2'):
+            bad = parse(body)
+            self.assertTrue(bad.issues, body)
+            self.assertFalse(bad.ops)
+        for options in ({'methods': {'substringu'}}, {'reserved': {'RESULTS'}},
+                        {'headers_known': False}, {'builtins': frozenset()}):
+            bad = parse(b'SUBSTRINGU ARGS', **options)
+            self.assertEqual(bad.issues[0].code, 'builtin-shadow', options)
+            self.assertFalse(bad.ops)
+
+    def test_native_color_vectors(self):
+        def parse(decl):
+            return lower(b'@Entry\n' + decl + b'\nWAIT', author=False, aliases={},
+                         symbols=Symbols(native=True, macro_names=set()))[0]
+
+        colors = b'{\n#DIM CONST ANIMATIONCOLORS =\n0x555555,\n0X777777\n}'
+        blood = b'#DIM CONST BLOODPONDCOLORSR = 0x660000, 0x990000'
+        version = b'{\n#DIM CONST CURVER =\n1,\n23, 4\n}'
+        unit = parse(b'\n'.join((colors, blood, version)))
+        self.assertFalse(unit.issues)
+        self.assertEqual([(d.size, d.initial) for d in unit.private],
+                         [(2, (0x555555, 0x777777)), (2, (0x660000, 0x990000)), (3, (1, 23, 4))])
+        self.assertEqual([d.at.line for d in unit.private], [2, 7, 8])
+        explicit = parse(colors.replace(b' =', b', 2 ='))
+        self.assertFalse(explicit.issues)
+        self.assertEqual(explicit.private[0].initial, unit.private[0].initial)
+        for bad in (colors.replace(b' =', b', 3 ='), blood.replace(b'0x660000', b'0x8000000000000000'),
+                    blood.replace(b'0x660000', b'0x12 + 1'), colors.replace(b'0X777777', b'WAIT'),
+                    colors.replace(b'0X777777', b'{\n0X777777\n}')):
+            self.assertTrue(parse(bad).issues, bad)
+
+    def test_joined_const_vectors(self):
+        def parse(raw):
+            return lower(raw, author=False, aliases={}, symbols=Symbols(native=True))[0]
+
+        labels = b'{\n#DIMS CONST DISP_MEMO , 2 =\n "a,b",\n "c"\n}'
+        ids = b'{\n#DIM CONST MEMO_ID , 2 =\n 7,\n 9\n}'
+        raw = b'@Entry\n' + labels + b'\n' + ids + b'\nWAIT'
+        unit = parse(raw)
+        self.assertFalse(unit.issues)
+        self.assertEqual([d.initial for d in unit.private], [('a,b', 'c'), (7, 9)])
+        for decl, block, number in zip(unit.private, (labels, ids), (2, 7)):
+            self.assertTrue(decl.const)
+            self.assertEqual(decl.at.line, number)
+            self.assertEqual(raw[decl.at.start:decl.at.stop], block)
+        self.assertEqual(unit.ops[0].at.line, 12)
+        for block, code in ((ids.replace(b' 9', b' 9, 11'), 'private-size'),
+                            (labels.replace(b' 2 =', b' 3 ='), 'private-text-size'),
+                            (ids.replace(b' 9', b' WAIT'), 'unsupported-join'),
+                            (labels.replace(b'a,b', b'a,\nb'), 'unsupported-join')):
+            bad = parse(b'@Entry\n' + block + b'\nWAIT')
+            self.assertEqual(bad.issues[0].code, code, block)
+            self.assertFalse(bad.ops)
+
+    def test_native_twait_header_constant(self):
+        from tools.n01.symbols import Definition
+
+        def parse(source, ms=123):
+            symbols = Symbols(native=True, constants={'WAIT_MS': Definition('wait.erh', 1, ms)})
+            return lower(source.encode(), author=False, aliases={}, symbols=symbols)[0]
+
+        valid = parse('@entry\nTWAIT WAIT_MS, 1')
+        self.assertFalse(valid.issues)
+        self.assertEqual(valid.ops[0].value, (123, 1))
+        for source, ms in (('@entry\nTWAIT WAIT_MS, 0', 2147483648),
+                           ('@entry\nTWAIT WAIT_MS, 0', -1),
+                           ('@entry\nTWAIT WAIT_MS + 1, 0', 123),
+                           ('@entry\nTWAIT -1, 0', 123),
+                           ('@entry\nTWAIT ARG, 0', 123),
+                           ('@entry\nTWAIT WAIT_MS, 2', 123),
+                           ('@entry\n#DIM CONST WAIT_MS = 123\nTWAIT WAIT_MS, 1', 123)):
+            unit = parse(source, ms)
+            self.assertEqual(unit.issues[0].code, 'timed-wait', source)
+
     def test_integer_constant_and_live_case_bound_draft(self):
         raw = (b'@Chorus\n#DIM CONST CUE_LIMIT = 8\nSELECTCASE ARG\n'
                b'CASE IS >= CUE_LIMIT + LOCAL:1\nRETURN 1\nENDSELECT')
@@ -460,3 +690,45 @@ class DispatchTests(unittest.TestCase):
                          (b'8, RelayTap', b'RelayTap(1, "draw", "Blue", "x"), RelayTap')):
             changed = raw.replace(old, new)
             self.assertFalse(method_domains(parse(changed), {'tap.erb': changed}, package), new)
+
+    def test_core67_certified_method_group_private_gate(self):
+        from tools.n01.equivalence import certify_methods, method_candidates
+        caller = b'@Narrow\nCALLFORMF Bud{ARG}(1)'
+        def link(other):
+            sources = {'a.erb': b'@Bud3(ARG)\n#FUNCTION\nRETURNF ARG', 'b.erb': other, 'call.erb': caller}
+            package = PackageNames()
+            for raw in sources.values():
+                builtin_conflicts(raw, package, erb=True)
+            symbols = Symbols(native=True, methods=package.methods(set()))
+            grants = method_candidates(package, symbols, sources)
+            symbols.methods |= frozenset(grants)
+            files = {p: lower(raw, author=False, aliases={}, symbols=symbols) for p, raw in sources.items()}
+            groups = certify_methods(grants, files, sources)
+            self.assertEqual(sorted(groups), ['bud3'] if other == sources['a.erb'] else [])
+            linked = bind(files, package=package, method_groups=groups)['call.erb']
+            return linked[0]
+        self.assertFalse(link(b'@Bud3(ARG)\n#FUNCTION\nRETURNF ARG').issues)
+        for bad in (b'@Bud3(ARG)\n#FUNCTION\n#DIM Note\nRETURNF ARG',
+                    b'@Bud3(ARG)\n#FUNCTION\nRETURNF ARG + 1',
+                    b'@bud3(ARG)\n#FUNCTION\nRETURNF ARG'):
+            self.assertEqual(link(bad).issues[0].code, 'dynamic-coverage', bad)
+
+    def test_unresolved_call_equivalent_duplicate_targets(self):
+        def link(targets):
+            raw = b'@Entry\nCALL Leaf\n' + targets
+            package = PackageNames()
+            builtin_conflicts(raw, package, erb=True)
+            symbols = Symbols(native=True, methods=package.methods(set()))
+            units = lower(raw, author=False, aliases={}, symbols=symbols)
+            builtin_conflicts(b'@Leaf\nWAIT', package, erb=True)
+            return bind({'dup.erb': units}, package=package)['dup.erb']
+
+        linked = link(b'@Leaf\nWAIT\n@Leaf\nWAIT')
+        self.assertFalse(linked[0].issues)
+        self.assertFalse(linked[1].issues or linked[2].issues)
+        for target in (b'@Leaf\nWAIT\n@Leaf\nRETURN 0',
+                       b'@Leaf\nWAIT\n@Leaf(ARG)\nWAIT',
+                       b'@Leaf\nWAIT\n@Leaf\n#DIM Note\nWAIT',
+                       b'@Leaf\nWAIT\n@leaf\nWAIT'):
+            linked = link(target)
+            self.assertEqual(linked[0].issues[0].code, 'unresolved-call', target)

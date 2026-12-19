@@ -7,7 +7,8 @@ import re
 
 from .compiler import PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER, SYSTEM_VARIABLES, Private, PrivateText, Span, Unit
 from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Symbols
-from .terms import Builtin, Literal, NAME, SharedTextSlot, Slot
+from .terms import (BareFirst, BorrowedIntVector, BorrowedTextVector, Builtin, Call, Counted, Fill,
+                    FormArgs, FormCall, FormMethod, Index, Literal, Method, NAME, SharedTextSlot, Slot, Store)
 
 
 def equal_ir(a, b) -> bool:
@@ -65,8 +66,21 @@ def method_candidates(package: PackageNames, symbols: Symbols, sources):
         # Private scalars may be value parameters. Only phase 2 can distinguish
         # them from persistent state; uncertified grants are revoked before bind.
         block, = blocks
-        if re.search(r'^[ \t]*(?:#LOCALS?SIZE|局部(?:字符串)?容量)[ \t]+(?!1\b)[0-9]',
-                     block.decode('utf-8'), re.MULTILINE | re.IGNORECASE | re.ASCII):
+        local_ok = True
+        for match in re.finditer(r'^[ \t]*(?P<key>#LOCALS?SIZE|局部(?:字符串)?容量)[ \t]+(?P<num>[0-9]+)\b',
+                                 block.decode('utf-8'), re.MULTILINE | re.IGNORECASE | re.ASCII):
+            if len(match['num']) > 3:
+                local_ok = False
+                break
+            size = int(match['num'])
+            if 'SSIZE' in match['key'].upper() or '字符串' in match['key']:
+                if size != 1:
+                    local_ok = False
+                    break
+            elif not 1 <= size <= 256:
+                local_ok = False
+                break
+        if not local_ok:
             continue
         grants[key] = tuple(sites)
     return grants
@@ -74,10 +88,16 @@ def method_candidates(package: PackageNames, symbols: Symbols, sources):
 
 def _eligible(unit: Unit) -> bool:
     if (not unit.method or unit.returns != 'int' or unit.issues or not unit.ops
-            or unit.local_size not in (None, 1) or unit.locals_size not in (None, 1)
-            or unit.name != unit.source_name.lower() or len(unit.name) != len(unit.source_name)
-            or any(type(d) not in (Private, PrivateText) or d.dynamic or d.const or d.initial or d.size != 1
-                   for d in unit.private)):
+            or unit.name != unit.source_name.lower() or len(unit.name) != len(unit.source_name)):
+        return False
+    if unit.local_size in (None, 1) and unit.locals_size in (None, 1) and _stateless_eligible(unit):
+        return True
+    return _restricted_integer_method(unit)
+
+
+def _stateless_eligible(unit: Unit) -> bool:
+    if any(type(d) not in (Private, PrivateText) or d.dynamic or d.const or d.initial or d.size != 1
+           for d in unit.private):
         return False
     # Every private cell must be assigned by value on each method entry.
     private = {d.name: (Slot if type(d) is Private else SharedTextSlot) for d in unit.private}
@@ -112,6 +132,106 @@ def _eligible(unit: Unit) -> bool:
         return not is_dataclass(value) or all(safe(getattr(value, f.name)) for f in fields(value))
 
     return not private and all(safe(op.value) for op in unit.ops)
+
+
+def _restricted_integer_method(unit: Unit) -> bool:
+    if (unit.locals_size is not None or type(unit.local_size) is not int
+            or not 1 <= unit.local_size <= 256 or unit.params or len(unit.private) != 3):
+        return False
+    if any(type(d) is not Private or d.dynamic or d.const or d.size < 1 for d in unit.private):
+        return False
+    multi = [d for d in unit.private if d.size > 1]
+    singles = [d for d in unit.private if d.size == 1]
+    if len(multi) != 1 or len(singles) != 2:
+        return False
+    read_only, = multi
+    if (type(read_only.initial) is not tuple or len(read_only.initial) != read_only.size
+            or any(type(v) is not int for v in read_only.initial)):
+        return False
+    if any(d.initial != () for d in singles):
+        return False
+    single_names = {d.name for d in singles}
+    ops = unit.ops
+    if len(ops) < 3:
+        return False
+    first = ops[0]
+    if not (first.kind == 'fill' and type(first.value) is Fill and first.value.bank == 'LOCAL'
+            and type(first.value.value) is int and first.value.value == 0):
+        return False
+
+    def safe(value, initialized):
+        if isinstance(value, (Call, FormCall, FormMethod, FormArgs, BareFirst, BorrowedIntVector, BorrowedTextVector)):
+            return False
+        if type(value) is Slot:
+            if value.bank in ('LOCALS', 'ARG', 'ARGS'):
+                return False
+            if value.bank in single_names and value.bank not in initialized:
+                return False
+            return safe(tuple(value.indices), initialized)
+        if value is None:
+            return True
+        if type(value) is int:
+            return True
+        if type(value) is str:
+            return value not in ('LOCALS', 'ARG', 'ARGS')
+        if isinstance(value, Literal):
+            return True
+        if isinstance(value, Builtin):
+            return False
+        if isinstance(value, Method):
+            return type(value) is Method and all(safe(arg, initialized) for arg in value.args)
+        if isinstance(value, tuple):
+            return all(safe(item, initialized) for item in value)
+        if is_dataclass(value):
+            return all(safe(getattr(value, f.name), initialized) for f in fields(value))
+        return False
+
+    initialized = {read_only.name}
+    used = set()
+    for op in ops[1:3]:
+        if (op.kind != 'store' or type(op.value) is not Store or op.value.operator != '='
+                or type(op.value.dest) is not Slot):
+            return False
+        dest = op.value.dest
+        if dest.bank not in single_names or dest.indices != (0,) or dest.bank in used:
+            return False
+        if not safe(op.value.value, initialized):
+            return False
+        used.add(dest.bank)
+        initialized.add(dest.bank)
+    if used != single_names:
+        return False
+    allowed = {'store', 'if', 'elseif', 'else', 'end', 'for', 'next', 'while', 'loop',
+               'continue', 'break', 'select', 'case', 'default', 'end-select', 'return-method'}
+    for op in ops[3:]:
+        if op.kind not in allowed:
+            return False
+        if op.kind == 'for' and (type(op.value) is not Counted or op.value.counter != Slot('COUNT', (0,))):
+            return False
+        if op.kind == 'store':
+            store = op.value
+            if type(store) is not Store or type(store.dest) is not Slot:
+                return False
+            dest = store.dest
+            if dest.bank in single_names:
+                if dest.indices != (0,) or store.operator not in ('=', '+='):
+                    return False
+            elif dest.bank == 'LOCAL':
+                if store.operator != '=' or len(dest.indices) != 1:
+                    return False
+                index = dest.indices[0]
+                if not (type(index) is Index and type(index.value) is Slot
+                        and index.value.bank in single_names and index.value.indices == (0,)):
+                    return False
+                if index.value.bank not in initialized:
+                    return False
+            else:
+                return False
+            if not safe(store.value, initialized):
+                return False
+        elif not safe(op.value, initialized):
+            return False
+    return True
 
 
 def certify_methods(grants, files, sources):

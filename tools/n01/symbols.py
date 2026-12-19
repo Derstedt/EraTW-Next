@@ -7,6 +7,18 @@ import re
 import unicodedata
 from typing import NamedTuple
 
+from .builtin_rules import LIVE_BUILTINS, ORDERED_BUILTINS
+from .symbol_rules import (CHARACTER_ALIASES, CONST_QUOTE_PAIRS, FIRST_INDEX_TABLES,
+                           FULLWIDTH_WORD_CLASSES, GLOBAL_FLAGS, MODIFIER_ORDER, NAMED_EXTENTS, VECTOR_LITERAL)
+
+
+def canonical_key(name: str) -> str:
+    """Compare identifier tokens only. Never expand one source character into several."""
+    folded = name.casefold().upper()
+    if len(folded) == len(name):
+        return folded
+    return ''.join(key if len(key := char.casefold().upper()) == 1 else char for char in name)
+
 
 class Definition(NamedTuple):
     path: str
@@ -52,6 +64,15 @@ _COMMAND_PREFIXES = frozenset('BITMAP CLEARIMAGELAYER DT FORCE HTML PRINT QUIT R
 def _header_code(line: str) -> str:
     # LexicalAnalyzer continues past ;!; and, in debug mode, ;#;. Keep these
     # tails visible so neither literal recognizer can match just the prefix.
+    if ';' in line and '"' in line and re.match(r'#DIMS[ \t\u3000]', line.lstrip(), re.I | re.ASCII):
+        # A semicolon inside a literal is data, not an end-of-declaration.
+        from .terms import _STRING
+        for match in re.finditer(_STRING.pattern + r'|[";]', line):
+            if match[0] == '"':
+                return line
+            if match[0] == ';':
+                return line if line.startswith((';!;', ';#;'), match.start()) else line[:match.start()]
+        return line
     code, _, tail = line.partition(';')
     return line if tail.startswith(('!;', '#;')) else code
 
@@ -64,7 +85,7 @@ _ALIAS = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*([^\W\d]\w*)
 _SYMBOL_DECIMAL = re.compile(r'#DIM[ \t]+CONST[ \t]+(' + _IDENTIFIER.pattern + r')[ \t]*=[ \t]*(0|[1-9][0-9]{0,18})')
 
 
-def _symbol_name(name: str) -> bool:
+def _symbol_name(name: str, *, ordered: bool = False) -> bool:
     if len(name) > 512 or name[0].isdigit():
         return False
     # Full-width colon is not an axis separator. Keep both words exact,
@@ -76,13 +97,43 @@ def _symbol_name(name: str) -> bool:
             return True
     if name.startswith('_'):
         return False
+    if '（' in name or '）' in name:
+        if name.count('（') != 1 or name.count('）') != 1:
+            return False
+        where = name.index('（')
+        if where == 0 or not name.endswith('）'):
+            return False
+        head, inside = name[:where], name[where + 1:-1]
+        if not inside:
+            return False
+        allowed = r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]'
+        def word_ok(part: str) -> bool:
+            return bool(part) and all(re.fullmatch(allowed, ch) and (ch.isalnum() or ch == '_')
+                                      for ch in part)
+        head_words = head.split('：')
+        if not 1 <= len(head_words) <= 2 or any(not word_ok(part) for part in head_words):
+            return False
+        return word_ok(inside)
     symbol = False
+    quote_end = -1
     for i, ch in enumerate(name):
         # ff3ce7e ReadSingleIdentifier: U+200B is part of the exact token, not
         # whitespace. Accept it only inside a word; never strip it or allow all Cf.
         if ch == '\u200b':
             if not (0 < i < len(name) - 1 and name[i-1].isalnum() and name[i+1].isalnum()):
                 return False
+            symbol = True
+        elif ordered and ch in CONST_QUOTE_PAIRS:
+            if i <= quote_end:
+                return False
+            quote_end = name.find(CONST_QUOTE_PAIRS[ch], i + 1)
+            if quote_end <= i + 1:
+                return False
+            symbol = True
+        elif i == quote_end:
+            continue
+        elif (ordered and not ch.isascii() and (bounds := FULLWIDTH_WORD_CLASSES.get(unicodedata.category(ch)))
+              and bounds[0] <= ch <= bounds[1]):
             symbol = True
         elif not ch.isascii() and unicodedata.category(ch) in ('Po', 'Sm'):
             symbol = True
@@ -91,7 +142,63 @@ def _symbol_name(name: str) -> bool:
     return symbol
 
 
-def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple[str, int | str]]:
+def _header_tokens(code: str) -> str:
+    """Normalize grammar tokens, never the declared spelling or quoted payload."""
+    head = _DECL_HEAD.match(code)
+    if not head:
+        return code
+    kind = canonical_key(head[1])
+    rest = code[head.end():]
+    flags = []
+    if kind in ('#DIM', '#DIMS'):
+        while (word := _IDENTIFIER.match(rest)) and canonical_key(word[0]) in _MODIFIERS:
+            flags.append(canonical_key(word[0]))
+            rest = rest[word.end():].lstrip(' \t\u3000')
+    flags = MODIFIER_ORDER.get(tuple(flags), tuple(flags))
+    if kind == '#DIM' and flags == ('CONST',):
+        # A single trailing separator terminates a literal initializer. Never
+        # erase interior holes, an actual expression or a second separator.
+        scalar = re.fullmatch(r'([^\W\d]\w{0,511})[ \t]*=[ \t]*(-?[0-9]{1,19})[ \t]*,?', rest)
+        if scalar:
+            rest = f'{scalar[1]} = {int(scalar[2], 10)}'
+    return ' '.join((kind, *flags, rest))
+
+
+_UNICODE_DEFAULT = re.compile(r'@"%[ \t]*(?ai:UNICODE)[ \t]*\([ \t]*0[xX]([0-9A-Fa-f]{1,4})[ \t]*\)[ \t]*%"')
+
+
+def _text_defaults(values: str, *, unicode_literal=False) -> tuple[str, ...]:
+    # Only complete literals; a constant UNICODE field requires package authorization.
+    from .terms import _STRING, _unquote
+    items = []
+    gap = re.compile(r'[ \t]*([,+])[ \t]*')
+    pos = 0
+    append = False
+    while True:
+        token = _STRING.match(values, pos)
+        if token:
+            text = _unquote(token[0])
+        elif unicode_literal and (token := _UNICODE_DEFAULT.match(values, pos)):
+            text = chr(int(token[1], 16))
+            if not text.isprintable():
+                return ()
+        else:
+            return ()
+        if append:
+            items[-1] += text
+        else:
+            items.append(text)
+        if token.end() == len(values):
+            return tuple(items)
+        separator = gap.match(values, token.end())
+        if not separator:
+            return ()
+        append = separator[1] == '+'
+        pos = separator.end()
+
+
+def _constant_rows(lines: list[str], *, native: bool = False,
+                   ordered: bool = False) -> dict[int, tuple[str, int | str]]:
     rows = {}
     joined = False
     for row, line in enumerate(lines, 1):
@@ -99,6 +206,8 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
         if ('[[' in text or '\x00' in line or '\r' in line.removesuffix('\r')
                 or text.startswith(('[', ';!;', ';#;'))):
             return {}
+        if native and not joined and text.startswith('#'):
+            text = _header_tokens(_header_code(text).rstrip(' \t'))
         if text.startswith(('{', '}')):
             if text != ('}' if joined else '{'):
                 return {}
@@ -114,7 +223,10 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
                 continue
             if not native and name.isascii() and ('_' not in name or name.upper().partition('_')[0] in _COMMAND_PREFIXES):
                 continue
-            if name.startswith('_') or not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name):
+            if not native and name.startswith('_'):
+                continue
+            if not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name) and not (
+                    native and ordered and m[2].isdecimal() and _symbol_name(name, ordered=True)):
                 continue
             # ff3ce7e uses binary floating-point exponentiation. Powers of
             # two through 2**62 are exact; do not generalize this to arbitrary p.
@@ -123,7 +235,7 @@ def _constant_rows(lines: list[str], *, native: bool = False) -> dict[int, tuple
             if abs(value) < 2**63:
                 rows[row] = (name, value)
         elif not joined and native and (m := _SYMBOL_DECIMAL.fullmatch(_header_code(text).rstrip(' \t'))):
-            if _symbol_name(m[1]) and int(m[2]) < 2**63:
+            if _symbol_name(m[1], ordered=ordered) and int(m[2]) < 2**63:
                 rows[row] = (m[1], int(m[2]))
     return {} if joined else rows
 
@@ -245,14 +357,19 @@ FALLEN_DEFAULTS = frozenset(('陥落状態', '陷落状态'))
 PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING SUBSTRINGU REPLACE TOSTR TOINT ISNUMERIC '
                           'MAX MIN LIMIT ABS INRANGE GETBIT FINDELEMENT GROUPMATCH STRCOUNT '
                           'GETDEFCOLOR GETFONT TOUPPER CHARATU STRLENSU GETPALAMLV CHKFONT CSVEXP '
-                          'FINDCHARA CMATCH SUMCARRAY NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER SQRT MATCH '
+                          'FINDCHARA CMATCH SUMCARRAY MAXCARRAY NOSAMES ALLSAMES LINEISEMPTY CURRENTREDRAW POWER SQRT SIGN MATCH '
                           'UNICODE SPRITEHEIGHT SPRITEWIDTH MESSKIP GETCONFIG GETCONFIGS '
                           'CSVNAME CSVNICKNAME CSVMASTERNAME CSVMARK CSVRELATION CSVEQUIP CSVJUEL '
                           'TOLOWER TOHALF GETEXPLV GETBGCOLOR GETDEFBGCOLOR GETFOCUSCOLOR ISSKIP '
-                          'CSVABL CSVBASE CSVCFLAG CSVTALENT CSVCALLNAME EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL'.split())
-BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'}
+                          'CSVABL CSVBASE CSVCFLAG CSVTALENT CSVCALLNAME EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
+                          'GETMILLISECOND GCREATED'.split())
+# Native expression builtins whose host handlers keep one evaluation each.
+EXPRESSION_BUILTINS = frozenset('GETTIME GETKEY ENCODETOUNI MAXARRAY'.split()) | ORDERED_BUILTINS
+# Host CanRestructure=false: never fold, hoist or admit as a stable index.
+NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY'.split()) | LIVE_BUILTINS
+BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'} | EXPRESSION_BUILTINS
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
-_LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*(\w+)[ \t]*(?=[(,]|$)')
+_LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*([\w？]+)[ \t]*(?=[(,]|$)')
 _PACKAGE_HEAD = re.compile(r'(?:@|场景[ \t])[ \t]*(' + _IDENTIFIER.pattern + ')')
 _DECL_HEAD = re.compile(r'(#(?:DIMS?F?|DEFINE|FUNCTION[SF]?(?:_REF)?)|私有(?:字符串)?)[ \t\u3000]+', re.I)
 _MODIFIERS = frozenset('CONST REF OUT STATIC DYNAMIC GLOBAL SAVEDATA CHARADATA'.split())
@@ -285,8 +402,11 @@ class Shared:
     second: int | None = None
     chara: bool = False
     global_save: bool = False
-    initial: int | None = None
+    initial: int | tuple[int, ...] | None = None
     const_values: tuple[int, ...] | None = None
+    initial_strings: tuple[str, ...] | None = None
+    const_strings: tuple[str, ...] | None = None
+    third: int | None = None
 
     def wire(self) -> dict:
         # Preserve the shape of existing declarations, including source coordinates.
@@ -297,11 +417,14 @@ class Shared:
             del row['initial']
         if self.const_values is None:
             del row['const_values']
+        for key in ('initial_strings', 'const_strings', 'third'):
+            if row[key] is None:
+                del row[key]
         return row
 
     @property
     def cells(self) -> int:
-        return self.size * (self.second or 1)
+        return self.size * (self.second or 1) * (self.third or 1)
 
 
 class ConstVector(NamedTuple):
@@ -322,15 +445,27 @@ _CONST_VECTOR = re.compile(
 # HeaderFileLoader retries unresolved DIM lines. Keep the identifier until
 # all headers have been read; never install a placeholder extent.
 _SAVED_TEXT = re.compile(
-    r'#DIMS[ \t]+(?:CHARADATA[ \t]+SAVEDATA|SAVEDATA[ \t]+CHARADATA)[ \t]+'
+    r'#(DIMS?)[ \t]+(?:CHARADATA[ \t]+SAVEDATA|SAVEDATA[ \t]+CHARADATA)[ \t]+'
     r'([^\W\d]\w{0,511})[ \t]*,[ \t]*([^\W\d]\w{0,511})')
 
 # A character owner is a runtime axis, not a second declared dimension.
-# Only a single unmodified integer cell can carry a decimal initializer.
-_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?|GLOBAL[ \t]+SAVEDATA)[ \t]+)?'
+# Scalar defaults stay distinct from ordered mutable list declarations.
+_SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?:[ \t]+CHARADATA)?|GLOBAL(?:[ \t]+SAVEDATA)?)[ \t]+)?'
                      r'([^\W\d]\w*)'
                      r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?(?:[ \t]*,[ \t]*([1-9][0-9]{0,4}))?'
                      r'(?:[ \t]*=[ \t]*(0|[1-9][0-9]{0,18}))?')
+_NAMED_EXTENT = re.compile(
+    r'#(DIMS?) (SAVEDATA )?([^\W\d]\w{0,511})[ \t]*,[ \t]*'
+    r'([^\W\d]\w{0,511}|[1-9][0-9]{0,5})(?:[ \t]*,[ \t]*([^\W\d]\w{0,511}|[1-9][0-9]{0,5}))?')
+_SHARED3 = re.compile(
+    r'#DIM[ \t]+([^\W\d]\w{0,511})'
+    r'[ \t]*,[ \t]*([1-9][0-9]{0,6})[ \t]*,[ \t]*([1-9][0-9]{0,6})[ \t]*,[ \t]*([1-9][0-9]{0,6})')
+_INITIAL_VECTOR = re.compile(
+    r'#DIM[ \t]+([^\W\d]\w{0,511})[ \t]*=[ \t]*'
+    rf'({VECTOR_LITERAL}(?:[ \t]*,[ \t]*{VECTOR_LITERAL})+)')
+_SHARED_TEXT = re.compile(
+    r'#DIMS[ \t]+(?:(CONST)[ \t]+)?([^\W\d]\w{0,511})'
+    r'(?:[ \t]*,[ \t]*([1-9][0-9]{0,6}))?[ \t]*=[ \t]*(.+)')
 
 
 @dataclass
@@ -414,6 +549,51 @@ _ARG_DEFAULT_KEY = re.compile(
     r'([,(][ \t]*ARG(?::[0-9]+)?[ \t]*=[ \t]*)\[\[([\w\u200b]+)\]\](?=[ \t]*(?:[,)]|$))')
 
 
+# Derived aliases apply only to the CFLAG character axis, never to trailing text.
+_TCVAR_ALIAS_STORE = re.compile(
+    r'[ \t]*(?ai:TCVAR):\w+[ \t]*=[ \t]*(?ai:CFLAG):\[\[([^\[\]]+)\]\]:\w+[ \t]*(?:;.*)?')
+
+
+class _OrderedRenames(dict[str, str]):
+    # Only explicit CSV entries participate in normal whole-line replacement.
+    # Derived names must not leak into strings, declarations or ordinary text.
+    def __init__(self, explicit, conditional):
+        super().__init__(explicit)
+        self.conditional = conditional
+
+
+def ordered_renames(line: str, values: dict[str, str]) -> str:
+    """EraStreamReader applies the verified decimal table before any lexing."""
+    if '[[' not in line or ']]' not in line:
+        return line
+    for name, value in values.items():
+        line = line.replace('[[' + name + ']]', value)
+    if isinstance(values, _OrderedRenames):
+        store = _TCVAR_ALIAS_STORE.fullmatch(line)
+        if store is not None and store[1] in values.conditional:
+            start, end = store.span(1)
+            line = line[:start - 2] + values.conditional[store[1]] + line[end + 2:]
+    if isinstance(values, _OrderedRenames) and re.match(r'^[ \t]*(?:SIF|IF|ELSEIF)[ \t]', line, re.I | re.ASCII):
+        from .terms import _STRING
+        # A malformed or formatted string is not evidence of a numeric operand.
+        if '@"' in line or '\\@' in line:
+            return line
+        pieces = []
+        start = 0
+        for token in re.finditer(_STRING.pattern + r'|[";]|\[\[([^\[\]]+)\]\]', line):
+            if token[0] == '"':
+                return line
+            if token[0] == ';':
+                break
+            if (token[1] in values.conditional and token.start() > 0
+                    and line[token.start() - 1] in ' \t:(,=<>!&|'
+                    and (token.end() == len(line) or line[token.end()] in ' \t:),=<>!&|;')):
+                pieces.extend((line[start:token.start()], values.conditional[token[1]]))
+                start = token.end()
+        return ''.join((*pieces, line[start:]))
+    return line
+
+
 def rename_arg_defaults(line: str, values: dict[str, str]) -> str:
     # The declaration scan and lowering must see the very same fixed label.
     # No substitution in its name, a destination, a string or a joined header.
@@ -492,7 +672,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 if (not label or label[1] != head[1] or head[1].lower() != current
                         or len(current) != len(head[1]) or len(current) > 512):
                     current = None  # not an admissible method declaration
-                elif head[1] in INSTRUCTION_METHODS:
+                elif canonical_key(head[1]) in INSTRUCTION_METHODS:
                     package.instruction_labels.add(current)
             elif current and code.upper() in ('#FUNCTION', '方法'):
                 package.integer.add(current)
@@ -503,7 +683,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
         if package is not None:
             declaration = _declared(code)
             if declaration:
-                package.declarations[declaration.casefold().upper()] += 1
+                package.declarations[canonical_key(declaration)] += 1
                 tokens = (declaration,)
             elif head := _PACKAGE_HEAD.match(code):
                 tokens = (head[1],)
@@ -520,7 +700,9 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                 code = code.partition('=')[0]
             tokens = (label[1],) if label else re.findall(r'\w+', code)
         for token in tokens:
-            conflicts.update(BUILTINS.intersection((token.upper(), token.casefold().upper())))
+            key = canonical_key(token)
+            if key in BUILTINS:
+                conflicts.add(key)
     return unknown() if joined is not None else conflicts
 
 
@@ -582,7 +764,8 @@ class Symbols:
     native: bool = False
     shared: dict[str, Shared] = field(default_factory=dict)  # keyed by declaration spelling
     const_vectors: list[ConstVector] = field(default_factory=list)
-    saved_text_rows: list[tuple[str, str, str, int, int]] = field(default_factory=list)
+    _unicode_headers: list[Shared] = field(default_factory=list)
+    saved_text_rows: list[tuple[str, str, str, int, int, str]] = field(default_factory=list)
     # None denotes a required one-dimensional REF, sized by its caller.
     private: dict[str, int | tuple[int, int] | None] = field(default_factory=dict)
     private_text: dict[str, str] = field(default_factory=dict)  # uppercase -> exact spelling
@@ -602,6 +785,9 @@ class Symbols:
     reserved: set[str] = field(default_factory=set)
     seen_tables: set[str] = field(default_factory=set)
     numeric_renames: dict[str, str] = field(default_factory=dict)
+    # A real header reserves its own spelling. A pre-existing reservation
+    # without this declaration is not permission to bind VARSIZE.
+    shared_text_headers: set[str] = field(default_factory=set)
     headers_known: bool = True
     # Only a complete manifest scan can prove a macro absent. None is unknown.
     macro_names: set[str] | None = None
@@ -609,34 +795,130 @@ class Symbols:
     digit_columns: dict[tuple[str, str], Definition] = field(default_factory=dict)
     local_sizes: dict[str, int] = field(default_factory=dict)  # Unit-scoped explicit #LOCAL(S)SIZE only.
     sum_sizes: dict[str, int] = field(default_factory=_SUM_DEFAULTS.copy)
+    engine_ordered: bool = False
+    absent_display: frozenset[str] = frozenset()
+    int_vector_bank: str | None = None  # Active borrow, cleared at each unit boundary.
+    _named_extents: list[tuple[str, str, bool, tuple[str, ...], str, int, int]] = field(default_factory=list, repr=False)
+    _characters: list[tuple[str | None, ...]] = field(default_factory=list, repr=False)
+    _rename_names: set[str] = field(default_factory=set, repr=False)
+    _shared_folded: dict[str, Shared | None] | None = field(default=None, repr=False, init=False)
+
+    def shared_decl(self, name: str) -> Shared | None:
+        if not self.native or not self.shared:
+            return self.shared.get(name)
+        key = canonical_key(name)
+        if key in self.private or key in self.private_text:
+            return None
+        if self._shared_folded is None:
+            self._shared_folded = {}
+            for spelling, decl in self.shared.items():
+                folded = canonical_key(spelling)
+                self._shared_folded[folded] = None if folded in self._shared_folded else decl
+        return self._shared_folded.get(key)
+
+    def has_shared(self, name: str) -> bool:
+        return self.shared_decl(name) is not None
 
     def readonly_integer(self, name: str) -> bool:
-        return (name.upper() in self.const_int
-                or name in self.shared and self.shared[name].const_values is not None)
+        return (canonical_key(name) in self.const_int
+                or (decl := self.shared_decl(name)) is not None
+                and (decl.const_values is not None or decl.const_strings is not None))
 
     def constant(self, token: str) -> int | None:
-        if self.headers_known and token in self.constants and token.upper() not in self.private:
-            return self.constants[token].number
-        return None
+        key = canonical_key(token)
+        if not self.headers_known or key in self.private or key in self.private_text:
+            return None
+        spelling = self.constant_keys.get(key, token) if self.native else token
+        definition = self.constants.get(spelling)
+        return definition.number if definition else None
+
+    def text_constant(self, token: str) -> str | None:
+        """A one-cell text CONST from an ordered header, or None."""
+        if not (self.native and self.engine_ordered and self.headers_known):
+            return None
+        decl = self.shared_decl(token)
+        if (decl is None or decl.kind != 'str' or decl.chara or decl.size != 1
+                or decl.second is not None or decl.third is not None
+                or decl.const_strings is None or len(decl.const_strings) != 1):
+            return None
+        return decl.const_strings[0]
+
+    def macro(self, name: str, *, clock: bool = False) -> Definition | None:
+        """A clock definition is a live TIME subscript, never a folded value."""
+        key = canonical_key(name)
+        if not self.headers_known or key in self.private or key in self.private_text:
+            return None
+        if clock:
+            return self.time_macros.get(key if self.engine_ordered else name)
+        return self.macros.get(key)
+
+    def _resolve_header_rows(self, package: PackageNames, forbidden, strict: bool) -> None:
+        # Session calls this after whole-manifest conflict filtering and aliases.
+        for spelling in self.constants:
+            self.constant_keys[canonical_key(spelling)] = spelling
+        for name, kind, save, axes, path, source, row in self._named_extents:
+            lengths = tuple(int(t) if t.isdecimal() else self.constant(t) for t in axes)
+            names = (name, *(axis for axis in axes if not axis.isdecimal()))
+            if (package.opaque or not self.headers_known or self.macro_names is None
+                    or any(canonical_key(n) in forbidden or canonical_key(n) in self.macro_names
+                           or package.declarations[canonical_key(n)] != 1 or n.casefold() in package.labels
+                           or n in self.numeric_renames for n in names)
+                    or any(v is None or not 1 <= v <= 65536 for v in lengths)
+                    or len(lengths) == 2 and lengths[0] * lengths[1] > 8_000_000):
+                if strict:
+                    raise ValueError(f'{path}:{row}: unresolved or conflicting shared extent')
+                continue
+            self.shared[name] = Shared(name, kind, lengths[0], save, source, row,
+                                       lengths[1] if len(lengths) == 2 else None)
+            if kind == 'str':
+                self.shared_text_headers.add(name)
+        if not package.opaque and self.headers_known and 'UNICODE' in self.builtins:
+            for declaration in self._unicode_headers:
+                self.shared[declaration.name] = declaration
+                self.shared_text_headers.add(declaration.name)
+        self._unicode_headers.clear()
+        self._named_extents.clear()
+        self._shared_folded = None
+
+    def _resolve_character_aliases(self) -> None:
+        conditional = {}
+        if isinstance(self.numeric_renames, _OrderedRenames):
+            self.numeric_renames = dict(self.numeric_renames)
+        for alias, number, name, call in CHARACTER_ALIASES:
+            if alias in self._rename_names or self.numeric_renames.get(call) != number:
+                continue
+            matches = [row for row in self._characters if row[0] == alias or row[1] == number
+                       or row[2] in (name, alias) or row[3] in (alias, call)]
+            if matches == [(alias, number, name, call)]:
+                conditional[alias] = number
+        if conditional:
+            self.numeric_renames = _OrderedRenames(self.numeric_renames, conditional)
 
     def resolve_time_macros(self, package: PackageNames, forbidden: set[str] | frozenset[str],
                             *, strict: bool) -> None:
-        """Grant exact read aliases only after scanning every active source."""
+        """Finalize deferred header bindings at the post-alias package boundary."""
+        if self.native:
+            self._resolve_header_rows(package, forbidden, strict)
+            if self.engine_ordered and not package.opaque and self.headers_known:
+                self._resolve_character_aliases()
         self.time_macros.clear()
         if not self.native or not self.time_rows:
             return
         labels = {k.upper() for k in package.labels}
         for name, definition in self.time_rows:
-            key = name.casefold().upper()
-            if (not self.headers_known or package.opaque or key in forbidden or name.upper() in forbidden
+            key = canonical_key(name)
+            if (not self.headers_known or package.opaque or key in forbidden
                     or key in labels or package.declarations[key] != 1 or 'TIME' in self.reserved
                     or 'TIME' in labels or package.declarations['TIME'] or name in self.numeric_renames):
                 if strict:
                     raise ValueError(f'{definition.path}:{definition.line}: conflicting TIME macro')
                 continue
             self.time_macros[name] = definition
+            if self.engine_ordered:
+                self.time_macros[key] = definition
 
     def header(self, path: str, raw: bytes, *, strict: bool = False, source: int = 0) -> None:
+        self._shared_folded = None
         lines = _dependency_lines(path, raw, strict)
         if lines is None:
             self.headers_known = False
@@ -676,10 +958,10 @@ class Symbols:
                     if not key:
                         self.macro_names = None
                         break
-                    self.macro_names.add(key.upper())
+                    self.macro_names.add(canonical_key(key))
             if pending is not None:
                 self.macro_names = None
-        literals = _constant_rows(lines, native=self.native)
+        literals = _constant_rows(lines, native=self.native, ordered=self.engine_ordered)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
         shared_ok = self.native and not any(
@@ -689,7 +971,7 @@ class Symbols:
         for row, line in enumerate(lines, 1):
             # EraStreamReader.ReadEnabledLine appends a space after each raw
             # line and reports the opening brace as the logical line number.
-            # Only a complete CONST vector may supply storage from such a block.
+            # Only complete constant vectors or literal text lists may supply storage here.
             if self.native and joined is None and line.strip() == '{':
                 joined = []
                 continue
@@ -704,14 +986,16 @@ class Symbols:
                 line = ' '.join(joined).strip(' \t')
                 joined = None
             code = _header_code(line).strip()
+            if self.native and code.startswith('#'):
+                code = _header_tokens(code)
             if strict and (';!;' in line or ';#;' in line or (code and not code.startswith('#'))):
                 raise ValueError(f'{path}:{row}: unsupported header')
             if not merged and shared_ok and (clock := re.fullmatch(
-                    r'#DEFINE[ \t]+([^\W\d]\w{0,511})[ \t]+TIME:(0|[1-9][0-9]{0,4})', code)):
+                    r'#DEFINE[ \t]+([^\W\d]\w{0,511})[ \t]+(?ai:TIME):(0|[1-9][0-9]{0,4})', code)):
                 # Unconditional single-line declarations only, no token splicing,
                 # arguments, arithmetic, chains or configuration-dependent comments.
                 name = clock[1]
-                key = name.casefold().upper()
+                key = canonical_key(name)
                 if int(clock[2]) <= 65535 and name.casefold() == name.lower():
                     if strict and key in self.reserved:
                         raise ValueError(f'{path}:{row}: duplicate TIME macro')
@@ -726,9 +1010,10 @@ class Symbols:
             # prefix, skip a continuation or admit nested/annotated braces.
             elif (shared_ok and (not merged or plain and line == code)
                   and (vector := _CONST_VECTOR.fullmatch(code))
-                  and (',' in vector[3] or vector[2] and re.fullmatch(r'-?[0-9]{1,19}', vector[3]))):
+                  and (',' in vector[3] or vector[2] and re.fullmatch(r'-?[0-9]{1,19}', vector[3]))
+                  and all(item.strip() for item in vector[3].split(','))):
                 name, extent, values = vector.groups()
-                key = name.casefold().upper()
+                key = canonical_key(name)
                 if (key not in _MODIFIERS and not name.startswith('_') and name.casefold() == name.lower()
                         and re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name)
                         and _declared(code) == name):
@@ -740,18 +1025,103 @@ class Symbols:
                     self.constants.pop(self.constant_keys.pop(key, ''), None)
                     self.const_vectors.append(ConstVector(name, extent, values, path, source, row))
                     continue
+            elif (shared_ok and (not merged or plain and _header_code(line) == line)
+                  and (text_vector := _SHARED_TEXT.fullmatch(code))):
+                const = bool(text_vector[1])
+                name = text_vector[2]
+                values = text_vector[4]
+                items = _text_defaults(values)
+                deferred = not items and const and self.engine_ordered
+                if deferred:
+                    items = _text_defaults(values, unicode_literal=True)
+                size = int(text_vector[3]) if text_vector[3] else len(items)
+                if (items and canonical_key(name) not in _MODIFIERS
+                        and name.casefold() == name.lower() and len(name) <= 512
+                        and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_')
+                                for c in name)
+                        and len(items) <= size <= 65536 and (not const or len(items) == size)):
+                    key = canonical_key(name)
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    declaration = Shared(name, 'str', size, False, source, row,
+                                         initial_strings=None if const else items,
+                                         const_strings=items if const else None)
+                    if deferred:
+                        self._unicode_headers.append(declaration)
+                    else:
+                        self.shared[name] = declaration
+                        if key not in self.reserved:
+                            self.shared_text_headers.add(name)
+                        else:
+                            self.shared_text_headers.discard(name)
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    continue
+            elif (not merged and shared_ok and (third_dim := _SHARED3.fullmatch(code))):
+                name = third_dim[1]
+                size, second, third = map(int, third_dim.groups()[1:])
+                total = size * second * third
+                if (canonical_key(name) not in _MODIFIERS and name.casefold() == name.lower()
+                        and len(name) <= 512
+                        and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_')
+                                for c in name)
+                        and size <= 1_000_000 and second <= 1_000_000 and third <= 1_000_000
+                        and total <= 1_000_000):
+                    key = canonical_key(name)
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    self.shared[name] = Shared(name, 'int', size, False, source, row,
+                                               second, third=third)
+                    if key not in self.reserved:
+                        self.shared_text_headers.discard(name)
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    continue
             elif not merged and shared_ok and (saved := _SAVED_TEXT.fullmatch(code)):
-                name, extent = saved.groups()
-                if (_declared(code) == name and name.upper() not in _MODIFIERS
+                kind, name, extent = saved.groups()
+                if (_declared(code) == name and canonical_key(name) not in _MODIFIERS
                         and name.casefold() == name.lower()
                         and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_') for c in name)):
-                    key = name.upper()
+                    key = canonical_key(name)
                     if strict and key in self.reserved:
                         raise ValueError(f'{path}:{row}: duplicate shared declaration')
                     self.reserved.add(key)
                     self.macros.pop(key, None)
                     self.constants.pop(self.constant_keys.pop(key, ''), None)
-                    self.saved_text_rows.append((name, extent, path, source, row))
+                    self.saved_text_rows.append((name, extent, path, source, row, 'str' if kind == 'DIMS' else 'int'))
+                    continue
+            elif (not merged and shared_ok and (named := _NAMED_EXTENT.fullmatch(code))
+                  and any(t and not t.isdecimal() for t in named.groups()[3:])):
+                name = named[3]
+                axes = tuple(t for t in named.groups()[3:] if t)
+                rule = NAMED_EXTENTS.get((named[1], (named[2] or '').strip(), len(axes)))
+                key = canonical_key(name)
+                if (rule and key not in _MODIFIERS and name.casefold() == name.lower()
+                        and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_') for c in name)):
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    self._named_extents.append((name, *rule, axes, path, source, row))
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
+                    continue
+            elif (self.engine_ordered and not merged and shared_ok
+                  and (vector := _INITIAL_VECTOR.fullmatch(code))):
+                name = vector[1]
+                key = canonical_key(name)
+                values = tuple(int(v.strip(), 0) for v in vector[2].split(','))
+                if (key not in _MODIFIERS and _declared(code) == name and name.casefold() == name.lower()
+                        and len(values) <= 65536 and max(values) < 2**63
+                        and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c == '_') for c in name)):
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
+                    self.shared[name] = Shared(name, 'int', len(values), False, source, row, initial=values)
+                    self.shared_text_headers.discard(name)
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
                     continue
             elif not merged and shared_ok and (decl := _SHARED.fullmatch(code)):
                 modifiers = (decl[2] or '').split()
@@ -759,28 +1129,34 @@ class Symbols:
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
                 initial = int(decl[6]) if decl[6] else None
-                global_save = 'GLOBAL' in modifiers
+                key = canonical_key(name)
+                global_save = tuple(modifiers) in GLOBAL_FLAGS
                 # ff3ce7e UserDefinedVariable: the size limit counts declared cells,
                 # not owners. Only native one-axis character integers use this limit.
                 chara_int = decl[1] == 'DIM' and 'CHARADATA' in modifiers and second is None
                 limit = 1_000_000 if chara_int else 65536
-                if (name.upper() not in _MODIFIERS
+                if (key not in _MODIFIERS
                         and (initial is None or (decl[1] == 'DIM' and modifiers in ([], ['SAVEDATA'])
                                                  and not decl[4] and initial < 2**63))
-                        and (not global_save or (decl[1] == 'DIM' and second is None))
-                        and (second is None or (decl[1] == 'DIM' and not modifiers and second <= 65536
-                                                and size * second <= 8_000_000))
+                        and (not global_save or (decl[1] == 'DIM' and second is None
+                             and (GLOBAL_FLAGS[tuple(modifiers)] or self.engine_ordered and size == 1)))
+                        and (second is None or (decl[1] in ('DIM', 'DIMS') and 'CHARADATA' not in modifiers
+                                                and second <= 65536 and size * second <= 8_000_000))
                         and size <= limit and len(name) <= 512 and name.casefold() == name.lower()
                         and all(ord(ch) <= 0xffff and (ch.isalpha() or ch.isdecimal() or ch == '_') for ch in name)):
+                    if strict and key in self.reserved:
+                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
                     # Binary save support is a native-loader requirement when this flag is set.
                     self.shared[name] = Shared(name, 'str' if decl[1] == 'DIMS' else 'int',
                                                size, 'SAVEDATA' in modifiers, source, row, second,
                                                chara='CHARADATA' in modifiers, global_save=global_save, initial=initial)
-                    if strict and name.upper() in self.reserved:
-                        raise ValueError(f'{path}:{row}: duplicate shared declaration')
-                    self.reserved.add(name.upper())
-                    self.macros.pop(name.upper(), None)
-                    self.constants.pop(self.constant_keys.pop(name.casefold().upper(), ''), None)
+                    if decl[1] == 'DIMS' and key not in self.reserved:
+                        self.shared_text_headers.add(name)
+                    else:
+                        self.shared_text_headers.discard(name)
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
+                    self.constants.pop(self.constant_keys.pop(key, ''), None)
                     continue
             if strict and merged:
                 raise ValueError(f'{path}:{row}: unsupported header')
@@ -793,7 +1169,7 @@ class Symbols:
                 tokens = re.findall(r'\w+', code)
             literal = literals.get(row)
             for token in tokens:
-                key = token.casefold().upper()
+                key = canonical_key(token)
                 previous = self.constant_keys.pop(key, None)
                 if previous is not None:
                     del self.constants[previous]
@@ -813,12 +1189,12 @@ class Symbols:
                 continue
             match = re.fullmatch(r'#DEFINE[ \t]+([^\W\d]\w*)[ \t]+(0|[1-9][0-9]{0,17})', code, re.I)
             if strict and literal and (literal[0] in self.constants or isinstance(literal[1], str)):
-                self.reserved.add(literal[0].upper())
+                self.reserved.add(canonical_key(literal[0]))
                 continue
-            if strict and (not match or match[1].upper() in self.reserved):
+            if strict and (not match or canonical_key(match[1]) in self.reserved):
                 raise ValueError(f'{path}:{row}: unsupported or duplicate definition')
             if simple and match:
-                key = match[1].upper()
+                key = canonical_key(match[1])
                 if key not in self.reserved:
                     self.macros[key] = Definition(path, row, int(match[2]))
                 else:
@@ -826,17 +1202,16 @@ class Symbols:
                 self.reserved.add(key)
             else:
                 for token in tokens if self.native else re.findall(r'\w+', code.upper()):
-                    self.reserved.add(token.upper())
-                    self.macros.pop(token.upper(), None)
-                    if self.native:
-                        self.reserved.add(token.casefold().upper())
+                    key = canonical_key(token)
+                    self.reserved.add(key)
+                    self.macros.pop(key, None)
         if strict and joined is not None:
             raise ValueError(f'{path}:{len(lines) - len(joined)}: unsupported header')
 
     def _rename_table(self, lines: list[str] | None) -> None:
         # ParserMediator.LoadEraExRenameFile: left is the replacement, right
         # the exact name. Never depend on replacement order or a last writer.
-        self.numeric_renames.clear()
+        self.numeric_renames = {}
         if '_RENAME' in self.seen_tables:
             return
         self.seen_tables.add('_RENAME')
@@ -856,11 +1231,29 @@ class Symbols:
             seen.add(name)
             if re.fullmatch(r'0|[1-9][0-9]{0,9}', value) and int(value) <= 2147483647:
                 values[name] = value
+        self._rename_names = seen
         self.numeric_renames.update(values)
 
     def table(self, path: str, raw: bytes, *, strict: bool = False) -> None:
         folder, _, filename = path.upper().rpartition('/')
         bank = filename.removesuffix('.CSV')
+        if self.native and self.engine_ordered and folder in ('CSV', 'CSV/CHARA') and filename.startswith('CHARA'):
+            lines = _dependency_lines(path, raw, strict) or ()
+            fields = {}
+            for line in lines:
+                cells = line.partition(';')[0].split(',')
+                key = cells[0].strip()
+                if key in ('番号', '名前', '呼び名') and len(cells) >= 2:
+                    fields[key] = cells[1].strip() if key not in fields else None
+            identity = re.fullmatch(r'Chara([0-9]+) (.+)\.csv', path.rpartition('/')[2], re.I | re.ASCII)
+            number = fields.get('番号')
+            if number and number.isdecimal():
+                number = number.lstrip('0') or '0'
+            alias = identity[2] if identity else None
+            if identity and identity[1] != number:
+                fields['名前'] = None
+            self._characters.append((alias, number, fields.get('名前'), fields.get('呼び名')))
+            return
         if self.native and folder == 'CSV' and filename == 'VARIABLESIZE.CSV':
             lines = _dependency_lines(path, raw, strict)
             self.sum_sizes = {} if bank in self.seen_tables else _sum_sizes(lines)
@@ -887,6 +1280,8 @@ class Symbols:
         rows = []
         numbers = Counter()
         labels = Counter()
+        first_index = self.native and self.engine_ordered and bank in FIRST_INDEX_TABLES
+        lowest = {}
         for row, line in enumerate(lines, 1):
             line = line.removesuffix('\r').lstrip(' \t')
             if not line or line.startswith(';'):
@@ -901,13 +1296,17 @@ class Symbols:
                     raise ValueError(f'{path}:{row}: malformed table')
                 return
             number, label = int(fields[0]), fields[1]
-            if strict and (numbers[number] or (label and labels[label])):
+            if strict and (numbers[number] or (label and labels[label] and not first_index)):
                 raise ValueError(f'{path}:{row}: ambiguous table entry')
             numbers[number] += 1
             labels[label] += 1
+            if first_index:
+                lowest[label] = min(number, lowest.get(label, number))
             rows.append((label, Definition(path, row, number)))
         for label, definition in rows:
-            if numbers[definition.number] != 1 or labels[label] != 1:
+            # Choose before filtering ambiguous numbers: never fall back to a
+            # higher column if the lowest one has conflicting definitions.
+            if numbers[definition.number] != 1 or labels[label] != 1 and lowest.get(label) != definition.number:
                 continue
             if self.native and re.fullmatch(r'[０-９]\w+', label) and not label.isdecimal():
                 self.digit_columns[bank, label] = definition

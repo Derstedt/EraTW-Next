@@ -232,6 +232,41 @@ class NarrativeTests(unittest.TestCase):
                 shadow.unlink()
                 self.assertEqual(self.session.build(self.root).files, known.files)
 
+    def test_getmillisecond_host_function_exact(self):
+        from tools.n01.terms import Builtin
+
+        profile = Profile.native_rules()
+        self.write('a.erb', '@Entry\nRETURN GETMILLISECOND()')
+        known = self.session.build(self.root, profile)
+        unit, = known.files['a.erb']
+        self.assertEqual((unit.state, unit.ops[0].value), (State.GENERATED, Builtin('GETMILLISECOND', ())))
+        for bad in ('RETURN GETMILLISECOND(1)', 'RETURN GETMILLISECOND(ARG)', 'RETURN GETSECOND()'):
+            with self.subTest(bad=bad):
+                self.write('a.erb', '@Entry\n' + bad)
+                self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+        self.write('a.erb', '@Entry\nRETURN GETMILLISECOND()')
+        for name, shadow in (('b.erb', '@GETMILLISECOND\n#FUNCTION\nRETURNF 0'),
+                             ('b.erb', '@Other\n#DIM GETMILLISECOND'),
+                             ('b.erb', '@Other\n#DIM STATIC getmillisecond'),
+                             ('b.erh', '#DEFINE GETMILLISECOND 3')):
+            with self.subTest(shadow=shadow):
+                path = self.write(name, shadow)
+                self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops)
+                path.unlink()
+        self.assertEqual(self.session.build(self.root, profile).files['a.erb'][0].state, State.GENERATED)
+
+    def test_times_decimal_factor_with_source_whitespace(self):
+        profile = Profile.native_rules()
+        self.write('a.erb', '@SYSTEM_TITLE\nTIMES SOURCE:0 ,\u30000.5\nTIMES SOURCE:0, 0.5\u3000')
+        unit, = self.session.build(self.root, profile).files['a.erb']
+        self.assertEqual(unit.state, State.GENERATED)
+        self.assertEqual([op.kind for op in unit.ops], ['times', 'times'])
+        self.assertEqual([op.value[1] for op in unit.ops], ['0.5', '0.5'])
+        for line in ('TIMES SOURCE:0, 1', 'TIMES SOURCE:0, 1e2', 'TIMES SOURCE:0,',
+                     'TIMES SOURCE:0, 1.0000000000000000', 'TIMES SOURCE:0, .5'):
+            self.write('a.erb', '@SYSTEM_TITLE\n' + line)
+            self.assertFalse(self.session.build(self.root, profile).files['a.erb'][0].ops, line)
+
     def test_unicode_padding_and_plain_draft(self):
         from tools.n01.terms import PaddedLiteral
         self.write('a.erb', '@Entry\nPRINTFORMW x%UNICODE(0x41)*256%%UNICODE(0x4E2D)%y\n'
@@ -407,6 +442,24 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(one.state, State.GENERATED)
         self.assertEqual([two.issues[0].code, three.issues[0].code], ['dispatch', 'dispatch'])
 
+    def test_gcreate_three_argument_native_form(self):
+        from tools.n01.terms import Slot
+
+        profile = Profile.native_rules()
+        self.write('ok.erb', '@probe\n#DIM GID\nGCREATE GID, 100, 100')
+        unit, = self.session.build(self.root, profile).files['ok.erb']
+        self.assertEqual((unit.state, len(unit.ops), unit.ops[0].kind), (State.GENERATED, 1, 'gcreate'))
+        gid, width, height = unit.ops[0].value
+        self.assertEqual((gid, width, height), (Slot('GID', (0,)), 100, 100))
+        for line in ('GCREATE GID, 0, 100', 'GCREATE GID, 100, 8193', 'GCREATE GID, 100',
+                     'GCREATE GID, ARG, 100', 'GCREATE RAND:2, 100, 100', 'GCREATE -1, 100, 100'):
+            self.write('bad.erb', '@bad\n#DIM GID\n' + line)
+            rejected = self.session.build(self.root, profile).files['bad.erb'][0]
+            self.assertNotEqual(rejected.state, State.GENERATED, line)
+            self.assertFalse(rejected.ops, line)
+        self.write('bad.erb', '@bad\n#DIM GCREATE\nGCREATE 0, 100, 100')
+        self.assertNotEqual(self.session.build(self.root, profile).files['bad.erb'][0].state, State.GENERATED)
+
     def test_loops_transfer_and_output_round_trip(self):
         from tools.n01.terms import Counted, Slot
 
@@ -462,6 +515,46 @@ class NarrativeTests(unittest.TestCase):
                          ['do', 'for', 'button', 'next', 'input-int', 'if', 'continue', 'end', 'break', 'loop', 'return'])
         for name in ('escape.erb', 'enter.erb'):
             self.assertFalse(native.files[name][0].ops)
+
+    def test_core66_floor_local_anchors(self):
+        raw26 = (b'@r26\nIF ARG\nIF FLAG:1\nWAIT\nELSE\n$Orphan\nWAIT\n'
+                 b'ENDIF\nELSE\nWAIT\nENDIF')
+        self.write('r26.erb', raw26)
+        raw25 = (b'@r25\nIF ARG\nIF FLAG:1\n$Inner\nIF FLAG:2\nWAIT\n'
+                 b'ELSE\nGOTO Inner\nENDIF\nENDIF\nENDIF\n$Root\nWAIT')
+        self.write('r25.erb', raw25)
+        raw_missing = b'@missing\n$Inner\nWAIT\nGOTO Absent'
+        self.write('missing.erb', raw_missing)
+        build = self.session.build(self.root, Profile.native_rules())
+
+        r26, = build.files['r26.erb']
+        self.assertEqual(r26.state, State.GENERATED)
+        orphan, = (op for op in r26.ops if op.kind == 'local-anchor')
+        self.assertEqual(raw26[orphan.at.start:orphan.at.stop], b'$Orphan')
+        self.assertEqual(orphan.at.line, 6)
+        self.assertEqual(next(op.at.line for op in r26.ops if op.kind == 'else'), 5)
+        self.assertEqual(next(op.at.line for op in r26.ops if op.kind in ('if', 'if-flag') and op.at.line == 3), 3)
+        self.assertNotIn('local-goto', [op.kind for op in r26.ops])
+
+        r25, = build.files['r25.erb']
+        self.assertEqual(r25.state, State.GENERATED)
+        root, = (op for op in r25.ops if op.kind == 'local-anchor')
+        retry, = (op for op in r25.ops if op.kind == 'do')
+        jump, = (op for op in r25.ops if op.kind == 'continue')
+        self.assertEqual(raw25[retry.at.start:retry.at.stop], b'$Inner')
+        self.assertEqual(retry.at.line, 4)
+        self.assertEqual(raw25[root.at.start:root.at.stop], b'$Root')
+        self.assertEqual(root.at.line, 12)
+        self.assertEqual(raw25[jump.at.start:jump.at.stop], b'GOTO Inner')
+        self.assertEqual(jump.at.line, 8)
+        self.assertEqual(next(op.at.line for op in r25.ops if op.kind == 'else'), 7)
+        self.assertEqual(next(op.at.line for op in r25.ops if op.kind in ('if', 'if-flag') and op.at.line == 5), 5)
+        self.assertEqual([op.kind for op in r25.ops].count('local-goto'), 0)
+        self.assertIn('继续循环', build.draft('r25.erb'))
+
+        missing, = build.files['missing.erb']
+        self.assertEqual(missing.state, State.BLOCKED)
+        self.assertFalse(missing.ops)
 
     def test_unsafe_local_edges_do_not_bind(self):
         bodies = ('$One\nGOTO one', '$One\n$ONE\nGOTO ONE', 'GOTO One\n$One', '$One',
@@ -1064,3 +1157,20 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(failed.summary()['inventory']['files']['BLOCKED'], 3)
         with patch.object(Path, 'iterdir', side_effect=OSError), self.assertRaises(OSError):
             self.session.build(self.root)
+
+    def test_core67_joined_cflag_stable_axis(self):
+        from tools.n01.terms import Index, Slot
+
+        profile = Profile.native_rules()
+        self.write('ok.erb', '@probe_ok\n{\nCFLAG:(LOCAL:1):(2) = 5\n}\nWAIT')
+        self.write('bad.erb', '@probe_bad\n{\nCFLAG:(LOCAL:ARG):(2) = 5\n}\nWAIT')
+        self.write('calc.erb', '@probe_calc\n{\nCFLAG:(LOCAL:1):(LOCAL:ARG + 1) = 5\n}\nWAIT')
+        build = self.session.build(self.root, profile)
+        unit, = build.files['ok.erb']
+        store, wait = unit.ops
+        self.assertEqual((unit.state, store.kind, wait.kind), (State.GENERATED, 'store', 'wait'))
+        self.assertEqual(store.value.dest, Slot('CFLAG', (Index(Slot('LOCAL', (1,))), Index(2))))
+        self.assertEqual((store.value.operator, store.value.value), ('=', 5))
+        for name in ('bad.erb', 'calc.erb'):
+            self.assertNotEqual(build.files[name][0].state, State.GENERATED)
+            self.assertFalse(build.files[name][0].ops)

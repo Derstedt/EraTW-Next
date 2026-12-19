@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from collections import defaultdict
+from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from hashlib import sha256
 import json
 import os
@@ -14,7 +15,25 @@ from .batch import Build, Profile, Session, same_body
 from .equivalence import equal_ir
 from .compiler import COMPILER, IR_VERSION, SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, PrivateRef, Span
 from .review import input_id
-from .terms import Call, FormCall, FormMethod, Method, Slot
+from .expression_rules import FOLD_MAX, FOLD_MIN, FOLD_OPERATORS, GUARD_MAX, LeftFold
+from .terms import BorrowedTextVector, Call, Expr, FormCall, FormMethod, Method, Slot, is_text
+
+
+def _fold_spine(tree):
+    # Only flatten consecutive left children. A grouped right operand keeps
+    # its own type, evaluation order and short-circuit boundary.
+    if type(tree) is not Expr or tree.op not in FOLD_OPERATORS:
+        return tree
+    args = []
+    node = tree
+    while type(node) is Expr and node.op == tree.op and len(node.args) == 2:
+        node, right = node.args
+        args.append(right)
+    args.append(node)
+    limit = FOLD_MAX if tree.op == '+' else GUARD_MAX
+    if not FOLD_MIN <= len(args) <= limit or any(map(is_text, args)):
+        return tree
+    return LeftFold(tree.op, tuple(reversed(args)))
 
 
 def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: int = 3):
@@ -45,6 +64,8 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
     result = {'type': 'Slot' if isinstance(value, Slot) else type(value).__name__}
     for key in members:
         result[key] = _encode(getattr(value, key), targets, location, depth + 1)
+    if isinstance(value, PrivateRef) and value.rank == 1:
+        del result['rank']  # Preserve the original rank-one wire format.
     if isinstance(value, (Call, Method)):
         # N01Instructions.Bind compares the bound name to the declaration's
         # invariant lowercase. Reject expansions and folds unlike simple casing.
@@ -82,7 +103,8 @@ def compile_pack_with_receipt(root: Path, *, method_source: str | tuple[str, ...
     """Compile an explicitly selected native ERB view once. Never consume a previous receipt."""
     if method_source is None:
         raise ValueError('explicit method source required for a selection receipt')
-    build = Session().build(root, Profile.native_rules(), native=True, method_source=method_source)
+    profile = Profile.native_rules()
+    build = Session().build(root, profile, native=True, method_source=method_source)
     data = _pack(build)
     return data, PackReceipt(input_id(build.manifest), build.profile.variants, build.compiler,
                              build.ir_version, sha256(data).hexdigest())
@@ -110,6 +132,22 @@ def _pack(build: Build) -> bytes:
     targets = {}
     origins = {}
     placeholders = {}
+    ordered_winners = {}
+    if build.ordered_labels:
+        if profile.load_order == 'unknown':
+            raise ValueError('missing load-order policy')
+        engine_rank = {path: position for position, path in enumerate(build.engine_order)}
+        locations = defaultdict(list)
+        for path, group in build.files.items():
+            for slot, unit in enumerate(group):
+                if unit.name in build.ordered_labels:
+                    locations[unit.name].append((path, slot))
+        for key, sites in locations.items():
+            if len(sites) > 1 and all(path in engine_rank for path, _ in sites):
+                ordered_winners[key] = min(sites, key=lambda loc: (
+                    engine_rank[loc[0]], build.files[loc[0]][loc[1]].header.line, loc[1]))
+    if set(ordered_winners) != build.ordered_labels:
+        raise ValueError('incomplete ordered labels')
     inactive = build.inactive_paths
     for index, source in enumerate(build.manifest):
         if source.path in build.inert or source.path in inactive:
@@ -122,6 +160,10 @@ def _pack(build: Build) -> bytes:
                 raise ValueError(f'{source.path}:{unit.header.line}: system entry cannot take arguments')
             if unit.name != unit.source_name.casefold():
                 raise ValueError(f'{source.path}:{unit.header.line}: ambiguous label')
+            ranked = unit.name in ordered_winners
+            if ranked and (unit.method and (unit.returns != 'str' or any(p.default is None for p in unit.params))
+                           or unit.ops[0].kind == 'placeholder'):
+                raise ValueError(f'{source.path}:{unit.header.line}: invalid ordered label')
             if unit.ops[0].kind == 'placeholder':
                 if not profile.adapted or unit.name in placeholders:
                     raise ValueError(f'{source.path}:{unit.header.line}: invalid placeholder')
@@ -132,7 +174,7 @@ def _pack(build: Build) -> bytes:
                 pos = 1 + len(origins[unit.name]) if unit.name in targets else 0
                 if not profile.adapted or not unit.method or pos >= len(group) or group[pos] != (source.path, slot):
                     raise ValueError(f'{source.path}:{unit.header.line}: invalid method group')
-            if unit.name in targets:
+            if unit.name in targets and not ranked:
                 primary = ordered[targets[unit.name][0]][1]
                 # Compare again after argument completion. Origins are metadata,
                 # not additional executions, frame allocations or label entries.
@@ -141,6 +183,9 @@ def _pack(build: Build) -> bytes:
                 origin = dict(source=index, header=list(unit.header), ops=[list(op.at) for op in unit.ops])
                 if group:
                     origin.update(method=list(unit.method), private=[list(d.at) for d in unit.private])
+                elif unit.private:
+                    # same_body above rechecks private lifetimes after argument completion.
+                    origin['private'] = [list(d.at) for d in unit.private]
                 origins[unit.name].append(origin)
                 continue
             origins[unit.name] = []
@@ -155,7 +200,8 @@ def _pack(build: Build) -> bytes:
                     raise ValueError(f'{source.path}:{decl.at.line}: private limits')
                 if decl.name.upper() in SYSTEM_VARIABLES or decl.name.casefold().upper() in SYSTEM_VARIABLES:
                     raise ValueError(f'{source.path}:{decl.at.line}: system variable collision')
-            targets[unit.name] = (len(ordered), unit.source_name)
+            if not ranked or ordered_winners[unit.name] == (source.path, slot):
+                targets[unit.name] = (len(ordered), unit.source_name)
             ordered.append((index, unit))
     if any(len(origins.get(k, ())) + 1 != len(g) for k, g in build.method_groups.items()):
         raise ValueError('incomplete method origins')
@@ -165,16 +211,80 @@ def _pack(build: Build) -> bytes:
     for index, unit in ordered:
         path = build.manifest[index].path
         header = f'{path}:{unit.header.line}'
-        ops = [dict(kind=op.kind, value=_encode(op.value, targets, f'{path}:{op.at.line}', depth=5),
-                    at=list(op.at), exact_target=op.exact_target) for op in unit.ops]
+        ops = []
+        for op in unit.ops:
+            where = f'{path}:{op.at.line}'
+            exact = op.exact_target
+            if (build.engine_order and type(op.value) is Call
+                    and (op.kind in ('trycall', 'tryjump') or op.kind == 'call' and not op.value.args)
+                    and op.value.name not in targets):
+                exact = exact or op.value.name
+                if exact.lower() != op.value.name or any(a is None for a in op.value.args):
+                    raise ValueError(f'{where}: invalid missing call')
+                value = dict(type='Call', name=op.value.name, target=None,
+                             args=_encode(op.value.args, targets, where, depth=6))
+            elif (build.engine_order and op.kind == 'call-form-args'
+                  and (len(op.value.form.fragments) == 1 or len(op.value.form.fragments) == 2
+                       and op.value.form.fragments[1] == Slot('ARGS', (0,)))):
+                if op.routes is None or any(steps != () for _, steps in op.routes):
+                    raise ValueError(f'{where}: unbound callback')
+                value = _encode(op.value, targets, where, depth=5)
+                if op.routes:
+                    value['targets'] = [targets[name][0] for name, _ in op.routes]
+                elif len(op.value.form.fragments) == 1 and len(op.value.args) == 1:
+                    value['lookup'] = 'indexed-text'
+                else:
+                    raise ValueError(f'{where}: unbound callback')
+            elif (build.engine_order and op.kind in ('call-form-args', 'call-compound-args', 'try-form-args', 'try-catch-form-args')
+                  and (op.kind == 'call-compound-args' and len(op.value.args) == 2
+                       or (any(type(a) is BorrowedTextVector for a in op.value.args)
+                           and not any(steps and 'borrow' in steps for _, steps in op.routes or ())))):
+                if (not op.routes or any(steps != () for _, steps in op.routes)
+                        or not all(type(a) is BorrowedTextVector for a in op.value.args)):
+                    raise ValueError(f'{where}: unbound reference targets')
+                value = _encode(op.value, targets, where, depth=5)
+                value['targets'] = [targets[name][0] for name, _ in op.routes]
+            elif build.engine_order and op.kind in ('try-form', 'try-form-args', 'try-catch-form', 'try-catch-form-args',
+                                                    'try-catch-jump-form', 'try-catch-jump-form-args'):
+                if op.routes is None:
+                    raise ValueError(f'{where}: unbound TRY routes')
+                form = op.value if isinstance(op.value, FormCall) else FormCall(op.value, ())
+                value = _encode(form, targets, where, depth=5)
+                value['routes'] = [dict(target=targets[name][0], steps=steps) for name, steps in op.routes]
+            else:
+                operand = op.value
+                if build.engine_order:
+                    if op.kind in ('if', 'elseif'):
+                        operand = _fold_spine(operand)
+                    elif op.kind == 'store' and operand.operator == '=':
+                        operand = operand._replace(value=_fold_spine(operand.value))
+                value = _encode(operand, targets, where, depth=5)
+            kind = 'trycall' if op.kind == 'try-original-name' else op.kind
+            if kind in ('trycall', 'tryjump') and op.value.name in targets:
+                exact = targets[op.value.name][1]
+            ops.append(dict(kind=kind, value=value, at=list(op.at), exact_target=exact))
         units.append(dict(source=index, name=unit.source_name, header=list(unit.header),
                           localSize=unit.local_size, localsSize=unit.locals_size,
                           params=_encode(unit.params, targets, header), private=_encode(unit.private, targets, header),
                           method=_encode(unit.method, targets, header), returns=unit.returns,
-                          origins=origins[unit.name], placeholders=placeholders.get(unit.name, []), ops=ops))
+                          origins=origins[unit.name],
+                          placeholders=placeholders.get(unit.name, []), ops=ops))
     packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
                   sources=[asdict(s) for s in build.manifest], units=units,
                   shared=[d.wire() for d in build.symbols.shared.values()])
+    if profile.load_order != 'unknown':
+        if not build.engine_order:
+            raise ValueError('missing engine order')
+        scripts = {source.path for source in build.manifest if source.kind in ('erb', 'story')}
+        if (len(build.engine_order) != len(set(build.engine_order))
+                or set(build.engine_order) != scripts):
+            raise ValueError('invalid engine order')
+        by_path = {source.path: index for index, source in enumerate(build.manifest)}
+        try:
+            files = [by_path[path] for path in build.engine_order]
+        except KeyError:
+            raise ValueError('invalid engine order') from None
+        packet['engineOrder'] = {'sorted': profile.load_order == 'emuera-sorted-v1', 'files': files}
     return json.dumps(packet, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
