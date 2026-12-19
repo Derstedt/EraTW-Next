@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
     parser.add_argument("--npc-points", type=Path, help="Explicit source-bound NPC input points (JSON); requires --control and --watch.")
     parser.add_argument("--stage-score", type=Path, help="Reviewed local stage score with optional Ogg audio.")
+    parser.add_argument("--region", type=Path, help="Source-bound original native-region observation profile.")
     parser.add_argument("--route-map", type=Path, help="Optional local route metadata; requires --watch.")
     parser.add_argument("--background-map", type=Path, help="Optional local background-map.json exported by tools.content.backdrops.")
     parser.add_argument("--portrait", type=Path, help="Optional local sprites.json exported by tools.content.sprites.")
@@ -36,7 +37,7 @@ def main() -> int:
     parser.add_argument("--trace-function", action="append", default=[], help="Exact native function label to record locally; repeat as needed.")
     args = parser.parse_args()
     if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map, args.portrait,
-                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function, args.route_map, args.stage_score)):
+                               args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function, args.route_map, args.stage_score, args.region)):
         parser.error("--demo does not accept native game, observation or control options.")
     if args.fixture_checkpoints and (args.demo or args.game is not None):
         parser.error("--fixture-checkpoints requires the default original fixture.")
@@ -88,6 +89,8 @@ def main() -> int:
         options.append("--next-watch=" + str(args.watch.resolve(strict=True)))
     if stage is not None:
         options.append("--next-stage-score=" + str(stage))
+    if args.region is not None:
+        options.append("--next-region=" + str(args.region.resolve(strict=True)))
     if routes is not None:
         options.append("--next-route-map=" + str(routes))
     if background is not None:

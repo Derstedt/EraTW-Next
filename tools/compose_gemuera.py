@@ -191,15 +191,29 @@ def patch_utils(text: str) -> str:
     return text
 
 
+def patch_region_button(text: str) -> str:
+    marker = "\t\tpublic ScriptPosition ErrPos { get; set; }"
+    text = replace_once(text, marker, marker +
+        "\n        internal EraTW.Next.GEmuera.NativeSource NextOrigin { get; private set; } ="
+        " EraTW.Next.GEmuera.NativeRegion.OutputOrigin();")
+    return replace_once(text, "ret.Generation = this.Generation;",
+        "ret.Generation = this.Generation;\n            ret.NextOrigin = this.NextOrigin;")
+
+
+
 def patch_call_trace(text: str) -> str:
     text = replace_once(text, "functionList.Add(call);",
-        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeCallTrace.Record(call, false, functionList.Count);")
+        "functionList.Add(call);\n            EraTW.Next.GEmuera.NativeRegion.Enter(call, srcArgs);"
+        "\n            EraTW.Next.GEmuera.NativeCallTrace.Record(call, false, functionList.Count);")
     text = replace_once(text, "TryFinalizeEraFlGMapLoad(called);",
+        "EraTW.Next.GEmuera.NativeRegion.Returned(called, ret);\n\t\t\t"
         "EraTW.Next.GEmuera.NativeCallTrace.Record(called, true, functionList.Count);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
     text = replace_once(text, "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));",
         "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));\n"
         "                    EraTW.Next.GEmuera.NativeCallTrace.Record(called, false, functionList.Count);")
     text = replace_once(text, "currentLine = functionList[functionList.Count - 1].ReturnAddress;",
+        "EraTW.Next.GEmuera.NativeRegion.Returned(functionList[functionList.Count - 1],"
+        " ret != null && ret.GetEraType() == EraType.Integer ? ret.Int : (long?)null);\n"
         "EraTW.Next.GEmuera.NativeCallTrace.Record(functionList[functionList.Count - 1], true, functionList.Count);\n"
         "            currentLine = functionList[functionList.Count - 1].ReturnAddress;")
 
@@ -266,6 +280,7 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == DISPLAY_BUTTON:
             text = replace_once(text, "internal sealed class ConsoleButtonString",
                                 "internal sealed partial class ConsoleButtonString")
+            text = patch_region_button(text)
         elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:

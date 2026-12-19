@@ -10,7 +10,11 @@ internal static class NativeStatus
 {
     internal static long? ReadNumber(NativeFrame? frame, string key)
     {
-        return frame is { Ended: false, Error: null } ? ReadWorldNumber(frame.World, key) : null;
+        if (frame is not { Ended: false, Error: null }) return null;
+        var pos = frame.Region?.Current;
+        return ReadWorldNumber(frame.World, key) ?? (key switch {
+            "area" => pos?.Area, "room" => pos?.Room, "day" => pos?.Day, "time" => pos?.Time, _ => null
+        });
     }
 
     private static long? ReadWorldNumber(NativeWorld? world, string key)
@@ -48,6 +52,14 @@ internal static class NativeStatus
             (fromArea != toArea || fromRoom != toRoom))
             parts.Add(string.Create(CultureInfo.InvariantCulture,
                 $"\u5730\u70b9\u53d8\u5316 {fromArea}/{fromRoom} \u2192 {toArea}/{toRoom}"));
+        if (frame is { Ended: false, Error: null, Region.Status: "observed" })
+        {
+            if (frame.Region.Movement is { Progress: "arrived", After.Position: { Area: long a, Room: long r } } &&
+                ReadNumber(frame, "area") == a && ReadNumber(frame, "room") == r)
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"已抵达 {a}/{r}"));
+            if (frame.Region.Action is { FollowingRequestId: long request, FollowingTrainWait: not null } &&
+                request == frame.RequestId) parts.Add("已返回日常行动等待");
+        }
         return string.Join(" \u00b7 ", parts);
     }
 }

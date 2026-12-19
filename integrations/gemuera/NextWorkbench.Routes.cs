@@ -1,5 +1,6 @@
 #nullable enable
 using System.Globalization;
+using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -26,7 +27,7 @@ public partial class NextWorkbench
 
     private void RenderRoutePanel()
     {
-        _routesButton.Visible = !_legacy && _localRoutes is not null;
+        _routesButton.Visible = !_legacy && (_localRoutes is not null || _shown?.Region is not null);
         bool active = _routesButton.Visible && _playerCanSubmit && !_transitioning && !_closing &&
             _presentationFailure is null && _shown is { } current && _submittedRevision != current.Revision;
         if (ReferenceEquals(_renderedRouteFrame, _shown) && _renderedRouteAuthority == active) return;
@@ -34,13 +35,15 @@ public partial class NextWorkbench
         _renderedRouteAuthority = active;
         foreach (Node node in _routeList.GetChildren()) { _routeList.RemoveChild(node); node.QueueFree(); }
         var frame = _shown;
-        var exits = frame is null || _localRoutes is null ? [] : _localRoutes.Exits(frame);
+        (NativeChoice Choice, long Area, long Room)[] exits = frame is null ? [] :
+            frame.Region is not null ? LocalRoutes.NativeExits(frame) :
+            _localRoutes?.Exits(frame).Select(exit => (exit.Choice, exit.Route.ToArea, exit.Route.ToRoom)).ToArray() ?? [];
         _routesButton.Disabled = exits.Length == 0;
         foreach (var exit in exits)
         {
             var button = new Button {
                 Text = string.Create(CultureInfo.InvariantCulture,
-                    $"{exit.Choice.Label} → {exit.Route.ToArea}/{exit.Route.ToRoom}"),
+                    $"{exit.Choice.Label} → {exit.Area}/{exit.Room}"),
                 Disabled = !active
             };
             button.Pressed += () =>

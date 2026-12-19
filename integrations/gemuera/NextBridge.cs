@@ -40,6 +40,7 @@ internal static class NextBridge
         _session = Guid.NewGuid();
         global::EmueraThread.instance.ResetNextAuthority();
         Volatile.Write(ref _ownerThread, Environment.CurrentManagedThreadId);
+        NativeRegion.Begin(_session);
         var journal = new PresentationJournal(
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
@@ -69,6 +70,7 @@ internal static class NextBridge
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
         var frame = console.NextCapture(_session, ++_revision) with
         { LoadEpoch = _loadEpoch, LastLoadedSlot = _lastLoadedSlot };
+        frame = frame with { Region = NativeRegion.Capture(frame) };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {
@@ -94,6 +96,7 @@ internal static class NextBridge
     internal static void CheckpointLoaded(int? slot)
     {
         if (!IsRecording || !IsOwnerThread) return;
+        NativeRegion.ResetAfterLoad();
         ++_loadEpoch;
         _lastLoadedSlot = slot;
         _lastRequest = long.MinValue;

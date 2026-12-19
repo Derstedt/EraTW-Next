@@ -68,6 +68,9 @@ public partial class NextWorkbench : Control
         const string tracePrefix = "--next-trace-function=";
         NativeCallTrace.Configure(OS.GetCmdlineUserArgs()
             .Where(a => a.StartsWith(tracePrefix, StringComparison.Ordinal)).Select(a => a[tracePrefix.Length..]));
+        const string regionPrefix = "--next-region=";
+        var regionArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(regionPrefix, StringComparison.Ordinal));
+        NativeRegion.Configure(regionArg?[regionPrefix.Length..], _gameRoot);
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
         if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
             EmueraThread.instance.NextConfigureFixtureCheckpoints(

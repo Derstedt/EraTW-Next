@@ -26,8 +26,39 @@ if ($Case -eq 'RouteProjection') {
         }
         $ambiguous = [System.Text.Json.JsonSerializer]::Deserialize($json.Replace('"20"', '"10"'), $frameType, $options)
         if ($exits.Invoke($routes, [object[]]@($ambiguous)).Length -ne 0) { throw 'The map exposed an ambiguous input.' }
+        $region = ',"Region":{"Status":"observed","Candidates":[{"ChoiceIndex":0,"Kind":"exit","Area":3,"Room":4,"Value":"10","Label":"East","Unambiguous":true,"Availability":"gate-accepted-at-sample"}]}'
+        $native = $type.GetMethod('NativeExits', $flags)
+        $bound = [System.Text.Json.JsonSerializer]::Deserialize(($json.Substring(0, $json.Length - 1) + $region + '}'), $frameType, $options)
+        $denied = [System.Text.Json.JsonSerializer]::Deserialize(($json.Substring(0, $json.Length - 1) + $region.Replace('gate-accepted-at-sample', 'gate-denied') + '}'), $frameType, $options)
+        if ($native.Invoke($null, [object[]]@($bound)).Length -ne 1 -or $native.Invoke($null, [object[]]@($denied)).Length -ne 0) {
+            throw 'Source-bound native exits did not respect the original gate snapshot.'
+        }
     } finally { [IO.File]::Delete($file) }
-    'PASS: native map lists exact exits, not ordinary or ambiguous choices.'
+    $profileRoot = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('eratw-region-proof-' + [guid]::NewGuid()))
+    $proof = [IO.Path]::Combine($profileRoot, 'binding.json')
+    $erb = [IO.Path]::Combine($profileRoot, 'ERB')
+    $code = [IO.Path]::Combine($erb, 'MAP.ERB')
+    [void][IO.Directory]::CreateDirectory($erb)
+    try {
+        [IO.File]::WriteAllText($code, '@DRAW_MAP')
+        $hash = (Get-FileHash -LiteralPath $code).Hash
+        [IO.File]::WriteAllText($proof, (@{Adapter='tw-a-4910'; Id='offline'; Files=@{'ERB/MAP.ERB'=$hash}} | ConvertTo-Json))
+        $nativeRegion = $assembly.GetType('EraTW.Next.GEmuera.NativeRegion', $true)
+        $nativeRegion.GetMethod('Configure').Invoke($null, [object[]]@($proof, $profileRoot))
+        $nativeRegion.GetMethod('Begin').Invoke($null, [object[]]@([guid]::NewGuid()))
+        $resolve = $nativeRegion.GetMethod('Resolve', $flags)
+        $origin = [Activator]::CreateInstance($assembly.GetType('EraTW.Next.GEmuera.NativeSource', $true), [object[]]@('MAP.ERB', 1, 'DRAW_MAP'))
+        if ($resolve.Invoke($null, [object[]]@($origin)).Revision -ne $hash) { throw 'Native source binding lacks its reviewed revision.' }
+        [IO.File]::WriteAllText($code, '@OTHER')
+        $nativeRegion.GetMethod('Begin').Invoke($null, [object[]]@([guid]::NewGuid()))
+        if ($null -ne $resolve.Invoke($null, [object[]]@($origin))) { throw 'Changed source kept its route binding.' }
+    } finally {
+        [IO.File]::Delete($proof)
+        [IO.File]::Delete($code)
+        [IO.Directory]::Delete($erb)
+        [IO.Directory]::Delete($profileRoot)
+    }
+    'PASS: native map lists exact exits and refuses ambiguous choices, failed gates, and changed sources.'
     return
 }
 if ($Case -eq 'FixtureIdentity') {

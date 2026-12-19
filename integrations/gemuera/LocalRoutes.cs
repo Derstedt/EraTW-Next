@@ -28,6 +28,18 @@ internal sealed class LocalRoutes(LocalRoute[] routes)
         frame.Choices.Select(choice => (Choice: choice, Route: Match(frame, choice)))
             .Where(exit => exit.Route is not null).Select(exit => (exit.Choice, exit.Route!)).ToArray();
 
+    internal static (NativeChoice Choice, long Area, long Room)[] NativeExits(NativeFrame frame)
+    {
+        if (frame is not { Ended: false, Error: null, RequestId: >= 0, Region.Status: "observed" })
+            return [];
+        return frame.Region.Candidates
+            .Where(exit => exit is { Kind: "exit", Unambiguous: true, Area: not null, Room: not null } &&
+                exit.Availability != "gate-denied" && exit.ChoiceIndex >= 0 && exit.ChoiceIndex < frame.Choices.Length &&
+                frame.Choices[exit.ChoiceIndex] is { } choice && choice.Value == exit.Value && choice.Label == exit.Label &&
+                frame.Choices.Count(option => option.Value == exit.Value) == 1)
+            .Select(exit => (frame.Choices[exit.ChoiceIndex], exit.Area!.Value, exit.Room!.Value)).ToArray();
+    }
+
     internal LocalRoute? Match(NativeFrame frame, NativeChoice choice)
     {
         if (frame is not { Ended: false, Error: null, RequestId: >= 0 } ||
