@@ -338,6 +338,11 @@ public partial class NextWorkbench
     {
         if (MediaPanelOpen) return;
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
+        if (_scroll?.RouteBetaInput(@event) == true)
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (!EditingPalette)
         {
             if (Exploring && IsReadingPanelCancel(@event))

@@ -79,7 +79,8 @@ public partial class NextWorkbench
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
             if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
             {
-                notices.Add(ScrollText(line.MenuPreview ?? line.Raw));
+                string notice = line.MenuPreview ?? line.Raw;
+                notices.Add(ScrollView.TrialDecoration(notice) ?? ScrollText(notice));
                 continue;
             }
             if (lines.Count == 0) _scrollLine = line;
@@ -148,11 +149,14 @@ public partial class NextWorkbench
             if (frame.InputType is not ("EnterKey" or "AnyKey") || frame.Choices.Length != 0) return;
         }
         else if (!_scroll!.Menu || !frame.Choices.Any(c => ReferenceEquals(c, selected)) ||
-            !ScrollChoiceAllowed(frame, selected.Value) ||
-            (frame.InputType is "IntValue" or "StrValue" && frame.DecisionId is { } id &&
-             !NativeDecision.Allows(frame, id, selected.Value))) return;
-        if (Submit(frame, selected?.Value ?? "")) _scroll!.CancelGesture();
+            !ScrollOptionAllowed(frame, selected)) return;
+        if (Submit(frame, selected?.Value ?? "")) _scroll!.LeaveScrollWait();
     }
+
+    private static bool ScrollOptionAllowed(NativeFrame frame, NativeChoice choice) =>
+        ScrollChoiceAllowed(frame, choice.Value) &&
+        (frame.InputType is not ("IntValue" or "StrValue") || frame.DecisionId is not { } id ||
+         NativeDecision.Allows(frame, id, choice.Value));
 
     private static bool ScrollChoiceAllowed(NativeFrame frame, string value)
     {

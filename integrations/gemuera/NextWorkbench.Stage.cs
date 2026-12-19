@@ -32,6 +32,9 @@ public partial class NextWorkbench
         {
             var path = Path.GetFullPath(arg[prefix.Length..]);
             _stageScore = LocalStageScore.Load(path);
+            foreach (var cue in _stageScore.Cues)
+                if (cue.Track is StageTrack.Animation or StageTrack.Camera && ScrollView.IsBetaEffect(cue.Asset))
+                    _stageAvailable.Add(cue.Asset);
             var folder = Path.GetDirectoryName(path)!;
             foreach (var cue in _stageScore.Cues.Where(c => c.Track is StageTrack.Music or StageTrack.Ambience
                 or StageTrack.Effect or StageTrack.Voice).DistinctBy(c => c.Asset))
@@ -157,6 +160,7 @@ public partial class NextWorkbench
         var view = _stageTimeline.Sample(current,
             (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
             _stageMix with { Device = AudioServer.GetOutputDevice() != "Dummy", Muted = _stageMuted }, skip);
+        _scroll?.SampleEffects(view);
         _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
         _stageSkip.Disabled = view.AtEnd;
         if (_stagePose is { } display)
@@ -201,6 +205,7 @@ public partial class NextWorkbench
 
     private void ClearStage()
     {
+        _scroll?.PlayBetaEffect("clear");
         _stageTimeline?.Stop();
         _stageTimeline?.Offer(null);
         _stageTail.Clear();

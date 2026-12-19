@@ -14,34 +14,25 @@ public partial class NextWorkbench
         internal Label Speaker = null!;
         internal TextureRect Lead = null!;
         private TextureRect _sky = null!, _listener = null!;
-        private Control _atmosphere = null!;
         private Panel _locPanel = null!, _topPanel = null!, _left = null!, _right = null!;
         private Control _locDeco = null!, _topDeco = null!, _leftDeco = null!, _rightDeco = null!;
-        private Button _leftTab = null!, _rightTab = null!;
-        private Label _locNameLabel = null!, _locTagLabel = null!;
+        private Label _locNameLabel = null!;
 
         private readonly List<ColorRect> _rules = [];
         private readonly List<Label> _inkLabels = [];
         private readonly List<Label> _accentLabels = [];
         private readonly List<Label> _mutedLabels = [];
-        private ColorRect _locBar = null!;
 
-        private readonly SystemFont _song = new()
-        {
-            FontNames = ["Noto Serif SC", "Source Han Serif SC", "STZhongsong", "Songti SC", "SimSun"],
-            FontWeight = 500
-        };
-        private readonly SystemFont _roman = new()
-        {
-            FontNames = ["Georgia", "Palatino Linotype", "Times New Roman"],
-            FontWeight = 500
-        };
+        private Font _song => _owner._serifTypeface.Font;
+        private Font _sans => _owner._sansTypeface.Font;
+        private Font _bold = null!;
+        private int _themeIndex;
+        internal string BetaThemeName => BetaThemes[_themeIndex].Name;
 
         private TouhouLocale _locale = TouhouLocale.Shrine;
         private TouhouEmblem _emblem = TouhouEmblem.YinYang;
         private bool _night, _still;
-        private int _type = 22;
-        private float _alpha = 1f;
+        private int _type = 21;
 
         private readonly record struct Palette(
             Color ChromeBg, Color ChromeBorder, Color ChromeInner, Color ChromeShadow,
@@ -205,8 +196,30 @@ public partial class NextWorkbench
                 new("#B4C6E6"), new("#A6B5D2"), new("#EBF2FF"))
         };
 
-        private Palette CurrentLook => ResolvePalette(_locale, _night);
-        private Color ScaleAlpha(Color c) => new(c.R, c.G, c.B, c.A * _alpha);
+        private Palette CurrentLook
+        {
+            get
+            {
+                var token = BetaThemes[_themeIndex];
+                var accent = new Color(token.Accent);
+                var secondary = new Color(token.Secondary);
+                var panel = new Color(token.Panel);
+                var border = new Color(token.Border);
+                var ink = new Color(token.Ink);
+                var muted = new Color(token.Muted);
+                return ResolvePalette(_locale, _night) with {
+                    ChromeBg = panel, ChromeBorder = border, ChromeInner = Colors.Transparent,
+                    ChromeShadow = Colors.Transparent, AccentBar = accent, Rule = border,
+                    Ink = ink, Muted = muted, AccentText = secondary, ActiveText = ink,
+                    PrimaryBtnBg = new Color(accent, .28f), PrimaryBtnBorder = accent,
+                    SecondaryBtnBg = Colors.Transparent, SecondaryBtnBorder = Colors.Transparent,
+                    HoverBg = new Color(secondary, .15f), PressedBg = new Color(accent, .36f),
+                    FocusBorder = secondary, PassageInk = ink, SpeakerInk = ink,
+                    InputBg = new Color(panel, .88f), InputBorder = border, InputPlaceholder = muted,
+                    ActiveSealBg = panel
+                };
+            }
+        }
 
         private static T At<T>(Control parent, T child, float x, float y, float w, float h) where T : Control
         {
@@ -227,69 +240,9 @@ public partial class NextWorkbench
 
         private void DrawChromeDeco(Control canvas, bool cornerTicks)
         {
-            var p = CurrentLook;
-            float w = canvas.Size.X, h = canvas.Size.Y;
-            canvas.DrawRect(new Rect2(3, 3, w - 6, h - 6), ScaleAlpha(p.ChromeInner), false, 1f);
             if (!cornerTicks) return;
-
-            var tick = new Color(p.ChromeBorder, .88f * _alpha);
-            var gem = new Color(p.AccentBar, .90f * _alpha);
-            float t = 10f;
-
-            if (_locale == TouhouLocale.Scarlet)
-            {
-                // Gothic beveled diamond corners
-                canvas.DrawLine(new(6, 6 + t), new(6 + t, 6), tick, 1.4f);
-                canvas.DrawLine(new(w - 6 - t, 6), new(w - 6, 6 + t), tick, 1.4f);
-                canvas.DrawLine(new(6, h - 6 - t), new(6 + t, h - 6), tick, 1.4f);
-                canvas.DrawLine(new(w - 6 - t, h - 6), new(w - 6, h - 6 - t), tick, 1.4f);
-                canvas.DrawCircle(new(9, 9), 2.2f, gem);
-                canvas.DrawCircle(new(w - 9, 9), 2.2f, gem);
-            }
-            else if (_locale == TouhouLocale.Forest)
-            {
-                // Arcane star corner pips
-                foreach (var pt in new Vector2[] { new(10, 10), new(w - 10, 10), new(10, h - 10), new(w - 10, h - 10) })
-                {
-                    canvas.DrawLine(pt - new Vector2(4, 0), pt + new Vector2(4, 0), gem, 1.2f);
-                    canvas.DrawLine(pt - new Vector2(0, 4), pt + new Vector2(0, 4), gem, 1.2f);
-                }
-            }
-            else if (_locale == TouhouLocale.Shrine && _night)
-            {
-                // Imperishable Night silver lunar ticks
-                canvas.DrawPolyline([new(6, 6 + t), new(6, 6), new(6 + t, 6)], tick, 1.2f, true);
-                canvas.DrawPolyline([new(w - 6 - t, 6), new(w - 6, 6), new(w - 6, 6 + t)], tick, 1.2f, true);
-                canvas.DrawCircle(new(11, 11), 2.4f, gem);
-                canvas.DrawCircle(new(w - 11, 11), 2.4f, gem);
-            }
-            else
-            {
-                // East-Asian scroll corner brackets
-                canvas.DrawPolyline([new(6, 6 + t), new(6, 6), new(6 + t, 6)], tick, 1.2f, true);
-                canvas.DrawPolyline([new(w - 6 - t, 6), new(w - 6, 6), new(w - 6, 6 + t)], tick, 1.2f, true);
-                canvas.DrawPolyline([new(6, h - 6 - t), new(6, h - 6), new(6 + t, h - 6)], tick, 1.2f, true);
-                canvas.DrawPolyline([new(w - 6 - t, h - 6), new(w - 6, h - 6), new(w - 6, h - 6 - t)], tick, 1.2f, true);
-            }
-        }
-
-        private void DrawStageAtmosphere()
-        {
-            // Subtle edge-only optical grounding; upper center sky stays completely open and luminous.
-            var haze = _night ? new Color("#071122") : new Color("#26150E");
-            for (int i = 0; i < 18; i++)
-            {
-                float t = i / 18f;
-                float y = 690 + i * 22f;
-                float a = t * t * (_night ? .34f : .16f);
-                _atmosphere.DrawRect(new Rect2(0, y, 1920, 23), new Color(haze, a));
-            }
-            for (int i = 0; i < 6; i++)
-            {
-                float a = (6 - i) * (_night ? .022f : .010f);
-                _atmosphere.DrawRect(new Rect2(0, 0, 440 - i * 28, 122 - i * 8), new Color(haze, a));
-                _atmosphere.DrawRect(new Rect2(1310 + i * 28, 0, 610 - i * 28, 108 - i * 8), new Color(haze, a));
-            }
+            var p = CurrentLook;
+            canvas.DrawLine(new(12, 0), new(54, 0), p.AccentBar, 2);
         }
 
         private ColorRect AddRule(Control parent, float x, float y, float w, float h = 1f)
@@ -311,8 +264,8 @@ public partial class NextWorkbench
                 ClipText = true,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
             }, x, y, w, h);
-            l.AddThemeFontOverride("font", latin ? _roman : _song);
-            l.AddThemeFontSizeOverride("font_size", Math.Max(15, size - 2));
+            l.AddThemeFontOverride("font", latin ? _sans : _song);
+            l.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
             group.Add(l);
             return l;
         }
@@ -323,12 +276,13 @@ public partial class NextWorkbench
             var b = At(parent, new Button
             {
                 Text = label,
+                ClipText = true,
                 Alignment = align,
                 MouseDefaultCursorShape = CursorShape.PointingHand,
                 TooltipText = tooltip ?? ""
             }, x, y, w, h);
-            b.AddThemeFontOverride("font", _song);
-            b.AddThemeFontSizeOverride("font_size", Math.Max(15, size - 2));
+            b.AddThemeFontOverride("font", _sans);
+            b.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
             b.Pressed += action;
             return b;
         }
@@ -354,38 +308,26 @@ public partial class NextWorkbench
         private void ChangeSize(int change)
         {
             _type = Math.Clamp(_type + change, 16, 42);
-            Refresh();
-        }
-
-        private void ApplyStageLight()
-        {
-            var p = CurrentLook;
-            _sky.Modulate = p.SkyTint;
-            _listener.Modulate = p.ListenerTint;
-            Lead.Modulate = p.LeadTint;
-        }
-
-        private void SetLight(bool night)
-        {
-            _night = night;
-            ApplyStageLight();
-            Refresh();
+            ApplyScrollPreferences(_themeIndex);
         }
 
         private void StyleButton(Button b, Color bg, Color? border, Color textColor, Color hoverText,
             int borderWidth = 1, int radius = 3, bool underlineReset = false)
         {
             var p = CurrentLook;
-            var normal = Box(bg, border, borderWidth, radius, padX: 8, padY: 4);
+            radius = BetaThemes[_themeIndex].Radius;
+            var normal = Box(bg, border, borderWidth, radius, padX: 6, padY: 3);
             if (underlineReset)
             {
                 normal.BorderWidthBottom = 2;
                 normal.BorderColor = p.AccentBar;
             }
-            var hover = Box(p.HoverBg, p.FocusBorder, 1, radius, padX: 8, padY: 4);
-            var pressed = Box(p.PressedBg, p.FocusBorder, 1, radius, padX: 8, padY: 4);
-            var focus = Box(Colors.Transparent, p.FocusBorder, 2, radius, padX: 8, padY: 4);
+            var hover = Box(p.HoverBg, p.FocusBorder, 1, radius, padX: 6, padY: 3);
+            var pressed = Box(p.PressedBg, p.FocusBorder, 1, radius, padX: 6, padY: 3);
+            var focus = Box(Colors.Transparent, p.FocusBorder, 2, radius, padX: 6, padY: 3);
 
+            if (b.HasMeta("cost_label"))
+                normal.ContentMarginRight = hover.ContentMarginRight = pressed.ContentMarginRight = 88;
             b.AddThemeStyleboxOverride("normal", normal);
             b.AddThemeStyleboxOverride("disabled", Box(p.InputBg, p.InputBorder, 1, radius, 8, 4));
             b.AddThemeColorOverride("font_disabled_color", p.Muted);

@@ -33,7 +33,7 @@ public partial class NextWorkbench
         if (!ReferenceEquals(_boundScroll,frame) || !ScrollReady() || !TravelReady(frame) ||
             !frame.Choices.Any(c=>ReferenceEquals(c,selected)) || frame.Choices.Count(c=>c.Value==selected.Value)!=1 ||
             !ScrollChoiceAllowed(frame,selected.Value) || !NativeDecision.Allows(frame,frame.DecisionId!,selected.Value)) return;
-        if (Submit(frame,selected.Value)) _scroll!.CancelGesture();
+        if (Submit(frame,selected.Value)) _scroll!.LeaveScrollWait();
     }
 
     private sealed partial class ScrollView
@@ -44,7 +44,6 @@ public partial class NextWorkbench
         private readonly List<Button> _mapKeys=[];
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
         private Button? _returnKey;
-        private bool _travel;
         internal Panel AtlasPanel=>_atlas;
         internal Button[] MapKeys=>_mapKeys.ToArray();
 
@@ -82,18 +81,24 @@ public partial class NextWorkbench
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
-            if (Menu && _frame.Choices.Where(c=>c.Value=="400" && c.Source?.Function=="SHOW_USERCOM").Take(2).ToArray() is [var move])
-                _owner.DispatchScroll(_frame,move);
-            else if (_frame.Region?.Current is not null) BindAtlas(_frame,_owner.TravelReady(_frame));
+            if (!_owner.TravelReady(_frame) && _frame.Choices.Where(c => c.Source?.Function == "SHOW_USERCOM" &&
+                c.Value == "400").Take(2).ToArray() is [var move] && _frame.Choices.Count(c => c.Value == move.Value) == 1 &&
+                ScrollOptionAllowed(_frame, move))
+            {
+                // Only a player click on the location may open the native travel menu.
+                _owner.DispatchScroll(_frame, move);
+                return;
+            }
+            if (_frame.Region?.Current is not null) BindAtlas(_frame, _owner.TravelReady(_frame));
+            else ShowBetaMessage("当前没有可展示的地图。");
         }
 
         internal void BindAtlas(NativeFrame f,bool travel)
         {
             CancelGesture();
-            _travel=travel;
             var region=f.Region!; var here=region.Current!;
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
-            _veil.Show(); _settings.Hide(); _windowPanel.Hide(); _atlas.Show(); _showingAdvice=false;
+            ShowLayer(_atlas); _showingAdvice=false;
             _atlasHeadline.Text=encounter?"途中  ·  尚未到达":"绘卷  ·  "+ObservedTravelPlace(here);
             _atlasNote.Text=!travel?"只读 · 当前没有移动菜单，合卷后仍在此处。":encounter?
                 "途中 · 请选取原生脚本提供的下一步。":"点选地点出发，通行和抵达由原生脚本结算。";
@@ -102,28 +107,37 @@ public partial class NextWorkbench
             Button Make(Control parent,string text,Action action)
             {
                 var button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
-                    if (_atlas.IsVisibleInTree() && ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
+                    if (_atlas.IsVisibleInTree() && !OutsideDialog && ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
                 },18);
                 button.ClipText=true;
                 button.MouseForcePassScrollEvents=false;
                 _mapKeys.Add(button);
                 return button;
             }
+            _atlasNote.Position = new Vector2(28, 65);
             if (encounter)
             {
                 foreach(var c in f.Choices)
                     Make(_chart,c.Label,()=>_owner.SendTravel(f,c)).SetMeta("native_value",c.Value);
+                _returnKey = Make(_atlas, "关闭", CloseOverlay);
             }
             else
             {
                 var backRows = f.Choices.Where(option => option.Value == "70" &&
                     option.Source?.Function == "COM400" && option.Label.Trim().EndsWith("返回", StringComparison.Ordinal)).Take(2).ToArray();
                 var back = backRows is [var nativeBack] && f.Choices.Count(c=>c.Value==nativeBack.Value)==1 ? nativeBack : UniqueTravelChoice(f,"COM400","返回");
-                _returnKey=Make(_atlas,travel && back!=null?"返回":"关闭地图",()=>{
+                _returnKey=Make(_atlas,travel && back!=null?"返回":"关闭",()=>{
                     if (travel && back!=null) _owner.SendTravel(f,back);
                     else if (_owner.ScrollReady()) CloseOverlay();
                 });
                 if (travel && back!=null) _returnKey.SetMeta("native_value",back.Value);
+                if (travel && back != null)
+                {
+                    var close = Make(_atlas, "关闭", CloseOverlay);
+                    close.Size = new Vector2(84, 40);
+                    close.Position = new Vector2(14, 64);
+                    _atlasNote.Position = new Vector2(106, 65);
+                }
                 foreach(var tile in region.Tiles.Where(t=>t.Area==here.Area))
                 {
                     bool current=tile.Room==here.Room;
@@ -147,7 +161,7 @@ public partial class NextWorkbench
                 }
             }
             LayoutAtlas(); Refresh();
-            if (IsVisibleInTree()) GrabFocus();
+            if (IsVisibleInTree()) FocusOverlay(false);
         }
 
         private void LayoutAtlas()
@@ -155,12 +169,17 @@ public partial class NextWorkbench
             var size=_atlas.Size;
             _atlasRim.Size=size; _atlasRim.QueueRedraw();
             _atlasTitle.Size=new Vector2(size.X-200,55);
-            _atlasNote.Size=new Vector2(size.X-56,34);
+            _atlasNote.Size=new Vector2(size.X-_atlasNote.Position.X-28,34);
             _atlasGrip.Position=size-new Vector2(40,40);
             _chart.Size=size-new Vector2(40,150);
             if (_returnKey!=null) _returnKey.Position=new Vector2(size.X-176,14);
-            else for(int i=0;i<_mapKeys.Count;i++) _mapKeys[i].Position=_chart.Size*.5f+new Vector2(-166+i*178,-25);
-            if (_pins.Count==0) return;
+            if (_pins.Count == 0)
+            {
+                int index = 0;
+                foreach (var key in _mapKeys.Where(b => b.GetParent() == _chart))
+                    key.Position = _chart.Size * .5f + new Vector2(-166 + index++ * 178, -25);
+                return;
+            }
             var first=new Vector2(_pins.Min(p=>p.Cell.X),_pins.Min(p=>p.Cell.Y));
             var last=new Vector2(_pins.Max(p=>p.Cell.X),_pins.Max(p=>p.Cell.Y));
             // Project sparse native coordinates independently on both axes. Snap

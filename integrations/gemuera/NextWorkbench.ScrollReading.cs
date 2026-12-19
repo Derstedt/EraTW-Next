@@ -18,34 +18,34 @@ public partial class NextWorkbench
 
         private void BuildReading()
         {
-            Paper=At(this,new ScrollPaper(),230,786,1460,270);
-            Speaker=AddLabel(this,"",352,742,210,48,26,_inkLabels);
-            Passage=At(this,new RichTextLabel { BbcodeEnabled=false, AutowrapMode=TextServer.AutowrapMode.WordSmart,
-                ScrollActive=true, SelectionEnabled=true, MouseForcePassScrollEvents=false,
-                FocusMode=FocusModeEnum.All, AccessibilityName="当前对白" },308,818,1090,154);
-            Passage.AddThemeFontOverride("normal_font",_song);
-            Passage.AddThemeStyleboxOverride("normal",new StyleBoxEmpty());
-            Passage.AddThemeConstantOverride("line_separation",6);
+            BuildPlayback();
+            Passage = ScrollBody(_reading, 211, 30, 1498, 194);
+            Passage.Name = "BetaPassage";
+            Passage.FocusMode = FocusModeEnum.All;
+            Passage.AccessibilityName = "当前对白";
+            Passage.AddThemeFontOverride("normal_font", _song);
+            Passage.AddThemeColorOverride("font_shadow_color", new Color(0, 0, 0, .82f));
+            Passage.AddThemeConstantOverride("shadow_offset_x", 1);
+            Passage.AddThemeConstantOverride("shadow_offset_y", 1);
             Passage.GuiInput += e => {
-                if (e is InputEventMouseButton {ButtonIndex:MouseButton.Left} or InputEventKey) RoutePage(e,Passage);
+                if (e is InputEventMouseButton {ButtonIndex:MouseButton.Left} or InputEventKey) RoutePage(e, Passage);
             };
-            _mode=AddLabel(this,"",0,989,194,42,17,_accentLabels);
-            _hint=AddLabel(this,"",0,983,222,54,17,_mutedLabels,align:HorizontalAlignment.Center);
-            _answerLabel=AddLabel(this,"",0,937,194,38,18,_accentLabels);
-            _answer=At(this,new LineEdit { Name="ScrollInput", ClearButtonEnabled=true },0,937,420,38);
-            _answer.TextSubmitted += _ => SendAnswer(_frame);
-            _sendAnswer=KeyButton(this,"提交答案",0,937,94,38,()=>SendAnswer(_answerPress),19);
-            _sendAnswer.ButtonDown += ()=>_answerPress=_frame;
-
-            DialogueInput=At(this,new LineEdit { Name="DialogueInput", MaxLength=220, ClearButtonEnabled=true,
-                PlaceholderText="自由发言（本地）  ·  /编号或名称查行动", AccessibilityName="本地发言与离线指令检索",
-                MouseForcePassScrollEvents=false },0,989,600,42);
-            DialogueInput.TextSubmitted += _=>SendDialogue(false);
-            DialogueSend=KeyButton(this,"发送",0,989,76,42,()=>SendDialogue(false),19);
-            DialogueSend.Name="DialogueSend";
-            _commandSearch=KeyButton(this,"AI 指令",0,989,94,42,()=>SendDialogue(true),19);
-            _commandSearch.TooltipText="离线检索当前行动，不调用联网模型；点选结果才执行。";
-            _returnStory=KeyButton(this,"返回剧情",0,989,100,42,ShowOriginal,19);
+            _mode = AddLabel(_reading, "", 738, 238, 250, 36, 16, _accentLabels, true);
+            _hint = AddLabel(_reading, "", 1375, 228, 334, 52, 16, _mutedLabels, true, HorizontalAlignment.Right);
+            _answerLabel = AddLabel(_reading, "", 211, 178, 110, 38, 17, _accentLabels, true);
+            _answer = At(_reading, new LineEdit { Name = "ScrollInput", ClearButtonEnabled = true }, 331, 178, 734, 38);
+            _sendAnswer = KeyButton(_reading, "提交答案", 1080, 178, 122, 38, () => SendAnswer(_answerPress), 19);
+            _sendAnswer.ButtonDown += () => _answerPress = _frame;
+            DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
+                PlaceholderText = "自由发言（本地） · /编号或名称查行动", AccessibilityName = "本地发言与离线指令检索",
+                MouseForcePassScrollEvents = false }, 12, 12, 412, 42);
+            DialogueInput.TextSubmitted += _ => SendDialogue(false);
+            DialogueSend = KeyButton(_intent, "发送", 430, 12, 68, 42, () => SendDialogue(false));
+            DialogueSend.Name = "DialogueSend";
+            _commandSearch = KeyButton(_intent, "AI 指令", 504, 12, 84, 42, () => SendDialogue(true));
+            _commandSearch.TooltipText = "离线检索当前行动，不调用联网模型；点选结果才执行。";
+            KeyButton(_intent, "折叠", 594, 12, 62, 42, () => ToggleIntent(false));
+            _returnStory = KeyButton(_reading, "返回剧情", 1078, 238, 106, 36, ShowOriginal);
             foreach (var input in new[]{_answer,DialogueInput})
             {
                 input.AddThemeFontOverride("font",_song);
@@ -63,13 +63,13 @@ public partial class NextWorkbench
         private void SendAnswer(NativeFrame? frame)
         {
             if (frame is null || !ReferenceEquals(frame,_frame) || !_owner.ScrollReady() || _veil.Visible ||
-                !_answer.IsVisibleInTree() || _answer.HasImeText() ||
+                !_answer.IsVisibleInTree() || _answer.HasImeText() || OutsideDialog ||
                 frame.InputType is not ("IntValue" or "StrValue" or "AnyValue")) return;
             string value=_answer.Text;
             if (frame.InputType=="IntValue" && value.Length>0 && !long.TryParse(value,out _)) return;
             string input=long.TryParse(value,out var number) ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : value;
             if (!ScrollChoiceAllowed(frame,value) || !ScrollChoiceAllowed(frame,input)) return;
-            if (_owner.Submit(frame,value)) { CancelGesture(); _answer.Clear(); }
+            if (_owner.Submit(frame,value)) { LeaveScrollWait(); _answer.Clear(); }
         }
 
         // Local speech and lookup never enter the VM input mailbox.
@@ -91,36 +91,24 @@ public partial class NextWorkbench
                 return;
             }
             _localWords=text;
+            SetReadingVisible(true);
             DialogueInput.Clear();
             DisplayPassage();
-            DialogueInput.GrabFocus();
+            ToggleIntent(false);
         }
 
         internal void FocusWait()
         {
-            if (_answer.Visible && !_veil.Visible && _frame.Choices.Length==0) _answer.GrabFocus();
+            if (_veil.Visible) FocusOverlay(false);
+            else if (_answer.IsVisibleInTree() && _frame.Choices.Length==0) _answer.GrabFocus();
             else GrabFocus();
-        }
-
-        private void LayoutReading(float x,float width)
-        {
-            Paper.Position=new Vector2(x,786); Paper.Size=new Vector2(width,270);
-            Speaker.Position=new Vector2(x+122,742);
-            Passage.Position=new Vector2(x+78,818); Passage.Size=new Vector2(width-370,_answer.Visible?111:154);
-            _mode.Position=new Vector2(x+78,989);
-            _hint.Position=new Vector2(x+width-252,983);
-            _answerLabel.Position=new Vector2(x+78,937);
-            _answer.Position=new Vector2(x+280,937); _answer.Size=new Vector2(width-748,38);
-            _sendAnswer.Position=new Vector2(x+width-460,937);
-            DialogueInput.Position=new Vector2(x+280,989); DialogueInput.Size=new Vector2(width-832,42);
-            DialogueSend.Position=new Vector2(x+width-544,989);
-            _commandSearch.Position=new Vector2(x+width-460,989);
-            _returnStory.Position=new Vector2(x+width-358,989);
         }
 
         private void ResetReading(string name,string raw)
         {
             _original=raw;
+            _reading.Show(); _showText.Hide(); _audioKey.Show();
+            _intentKey.Visible = !Menu;
             Speaker.Text=name;
             _storyMode=Menu ? _options.Count>0 ? $"可选行动  ·  {_options.Count}" : "输入" : name.Length>0?"对白":raw.Length>0?"剧情":"继续";
             if (_frame.TimeoutMs>0 && NextBridge.Latest is { AuthorShowsTimer:true }) _storyMode+="  ·  限时";
@@ -130,7 +118,8 @@ public partial class NextWorkbench
             _answerLabel.Visible=_answer.Visible;
             _answerLabel.Text=_frame.InputType=="IntValue"?"游戏编号":"游戏答题";
             _answer.PlaceholderText=_frame.InputType=="IntValue"?"输入编号":"输入答案";
-            _storyHint=Menu ? _options.Count>0?"点选行动":"回车提交答案" : "点击 / 回车   翻页\n上滚   回看";
+            _storyHint=Menu ? _options.Count>0?"点选行动":"点击提交答案" : "点击 / 回车   翻页\n上滚   回看";
+            Passage.Size = new Vector2(1498, _answer.Visible ? 132 : 194);
             DisplayPassage();
         }
 
@@ -143,24 +132,38 @@ public partial class NextWorkbench
             _mode.Text=local?"我的发言  ·  本地":_storyMode;
             _hint.Text=local?"仅当前等待可见\n未提交游戏输入":_storyHint;
             Passage.Text=local?"我　"+_localWords:_original;
+            _letters = _rest = 0;
+            Passage.VisibleCharacters = !Menu && !local && _original.Length > 0 && _rate > 0 ? 0 : -1;
             Passage.Deselect(); Passage.ScrollToLine(0);
         }
 
         private void ShowOriginal()
         {
             _localWords="";
-            DisplayPassage(); FocusWait();
+            ToggleIntent(false);
+            DisplayPassage(); RevealPassage(); FocusWait();
         }
 
         internal void CancelGesture() { _armed=null; _answerPress=null; _drag=null; }
+        internal void LeaveScrollWait()
+        {
+            CancelGesture();
+            CancelBetaAdvice();
+            PlayBetaEffect("clear");
+        }
+
         internal void TrialAdvance() => TurnPage(false);
 
         private void TurnPage(bool backwards)
         {
-            if (!_owner.ScrollReady() || _veil.Visible || DialogueInput.HasImeText() ||
-                DialogueInput.Text.Length>0 || Passage.GetSelectedText().Length>0) return;
+            if (!_owner.ScrollReady() || BetaBlocked || !_reading.Visible || Passage.GetSelectedText().Length>0) return;
+            if (DialogueInput.Text.Length>0)
+            {
+                ShowBetaMessage("意图中还有草稿。按 Tab 展开，发送或清空后再继续。");
+                return;
+            }
             if (_localWords.Length>0) { ShowOriginal(); return; }
-            if (Menu) return;
+            if (Menu || !backwards && RevealPassage()) return;
             var bar=(_notice.Visible && Passage.Text.Length==0 ? _noticeBody : Passage).GetVScrollBar();
             if (backwards && bar.Value>1 || !backwards && bar.Value+bar.Page+1<bar.MaxValue)
             {
@@ -174,7 +177,7 @@ public partial class NextWorkbench
 
         private void RoutePage(InputEvent e,Control surface)
         {
-            if (!_owner.ScrollReady() || Menu || _veil.Visible || DialogueInput.HasFocus()) { _armed=null; return; }
+            if (!_owner.ScrollReady() || Menu || BetaBlocked || !_reading.Visible) { _armed=null; return; }
             if (e is InputEventKey key && surface.HasFocus() && !key.Echo &&
                 (key.Keycode is Key.Space or Key.Enter or Key.KpEnter ||
                  _frame.InputType=="AnyKey" && (key.Pressed ? key.Unicode>=32 && !key.CtrlPressed && !key.AltPressed

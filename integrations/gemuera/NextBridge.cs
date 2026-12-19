@@ -37,6 +37,8 @@ internal static class NextBridge
     {
         if (!Enabled) return;
         Directory.CreateDirectory(HistoryDirectory);
+        // Retire the last projection under inputGate before changing the branch.
+        global::EmueraThread.instance.PublishNextInput(null);
         _session = Guid.NewGuid();
         global::EmueraThread.instance.ResetNextAuthority();
         Volatile.Write(ref _ownerThread, Environment.CurrentManagedThreadId);
@@ -45,11 +47,10 @@ internal static class NextBridge
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
         _revision = 0;
-        _loadEpoch = 0;
+        ++_loadEpoch;
         _lastLoadedSlot = null;
         _lastRequest = long.MinValue;
         _lastState = "";
-        global::EmueraThread.instance.PublishNextInput(null);
         Volatile.Write(ref _lastInput, null);
         Volatile.Write(ref _journal, journal);
         Volatile.Write(ref _stopping, 0);
@@ -98,12 +99,12 @@ internal static class NextBridge
     internal static void CheckpointLoaded(int? slot)
     {
         if (!IsRecording || !IsOwnerThread) return;
+        global::EmueraThread.instance.PublishNextInput(null);
         NativeRegion.ResetAfterLoad();
         ++_loadEpoch;
         _lastLoadedSlot = slot;
         _lastRequest = long.MinValue;
         Volatile.Write(ref _lastInput, null);
-        global::EmueraThread.instance.PublishNextInput(null);
     }
 
     public static void SuspendInput()

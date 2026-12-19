@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -56,7 +57,7 @@ public partial class NextWorkbench
             }
             if (_drag!=grip || e is not InputEventMouseMotion m || (m.ButtonMask & MouseButtonMask.Left)==0) return;
             var target=_initial+m.GlobalPosition-_origin;
-            var bounds=panel==_atlas ? new Vector2(Size.X,DialogueInput.Position.Y-8) : Size;
+            var bounds=Size;
             if (resize) panel.Size=target.Clamp(minimum,bounds-panel.Position);
             else panel.Position=target.Clamp(Vector2.Zero,bounds-panel.Size);
             layout();
@@ -100,7 +101,7 @@ public partial class NextWorkbench
                 {
                     var key=_items[start+col];
                     key.AddThemeFontSizeOverride("font_size",font);
-                    float measured=_song.GetMultilineStringSize(key.Text,HorizontalAlignment.Center,cell-22,font,-1,
+                    float measured=_sans.GetMultilineStringSize(key.Text,HorizontalAlignment.Center,cell-22,font,-1,
                         TextServer.LineBreakFlag.WordBound|TextServer.LineBreakFlag.Adaptive).Y;
                     height=Math.Max(height,Mathf.CeilToInt(measured)+10);
                 }
@@ -130,10 +131,11 @@ public partial class NextWorkbench
                 if ((uint)indices[i] >= (uint)observed.Choices.Length) return false;
                 var source = _frame.Choices[indices[i]];
                 if (source != observed.Choices[indices[i]]) return false;
-                if (_options.FirstOrDefault(o => ReferenceEquals(o.Choice,source)) is not { } item) return false;
-                fresh[i]=item;
+                if (indices[i] >= _options.Count || !ReferenceEquals(_options[indices[i]].Choice, source)) return false;
+                fresh[i] = _options[indices[i]];
             }
-            _suggestions=fresh;
+            _suggestions = fresh;
+            FillSides(); Refresh();
             if (_showingAdvice && _windowPanel.IsVisibleInTree()) OpenList(true);
             return true;
         }
@@ -145,43 +147,49 @@ public partial class NextWorkbench
         private void SearchActions(string query)
         {
             if (!_owner.ScrollReady() || _veil.Visible) return;
-            var frame=_frame;
             bool byNumber=long.TryParse(query,out _);
             var indices=Enumerable.Range(0,_options.Count).Where(i=>query.Length>0 &&
                 (byNumber ? _options[i].Choice.Value==query :
                     _options[i].Title.Contains(query,StringComparison.OrdinalIgnoreCase))).ToArray();
-            if (Menu && !UpdateSuggestions(frame,indices)) return;
             _searchNote=_options.Count==0 ? "当前等待没有行动。" : query.Length==0 ? "请输入编号或名称。" :
                 indices.Length==0 ? "没有匹配，请换个关键词。" : $"匹配 {indices.Length} 项，点选才执行。";
-            OpenList(true);
+            ToggleIntent(false);
+            ShowOptions("离线检索", _searchNote, indices.Select(i => _options[i]));
             // A submitted slash command is no longer a speech draft. In particular
             // it must not keep TurnPage blocked after closing a no-actions WAIT.
             if (_windowPanel.IsVisibleInTree() && DialogueInput.Text.TrimStart().StartsWith('/'))
                 DialogueInput.Clear();
         }
 
+        private void OpenGroup(string name)
+        {
+            var group = _options.Where(item => item.Group == name).ToArray();
+            ShowOptions(name, group.Length == 0 ? "当前没有相应的原生选项。" : $"当前选项 · {group.Length}", group);
+        }
+
         private void OpenList(bool suggest)
         {
+            ShowOptions(suggest ? "行动建议" : "全部行动", $"当前选项 · {_options.Count}",
+                suggest ? _suggestions ?? [] : _options);
+            _showingAdvice = suggest;
+        }
+
+        private void ShowOptions(string caption, string note, IEnumerable<Option> options)
+        {
             if (!_owner.ScrollReady()) return;
-            CancelGesture(); _settings.Hide(); _veil.Show(); _windowPanel.Show();
-            _showingAdvice=suggest;
-            _caption.Text=suggest?"AI 建议  ·  离线检索":"全部行动";
-            _sourceLabel.Text=suggest ? "不调用联网模型  ·  "+_searchNote :
-                _options.Count==0?"此刻没有可选行动。":$"当前选项  ·  {_options.Count}";
-            ClearButtons(_items);
-            var frame=_frame;
-            foreach (var o in suggest ? _suggestions ?? Array.Empty<Option>() : _options.AsEnumerable())
+            _showingAdvice = false;
+            ShowLayer(_windowPanel);
+            _caption.Text = caption;
+            _sourceLabel.Text = note;
+            foreach (var old in _items) old.Hide();
+            _items.Clear();
+            foreach (var option in options)
             {
-                var card=KeyButton(_cards,o.Title,0,0,0,0,()=>{
-                    if (_veil.Visible && _windowPanel.Visible) _owner.DispatchScroll(frame,o.Choice);
-                },19,_items);
-                card.SetMeta("native_value",o.Choice.Value);
-                card.Disabled=!ScrollChoiceAllowed(frame,o.Choice.Value);
-                card.AutowrapMode=TextServer.AutowrapMode.WordSmart;
-                card.TooltipText=o.Title;
-                card.MouseForcePassScrollEvents=true;
+                var card = _catalogue[option.Index];
+                card.Show();
+                _items.Add(card);
             }
-            Refresh(); Zoom(0); _port.ScrollVertical=0; _dismiss.GrabFocus();
+            Refresh(); Zoom(0); _port.ScrollVertical = 0; _dismiss.GrabFocus();
         }
     }
 }

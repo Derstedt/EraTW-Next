@@ -32,14 +32,31 @@ public partial class NextWorkbench
             node.EmitSignal(BaseButton.SignalName.Pressed);
             return true;
         }
-        Button? Key(string text) => _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
-            .FirstOrDefault(b => Visible(b) && !b.Disabled && b.Text == text);
+        Button? Key(string text)
+        {
+            if (_scroll is not { } scroll) return null;
+            var scope = scroll.BetaLayerVisible ? scroll.FindChild("BetaVeil", true, false) : scroll;
+            return scope?.FindChildren("*", "Button", true, false).OfType<Button>()
+                .FirstOrDefault(b => Visible(b) && !b.Disabled && !b.HasMeta("native_index") &&
+                    (b.Text == text || b.AccessibilityName == text));
+        }
+        bool PanelOpen(string name) => Visible(_scroll?.FindChild(name, true, false) as Control);
         var dialogue = _scroll?.FindChild("DialogueInput", true, false) as LineEdit;
         var mapArt = _scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
                 hud = _scroll?.HudSnapshot(), notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
                 ready = ScrollReady(), history = ReadingHistory, art = MediaPanelOpen,
+                epoch = _shown?.LoadEpoch, journal = NextBridge.Journal?.Count, cursor = _cursor,
+                speech = _speakingThrough, visibleChars = _scroll?.Passage.VisibleCharacters,
+                layer = _scroll?.BetaLayerVisible, profile = _scroll?.BetaProfileVisible,
+                settings = PanelOpen("BetaSettings"), report = PanelOpen("BetaReport"),
+                theme = _scroll?.BetaThemeName, effect = _scroll?.BetaEffectActive,
+                blocked = _scroll?.BetaBlocked, autoEnabled = _scroll?.BetaAutoEnabled,
+                autoPaused = _scroll?.BetaAutoPaused, applied = _scroll?.BetaAppliedCount,
+                dropped = _scroll?.BetaDroppedCount, missing = _scroll?.BetaMissingChoices,
+                decoration = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .Any(b => Visible(b) && ScrollView.TrialDecoration(b.Text.TrimStart('★', ' ')) is not null),
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
                 savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
                 sceneAudio = _stagePlaying.Count, muted = ReadGameMute(),
@@ -72,6 +89,22 @@ public partial class NextWorkbench
             return new { ok = false, reason = "stale UI frame" };
         switch (action)
         {
+            case "focus_enter" when ScrollReady() && _scroll is { BetaBlocked: true }:
+                var viewport = GetViewport();
+                using (var down = new InputEventKey { Keycode = Godot.Key.Enter, Pressed = true })
+                using (var up = new InputEventKey { Keycode = Godot.Key.Enter, Pressed = false })
+                {
+                    viewport.PushInput(down);
+                    viewport.PushInput(up);
+                }
+                return new { ok = _scroll.BetaBlocked && _submittedRevision != frame.Revision };
+            case "hold_advice" when ScrollReady():
+                return new { ok = _scroll!.HoldBetaAdvice() };
+            case "release_advice" when ScrollReady():
+                return new { ok = true, status = _scroll!.ReleaseBetaAdvice(command.GetProperty("text").GetString()!) };
+            case "decorations":
+                return new { ok = true, aliases = command.GetProperty("labels").EnumerateArray()
+                    .Select(x => ScrollView.TrialDecoration(x.GetString()!)).ToArray() };
             case "capture":
                 // The test runner supplies an isolated directory, never a path from the socket.
                 string? folder = System.Environment.GetEnvironmentVariable("ERATW_TRIAL_FRAMES");
@@ -110,7 +143,8 @@ public partial class NextWorkbench
             case "key" when ScrollReady():
                 return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
             case "dismiss":
-                if (ReadingHistory) CloseHistory();
+                if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
+                else if (ReadingHistory) CloseHistory();
                 else if (_checkpointPanel.Visible) _checkpointPanel.Hide();
                 else if (_playerInfo.Dialog.Visible) _playerInfo.Dialog.Hide();
                 else if (_targetInfo.Dialog.Visible) _targetInfo.Dialog.Hide();
@@ -126,6 +160,9 @@ public partial class NextWorkbench
                 if (option is null) return new { ok = false, reason = "no enabled choice control" };
                 option.GrabFocus();
                 return new { ok = Click(option) && _submittedRevision == frame.Revision };
+            case "choose":
+                return new { ok = false, reason = "native choice blocked by current surface", art = MediaPanelOpen,
+                    atlas = Visible(_scroll?.AtlasPanel), checkpoint = _checkpointPanel.Visible };
             case "advance" when ScrollReady() && frame.InputType is "EnterKey" or "AnyKey":
                 _scroll!.TrialAdvance();
                 return new { ok = true, submitted = _submittedRevision == frame.Revision };
@@ -145,9 +182,14 @@ public partial class NextWorkbench
             case "save":
             case "load":
                 int slot = command.GetProperty("slot").GetInt32();
-                if (slot < 1 || !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
+                if (slot < 0 || !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
                     return new { ok = false, reason = "checkpoint toolbar unavailable" };
-                _checkpointSlot.Value = slot;
+                if (slot < _manualSlots.Length)
+                {
+                    if (!Click(_manualSlots[slot]) || _checkpointSlot.Value != slot)
+                        return new { ok = false, reason = "gallery slot unavailable" };
+                }
+                else _checkpointSlot.Value = slot;
                 if (!Click(action == "save" ? _saveCheckpoint : _readCheckpoint) || _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };
                 var completed = await pending;

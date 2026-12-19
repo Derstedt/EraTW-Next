@@ -216,16 +216,38 @@ internal partial class ScrollPaper : Control
         QueueRedraw();
     }
 
-    private void SyncMotion() => SetProcess(!_reduced && IsVisibleInTree() && _seal is not null);
+    private void SyncMotion() => SetProcess(!_scrim && !_reduced && IsVisibleInTree() && _seal is not null);
 
     // CanvasItem caches the drawing commands. No repaint or texture upload per tick.
     public override void _Process(double delta) =>
         _seal.Rotation = (_seal.Rotation + (float)delta * (Mathf.Tau / 56f)) % Mathf.Tau;
 
+    private bool _scrim;
+    private Color _line;
+    internal void UseScrim(Color line)
+    {
+        _scrim = true;
+        _line = line;
+        _window.Hide();
+        SyncMotion();
+        QueueRedraw();
+    }
+
     public override void _Draw()
     {
         float w = Size.X, h = Size.Y;
         if (w < 400 || h < 120) return;
+        if (_scrim)
+        {
+            float left = w * .11f, right = w - left;
+            var air = new Color(_line, 0);
+            DrawPolygon([new(left,0),new(left+90,0),new(left+90,1),new(left,1)], [air,_line,_line,air]);
+            DrawLine(new(left+90,.5f), new(right-90,.5f), _line, 1);
+            DrawPolygon([new(right-90,0),new(right,0),new(right,1),new(right-90,1)], [_line,air,air,_line]);
+            if (_named) DrawColoredPolygon([new(left,-32),new(left+198,-32),new(left+206,0),new(left,0)],
+                new Color(_line.Darkened(.52f), .96f));
+            return;
+        }
         DrawElevation(w, h);
         DrawCloth(w, h);
         DrawScrollEnds(w, h);

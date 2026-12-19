@@ -379,8 +379,8 @@ public partial class NextWorkbench : Control
             }
             PumpBackdrop();
             PumpOfflineReview();
-            RenderStage();
             SyncScrollView();
+            RenderStage();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
@@ -635,6 +635,8 @@ public partial class NextWorkbench : Control
     }
 
     private bool TryContinueReading() =>
+        _scroll is not { Visible: true } && !_checkpointPanel.Visible &&
+        !_playerInfo.Dialog.Visible && !_targetInfo.Dialog.Visible &&
         _modern.IsVisibleInTree() && !_send.Disabled &&
         _shown is { InputType: "EnterKey" or "AnyKey", Choices.Length: 0 } frame &&
         Submit(frame, "");

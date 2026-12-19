@@ -32,6 +32,40 @@ public partial class EmueraThread
             return frame is null ? null : frame with { InputControl = _nextAuthority.Access(frame, NextMailboxBusy) };
         }
     }
+
+    // This slot belongs to the presenting view, not the native input mailbox.
+    internal sealed record BetaRender(int[] Actions, string? Overlay, string? Text);
+    private (Guid Session, long Load) _betaBranch;
+    private System.Collections.Generic.HashSet<string> _betaPlayed = new(StringComparer.Ordinal);
+
+    internal string CommitNextBetaAdvice(NativeFrame observed, bool viewCurrent, BetaRender? candidate,
+        ref BetaRender? display)
+    {
+        lock (inputGate)
+        {
+            var live = NextBridge.Latest;
+            if (live is null || live.LoadEpoch != observed.LoadEpoch || live.SessionId != observed.SessionId ||
+                live.DecisionId is not { Length: > 0 } decision || decision != observed.DecisionId ||
+                live.ContentEpoch != observed.ContentEpoch || live.Error is not null || NextMailboxBusy ||
+                !NextBridge.Matches(observed.SessionId, observed.RequestId, observed.Revision) ||
+                observed.InputControl is not { Owner: "player", Pending: false, Permit: null } ||
+                _nextAuthority.Access(live, false) != observed.InputControl || !viewCurrent) return "stale";
+
+            // Cancel, redisplay and grant/revoke cannot unlock an already played decision.
+            var branch = (live.SessionId, live.LoadEpoch);
+            if (branch != _betaBranch)
+            {
+                _betaBranch = branch;
+                _betaPlayed = new(StringComparer.Ordinal);
+            }
+            if (_betaPlayed.Contains(decision)) return "duplicate";
+            if (candidate is null) return "invalid";
+            _betaPlayed.Add(decision);
+            display = candidate; // Atomic render handoff. No callbacks, Godot, parsing or I/O here.
+            return "applied";
+        }
+    }
+
     internal NativeAgentPermit? GrantNextAgent(string context, string role)
     {
         lock (inputGate)
