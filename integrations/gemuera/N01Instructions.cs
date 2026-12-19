@@ -1344,6 +1344,26 @@ internal sealed partial class ErbLoader
         internal int Arm;
         internal bool HasCase, Fallback;
         internal VariableTerm Counter;
+        private HashSet<object> constantCases;
+
+        internal CaseArgument BindCases(CaseExpression[] predicates, bool engineOrder)
+        {
+            if (engineOrder)
+                foreach (var predicate in predicates)
+                {
+                    if (predicate.CaseType != CaseExpressionType.Normal ||
+                        predicate.LeftTerm is not SingleTerm literal ||
+                        !(literal.IsInteger || literal.IsString)) continue;
+                    object key = literal.IsInteger ? literal.Int : literal.Str;
+                    if (!(constantCases ??= new()).Add(key))
+                    {
+                        // Duplicate selectors require the native ordered scan, not a jump table.
+                        // Keep the arm, its predicate and its local jump anchors intact.
+                        predicate.LeftTerm = new LiveCase(literal);
+                    }
+                }
+            return new CaseArgument(predicates);
+        }
     }
 
     private void CheckIntegerVectorBody(J unit, FunctionLabelLine label)
@@ -2979,9 +2999,9 @@ internal sealed partial class ErbLoader
                             var debugArm = Program.DebugMode ? new CaseExpression { LeftTerm = new SingleTerm(debugKey) }
                                 : new CaseExpression { CaseType = CaseExpressionType.Is, Operator = Binary(">"),
                                     LeftTerm = new SingleTerm(long.MaxValue) };
-                            Emit("CASE", new CaseArgument(new[] { debugArm }));
+                            Emit("CASE", top.BindCases(new[] { debugArm }, engineOrder));
                         }
-                        else Emit("CASE", new CaseArgument(tests.Select(x => Test(x, top.Numeric)).ToArray()));
+                        else Emit("CASE", top.BindCases(tests.Select(x => Test(x, top.Numeric)).ToArray(), engineOrder));
                     }
                     break;
                 case "end-select": Require(blocks.Pop().Kind == "select"); Emit("ENDSELECT"); break;
