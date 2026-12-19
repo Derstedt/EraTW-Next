@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity', 'RouteProjection', 'TitleOpening')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity', 'ContentIdentity', 'RouteProjection', 'TitleOpening')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -76,6 +76,46 @@ if ($Case -eq 'RouteProjection') {
         [IO.Directory]::Delete($profileRoot)
     }
     'PASS: native map lists exact exits and refuses ambiguous choices, failed gates, and changed sources.'
+    return
+}
+if ($Case -eq 'ContentIdentity') {
+    $identity = $assembly.GetType('EraTW.Next.GEmuera.NativeContentCheckpointIdentity', $true)
+    $read = $identity.GetMethod('Read', $flags)
+    $root = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('eratw-content-' + [guid]::NewGuid()))
+    $entries = @{ 'ERB/MAIN.ERB'='@MAIN'; 'CSV/GAMEBASE.CSV'='NAME,Original';
+        'lang/local.csv'='Messages'; 'emuera.config'='configured'; 'setting.json'='{}' }
+    try {
+        foreach ($entry in $entries.GetEnumerator()) {
+            $path = Join-Path $root $entry.Key
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.File]::WriteAllText($path, $entry.Value)
+        }
+        $initial = $read.Invoke($null, @($root))
+        [void][IO.Directory]::CreateDirectory((Join-Path $root 'sav'))
+        [IO.File]::WriteAllText((Join-Path $root 'sav/save99.sav'), 'private slot')
+        if ($null -eq $initial -or $initial -cne $read.Invoke($null, @($root))) {
+            throw 'An isolated native slot changed or prevented content binding.'
+        }
+        [IO.File]::WriteAllText((Join-Path $root 'lang/local.csv'), 'Changed')
+        if ($initial -ceq $read.Invoke($null, @($root))) { throw 'Changed content kept the same identity.' }
+        foreach ($file in 'lazyloading.cfg','unknown.dll') {
+            $extra = Join-Path $root $file
+            [IO.File]::WriteAllText($extra, 'not within the eager profile')
+            if ($null -ne $read.Invoke($null, @($root))) { throw "Unsupported input admitted: $file" }
+            [IO.File]::Delete($extra)
+        }
+    } finally {
+        foreach ($name in @($entries.Keys) + @('sav/save99.sav', 'lazyloading.cfg','unknown.dll')) {
+            $entryFile = Join-Path $root $name
+            if ([IO.File]::Exists($entryFile)) { [IO.File]::Delete($entryFile) }
+        }
+        foreach ($name in 'ERB','CSV','lang','sav') {
+            $dir = Join-Path $root $name
+            if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) }
+        }
+        if ([IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root) }
+    }
+    'PASS: full-load identity separates slots, tracks content changes, and rejects lazy or unknown inputs.'
     return
 }
 if ($Case -eq 'FixtureIdentity') {

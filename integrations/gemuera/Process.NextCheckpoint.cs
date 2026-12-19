@@ -15,7 +15,11 @@ internal sealed partial class Process
 {
     // Owner thread only. Other state stores and alternate RNGs are not
     // represented in this checkpoint, so those sessions cannot publish one.
+    internal bool NextUsesEagerCheckpointContent =>
+        LazyCurrentLazyStatus is LazyStatus.Disabled or LazyStatus.NoLazy;
+
     private bool NextSupportsCheckpoint() =>
+        NextUsesEagerCheckpointContent &&
         state is not null && ReferenceEquals(state, originalState) && !initialiing &&
         vEvaluator is not null && labelDic is not null && !Config.UseNewRandom &&
         RuntimeDataStore.Maps.Count == 0 && RuntimeDataStore.XmlDocuments.Count == 0 &&

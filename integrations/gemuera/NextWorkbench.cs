@@ -77,6 +77,9 @@ public partial class NextWorkbench : Control
             EmueraThread.instance.NextConfigureFixtureCheckpoints(
                 ProjectSettings.GlobalizePath("res://"), _gameRoot,
                 ProjectSettings.GlobalizePath("user://next/original-fixture-checkpoints"));
+        else if (!_test && rootArg is not null && OS.GetCmdlineUserArgs().Contains("--next-content-checkpoints"))
+            EmueraThread.instance.NextConfigureContentCheckpoints(_gameRoot,
+                ProjectSettings.GlobalizePath("user://next/local-content-checkpoints"));
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var layout = new VBoxContainer();

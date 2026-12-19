@@ -22,6 +22,8 @@ def main() -> int:
     source.add_argument("--demo", action="store_true", help="Use the original synthetic player, not ERB.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--fixture-checkpoints", action="store_true", help="Enable verified original fixture checkpoints only.")
+    parser.add_argument("--content-checkpoints", action="store_true",
+                        help="Enable wait checkpoints for an isolated, eagerly loaded --game copy.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
@@ -43,6 +45,8 @@ def main() -> int:
         parser.error("--fixture-checkpoints requires the default original fixture.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
+    if args.content_checkpoints and (args.demo or args.game is None or args.fixture_checkpoints):
+        parser.error("--content-checkpoints requires a trusted isolated --game copy, not --demo or --fixture-checkpoints.")
     if args.route_map is not None and args.watch is None:
         parser.error("--route-map requires --watch.")
     points = args.npc_points.resolve(strict=True) if args.npc_points is not None else None
@@ -83,6 +87,8 @@ def main() -> int:
     options = ["--game-root=" + str(game)]
     if args.fixture_checkpoints:
         options.append("--next-fixture-checkpoints")
+    if args.content_checkpoints:
+        options.append("--next-content-checkpoints")
     if args.control is not None:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:

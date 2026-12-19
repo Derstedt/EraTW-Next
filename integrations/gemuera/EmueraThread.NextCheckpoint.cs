@@ -72,27 +72,45 @@ public partial class EmueraThread
         }
     }
 
-    private (string Project, string Root, string Slots)? nextFixtureProfile;
+    private (string? Project, string Root, string Slots)? nextLocalCheckpointProfile;
 
     internal void NextConfigureFixtureCheckpoints(string project, string root, string slots) =>
-        nextFixtureProfile = (project, root, slots);
+        nextLocalCheckpointProfile = (project, root, slots);
+
+    internal void NextConfigureContentCheckpoints(string root, string slots) =>
+        nextLocalCheckpointProfile = (null, root, slots);
 
     private string? NextCheckFixtureBeforeStart(bool debug) =>
-        !debug && nextFixtureProfile is { } profile
-            ? NativeFixtureCheckpointIdentity.ReadStatic(profile.Project, profile.Root) : null;
+        !debug && nextLocalCheckpointProfile is { } profile
+            ? ReadCheckpointContent(profile.Project, profile.Root) : null;
+
+    private static string? ReadCheckpointContent(string? project, string root) =>
+        project is null ? NativeContentCheckpointIdentity.Read(root) :
+            NativeFixtureCheckpointIdentity.ReadStatic(project, root);
 
     private void NextCheckFixtureAfterStart(string? before)
     {
-        if (nextFixtureProfile is not { } profile) return;
+        if (nextLocalCheckpointProfile is not { } profile) return;
         nextCheckpointStore = null;
         if (before is null || MinorShift.Emuera.Program.ExeDir is not { } actualRoot ||
-            MinorShift.Emuera.GlobalStatic.Process is null ||
-            NativeFixtureCheckpointIdentity.ReadStatic(profile.Project, actualRoot) != before) return;
-        nextCheckpointContent = NativeFixtureCheckpointIdentity.Complete(before,
+            !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(profile.Root)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(actualRoot)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+            MinorShift.Emuera.GlobalStatic.Process is not { } process ||
+            !process.NextUsesEagerCheckpointContent ||
+            ReadCheckpointContent(profile.Project, actualRoot) != before)
+        {
+            if (profile.Project is null)
+                Godot.GD.PushWarning("H05 unavailable: the selected content is not a stable full-load game root.");
+            return;
+        }
+        nextCheckpointContent = NativeFixtureCheckpointIdentity.Complete(
+            profile.Project is null ? "local-game-1:" + before : before,
             MinorShift.Emuera.Program.CoreProfile.ToString(), MinorShift.Emuera.JSONConfig.Data,
             typeof(EmueraThread).Module.ModuleVersionId,
             typeof(GEmuera.Core.Compatibility.BuiltInDialectCatalog).Module.ModuleVersionId);
-        nextCheckpointStore = new WaitCheckpointStore(profile.Slots);
+        nextCheckpointStore = new WaitCheckpointStore(profile.Project is null
+            ? Path.Combine(profile.Slots, nextCheckpointContent) : profile.Slots);
     }
 
     // The host must supply the verified effective content/format identity and
