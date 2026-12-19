@@ -72,7 +72,7 @@ public partial class NextWorkbench
         {
             _original=raw;
             Speaker.Text=name; Speaker.Visible=name.Length>0;
-            _mode.Text=Menu ? _options.Count>0 ? $"可选行动  ·  {_options.Count}" : "输入" : Speaker.Visible?"对白":"叙述";
+            _mode.Text=Menu ? _options.Count>0 ? $"可选行动  ·  {_options.Count}" : "输入" : Speaker.Visible?"对白":raw.Length>0?"剧情":"继续";
             if (_frame.TimeoutMs>0 && NextBridge.Latest is { AuthorShowsTimer:true }) _mode.Text+="  ·  限时";
             _answer.Visible=_sendAnswer.Visible=_frame.InputType is "IntValue" or "StrValue" or "AnyValue" &&
                 _frame.FunctionName is not ("COM400" or "SKIP_MOVE") && !_frame.AtBuiltInTitle;
@@ -94,7 +94,7 @@ public partial class NextWorkbench
         private void TurnPage(bool backwards)
         {
             if (!_owner.ScrollReady() || Menu || _veil.Visible || Passage.GetSelectedText().Length>0) return;
-            var bar=Passage.GetVScrollBar();
+            var bar=(_notice.Visible && Passage.Text.Length==0 ? _noticeBody : Passage).GetVScrollBar();
             if (backwards && bar.Value>1 || !backwards && bar.Value+bar.Page+1<bar.MaxValue)
             {
                 bar.Value+=(backwards?-1:1)*Math.Max(1,bar.Page-32); return;

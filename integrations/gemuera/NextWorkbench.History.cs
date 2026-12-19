@@ -208,6 +208,7 @@ public partial class NextWorkbench
         if (_historyViews is not { } views) return;
         _historyText.Text = _historyTechnical.ButtonPressed ? views.Trace :
             _showHistoryPerformancePreview && _historyPerformancePreview.ButtonPressed ? views.Preview : views.Narrative;
+        if (_scroll is not null) _historyText.Text = ScrollText(_historyText.Text);
         _historyText.ScrollToLine(0);
     }
 
@@ -305,6 +306,7 @@ public partial class NextWorkbench
         long first = firstOverride ?? _historyOffset;
         int origin = originOverride ?? _historyPageOrigin;
         bool showPreview = _showHistoryPerformancePreview;
+        bool scrollHistory = _scroll is not null;
         try
         {
             var result = await Task.Run(() =>
@@ -319,7 +321,7 @@ public partial class NextWorkbench
                 var page = journal.ReadPage(offset, HistoryPageLength(offset, pageOrigin));
                 // The reading view shows what was printed, including text later
                 // removed. It is not a replay of the final on-screen state.
-                var printed = page.Where(e => e.Kind == "append");
+                var printed = page.Where(e => e.Kind == "append" && (!scrollHistory || !MapOutput(e.Source?.Function)));
                 string narrative = string.Join("\n", printed.Select(e => e.Text));
                 string preview = showPreview ? string.Join("\n", printed.Select(RenderVerifiedKojoLine)) : narrative;
                 string trace = string.Join("\n", page.Select(e =>

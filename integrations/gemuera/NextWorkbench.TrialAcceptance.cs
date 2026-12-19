@@ -36,6 +36,7 @@ public partial class NextWorkbench
             .FirstOrDefault(b => Visible(b) && !b.Disabled && b.Text == text);
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
+                notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
                 ready = ScrollReady(), history = ReadingHistory, art = MediaPanelOpen,
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
                 savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
@@ -91,7 +92,8 @@ public partial class NextWorkbench
                 return new { ok = true };
             case "choose" when ScrollReady() && !Visible(_scroll!.AtlasPanel):
                 string value = command.GetProperty("value").GetString()!;
-                var option = _scroll!.FindChildren("*", "Button", true, false).OfType<Button>()
+                var scope = Visible(_scroll!.WindowPanel) ? (Control)_scroll.WindowPanel : _scroll;
+                var option = scope.FindChildren("*", "Button", true, false).OfType<Button>()
                     .FirstOrDefault(b => Visible(b) && !b.Disabled && b.HasMeta("native_value") &&
                         b.GetMeta("native_value").AsString() == value);
                 if (option is null) return new { ok = false, reason = "no enabled choice control" };

@@ -9,7 +9,18 @@ public partial class NextWorkbench
     private ScrollView? _scroll;
     private NativeFrame? _boundScroll, _scrollWait;
     private long _scrollThrough, _scrollStart;
-    private string _scrollText = "";
+    private string _scrollText = "", _scrollNotice = "";
+
+    // Only authored speech and interaction sources belong on the dialogue paper.
+    // Unknown material remains available in the current information window.
+    private static bool StorySource(string? source) => source is not null &&
+        (source.StartsWith("M_KOJO_", StringComparison.OrdinalIgnoreCase) ||
+         source.StartsWith("KOJO_", StringComparison.OrdinalIgnoreCase) ||
+         source.StartsWith("EVENTCOM", StringComparison.OrdinalIgnoreCase) ||
+         source.StartsWith("COM", StringComparison.OrdinalIgnoreCase) && source.Length > 3 &&
+         source[3..].All(char.IsAsciiDigit) && source != "COM400");
+
+    private static bool MapOutput(string? source) => source is "GETMAP" or "DRAW_MAP" or "DRAW_COLOREDMAP";
     private ScreenLine? _scrollLine;
 
     private void BuildScrollView()
@@ -45,7 +56,7 @@ public partial class NextWorkbench
         if (_scroll is null) return;
         if (entry.Kind is "begin" or "clear")
         {
-            _scrollWait = null; _scrollLine = null; _scrollText = "";
+            _scrollWait = null; _scrollLine = null; _scrollText = _scrollNotice = "";
             _scrollStart = _scrollThrough = entry.Sequence;
         }
         if (entry.State is not { RequestId: >= 0 } frame || !MountedScroll(frame)) return;
@@ -56,25 +67,30 @@ public partial class NextWorkbench
         _scrollWait = frame;
         _scrollLine = null;
         var lines = new System.Collections.Generic.List<string>();
+        var notices = new System.Collections.Generic.List<string>();
         // Walk the already mutated screen, not the append log: removed and trimmed
         // lines cannot leak into a later question. Button rows have their own UI.
         for (var node = _screen.Last; node is not null && node.Value.Sequence > _scrollStart; node = node.Previous)
         {
             var line = node.Value;
-            if (line.Function is "GETMAP" or "DRAW_MAP" or "DRAW_COLOREDMAP" || line.MenuPreview is not null) continue;
+            if (MapOutput(line.Function)) continue;
             string text = ScrollText(line.Raw);
             if (text.Length == 0 || frame.Choices.Any(c => c.Label.Trim() == text)) continue;
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
+            if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
+            {
+                notices.Add(ScrollText(line.MenuPreview ?? line.Raw));
+                continue;
+            }
             if (lines.Count == 0) _scrollLine = line;
             else _scrollLine = null;
             lines.Add(text);
         }
         lines.Reverse();
         _scrollText = string.Join("\n", lines);
-        if (_scrollText.Length == 0 && frame.FunctionName=="SYSTEM_TITLE" && MediaSceneKey=="title")
-            _scrollText = MediaSceneLabel;
-        if (_scrollText.Length == 0 && frame.Region!.Presentation.LastOrDefault(p => p.Source.Function == "LOOK_AT") is { } look)
-            _scrollText = ScrollText(string.Concat(look.Lines));
+        notices.Reverse();
+        _scrollNotice = string.Join("\n", notices);
+
     }
 
     private bool ScrollSafe(NativeFrame f) => MountedScroll(f) && !NativeSurfaceActive && !Exploring && !ReadingHistory &&
