@@ -91,10 +91,14 @@ public partial class NextWorkbench
         var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
         type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
         readingTools.AddChild(type);
+        _readingSize = new Button { Text = "排版" };
+        _readingSize.Pressed += OpenReadingSize;
+        readingTools.AddChild(_readingSize);
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
         _historyOpen.Pressed += ShowHistory;
         readingTools.AddChild(_historyOpen);
         BuildPaletteDrawer(layout, readingTools);
+        if (MediaEnabled) BuildMediaPanel(readingTools);
 
         toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
         var compatibility = new HBoxContainer { Name = "CompatibilityTools" };
@@ -584,7 +588,7 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || MediaPanelOpen || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

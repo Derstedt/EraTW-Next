@@ -16,13 +16,14 @@ public partial class NextWorkbench : Control
     private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
     private RichTextLabel _transcript = null!;
-    private Label _state = null!, _source = null!, _page = null!;
+    private Label _state = null!, _page = null!, _source = null!;
     private VBoxContainer _choices = null!;
     private LineEdit _input = null!;
-    private Button _send = null!, _restart = null!, _stop = null!;
+    private Button _send = null!, _restart = null!, _stop = null!, _newGame = null!, _legacyLoad = null!;
     private NativeFrame? _shown;
+    private LocalRoutes? _localRoutes;
     private NativeControl? _control;
-    private bool _controlFailureShown;
+    private bool _controlFailureShown, _playerCanSubmit;
     private PresentationJournal? _stream;
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
@@ -37,6 +38,8 @@ public partial class NextWorkbench : Control
     private bool _test;
     private enum SurfaceMode { Reading, InlineNative, FullNative }
     private SurfaceMode _surfaceMode;
+    private bool _legacy => NativeSurfaceActive;
+    private readonly Dictionary<long, StageTextRole> _screenRoles = new();
     private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
     private Window.ContentScaleModeEnum _legacyScaleMode;
     private Window.ContentScaleAspectEnum _legacyScaleAspect;
@@ -78,9 +81,28 @@ public partial class NextWorkbench : Control
                 GetTree().Quit(2); return;
             }
         }
-        var regionArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-region="));
-        NativeRegion.Configure(regionArg?["--next-region=".Length..], _gameRoot);
+        const string routePrefix = "--next-route-map=";
+        var routeArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(routePrefix, StringComparison.Ordinal));
+        if (routeArg is not null)
+        {
+            try { _localRoutes = LocalRoutes.Load(routeArg[routePrefix.Length..]); }
+            catch (Exception routeError) when (routeError is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { GD.PushWarning("Local route map not loaded: " + routeError.Message); }
+        }
+        const string tracePrefix = "--next-trace-function=";
+        NativeCallTrace.Configure(OS.GetCmdlineUserArgs()
+            .Where(a => a.StartsWith(tracePrefix, StringComparison.Ordinal)).Select(a => a[tracePrefix.Length..]));
+        const string regionPrefix = "--next-region=";
+        var regionArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(regionPrefix, StringComparison.Ordinal));
+        NativeRegion.Configure(regionArg?[regionPrefix.Length..], _gameRoot);
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
+        if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
+            EmueraThread.instance.NextConfigureFixtureCheckpoints(
+                ProjectSettings.GlobalizePath("res://"), _gameRoot,
+                ProjectSettings.GlobalizePath("user://next/original-fixture-checkpoints"));
+        else if (!_test && explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-content-checkpoints"))
+            EmueraThread.instance.NextConfigureContentCheckpoints(_gameRoot,
+                ProjectSettings.GlobalizePath("user://next/local-content-checkpoints"));
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var layout = new VBoxContainer();
@@ -88,7 +110,20 @@ public partial class NextWorkbench : Control
         AddChild(layout);
         ConfigureAppearance();
         ConfigureOfflineReview();
+        const string mediaPrefix = "--next-media=";
+        if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(mediaPrefix, StringComparison.Ordinal)) is { } mediaArg)
+            ConfigureMedia(mediaArg[mediaPrefix.Length..]);
         BuildSceneToolbar(layout);
+        BuildCheckpointPanel(_sceneToolbar);
+        BuildInfoPanels(_sceneToolbar);
+        BuildRoutePanel(_sceneToolbar);
+        _newGame = new Button { Text = "开始新游戏", Visible = false };
+        _legacyLoad = new Button { Text = "读取原生档", Visible = false };
+        _newGame.Pressed += () => SubmitTitle(false);
+        _legacyLoad.Pressed += () => SubmitTitle(true);
+        _sceneToolbar.AddChild(_newGame);
+        _sceneToolbar.AddChild(_legacyLoad);
+        BuildStage(layout);
 
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
@@ -104,6 +139,12 @@ public partial class NextWorkbench : Control
         };
         _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
+        _transcript.GuiInput += ContinueOnReadingClick;
+        _readingRail.GuiInput += ContinueOnReadingClick;
+        _dialoguePaper.GuiInput += ContinueOnReadingClick;
+        BuildPortrait(_readingColumn);
+        BuildReadingSize();
+        if (MediaEnabled) AttachMedia();
         const string backgroundArg = "--next-background-map=";
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
             ?[backgroundArg.Length..]);
@@ -167,6 +208,7 @@ public partial class NextWorkbench : Control
 
     public override void _ExitTree()
     {
+        if (MediaEnabled) DisposeMedia();
         RestoreGameAudioOnExit();
         _reviewCancel?.Cancel();
         _control?.Dispose(); _control = null;
@@ -197,7 +239,7 @@ public partial class NextWorkbench : Control
         ApplyNativeSurface();
         RenderChoices();
         RenderInput();
-        if (focusNative && NativeSurfaceActive && !_native.InputSuspended)
+        if (focusNative && !MediaPanelOpen && NativeSurfaceActive && !_native.InputSuspended)
             _native.GrabFocus();
         else if (hadNativeFocus && !NativeSurfaceActive)
             _inlineToggle.GrabFocus();
@@ -241,7 +283,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette;
+        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         _viewport.GuiDisableInput = !allowed;
@@ -249,6 +291,13 @@ public partial class NextWorkbench : Control
 
     public override void _Process(double delta)
     {
+        bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
+        if (canSubmit != _playerCanSubmit)
+        {
+            _playerCanSubmit = canSubmit;
+            if (_shown is not null) { RenderChoices(); RenderInput(); }
+        }
+        RenderCheckpointPanel();
         if (!_controlFailureShown && _control?.Failure is { } controlFailure)
         {
             _controlFailureShown = true;
@@ -278,6 +327,8 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null;
+                _screenRoles.Clear();
+                if (MediaEnabled) RefreshMedia(null);
                 _showLiveRoles = _startWithLiveRoles;
                 SyncLiveRoleToggle();
                 ResetMovementWorld();
@@ -293,6 +344,7 @@ public partial class NextWorkbench : Control
             for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
             {
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                ObserveStageEvent(entry);
                 ApplyEvent(entry);
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
@@ -304,11 +356,14 @@ public partial class NextWorkbench : Control
             {
                 long renderStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 RenderScreen();
+                _ = ObserveBackdropAsync(_shown);
+                ObservePortrait(_shown);
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
             PumpBackdrop();
             PumpOfflineReview();
+            RenderStage();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
@@ -321,6 +376,7 @@ public partial class NextWorkbench : Control
         {
             // A corrupt stream is stopped once, not retried and logged every frame.
             // A new session gets a new cursor; the broken history is not deleted.
+            ClearStage();
             _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
             _diagnostics.Show();
@@ -340,7 +396,9 @@ public partial class NextWorkbench : Control
     {
         switch (entry.Kind)
         {
-            case "begin": _screen.Clear(); break;
+            case "trace-enter":
+            case "trace-return": break;
+            case "begin": _screen.Clear(); _screenRoles.Clear(); break;
             case "append":
                 // Keep the reviewed alternative ready for a display-only toggle.
                 StageVoice? voice = null;
@@ -348,13 +406,15 @@ public partial class NextWorkbench : Control
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
                     entry.Sequence, voice, ModernMenuText(entry)));
                 break;
-            case "clear": _screen.Clear(); break;
+            case "clear": _screen.Clear(); _screenRoles.Clear(); break;
             case "remove":
             case "trim":
                 for (int i = 0; i < entry.Count; i++)
                 {
                     if (_screen.Count == 0) throw new InvalidDataException("Display mutation underflow.");
-                    if (entry.Kind == "remove") _screen.RemoveLast(); else _screen.RemoveFirst();
+                    var removed = entry.Kind == "remove" ? _screen.Last! : _screen.First!;
+                    _screenRoles.Remove(removed.Value.Sequence);
+                    _screen.Remove(removed);
                 }
                 break;
             case "background":
@@ -369,7 +429,7 @@ public partial class NextWorkbench : Control
                 // the visible field or a later request that looks the same.
                 if (_input.Text.Length > 0 && (_shown is not { Ended: false } previous ||
                     frame.Ended || previous.SessionId != frame.SessionId || previous.RequestId != frame.RequestId ||
-                    previous.InputType != frame.InputType || previous.ContentEpoch != frame.ContentEpoch))
+                    previous.InputType != frame.InputType || previous.ContentEpoch != frame.ContentEpoch || previous.LoadEpoch != frame.LoadEpoch))
                     _input.Text = "";
                 if (!SameVisibleDecision(_shown, frame))
                 {
@@ -379,6 +439,8 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
+                RenderInfo(frame);
                 if (IsNativeOpening(frame) && Exploring)
                 {
                     GoToWorld(WorldPage.Reading, false);
@@ -391,6 +453,7 @@ public partial class NextWorkbench : Control
                 UpdateExplorationReturn();
                 PresentReadingPlace(frame);
                 ObserveBackdrop(frame);
+                if (MediaEnabled) RefreshMedia(frame);
                 SyncInlinePlaceStrip();
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
@@ -430,7 +493,13 @@ public partial class NextWorkbench : Control
             lines.Add($"〔角色发言 · {speaker}〕\n{newest.Value.Raw}");
         for (var node = lines.Count > 0 ? _screen.Last?.Previous : _screen.Last;
             node is not null && lines.Count < 200; node = node.Previous)
-            lines.Add((showRoles ? node.Value.RolePreview : null) ?? node.Value.MenuPreview ?? node.Value.Raw);
+        {
+            var line = node.Value;
+            var text = (showRoles ? line.RolePreview : null) ?? line.MenuPreview ?? line.Raw;
+            if (_screenRoles.TryGetValue(line.Sequence, out var role))
+                text = role == StageTextRole.Dialogue ? "〔对话〕" + text : "〔剧情〕" + text;
+            lines.Add(text);
+        }
         lines.Reverse();
         _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
             string.Join("\n", lines);
@@ -440,7 +509,7 @@ public partial class NextWorkbench : Control
     private void RenderInput()
     {
         UpdateStoryKeyCue();
-        bool waiting = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = _playerCanSubmit && !MediaPanelOpen && !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         string? type = _shown?.InputType;
         string kind = type switch
@@ -462,12 +531,15 @@ public partial class NextWorkbench : Control
         _send.AccessibilityName = continuing ? "继续演出" : "提交" + kind;
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
+        _newGame.Visible = waiting && NativeDecision.BuiltInTitleInput(_shown, false) is not null;
+        _legacyLoad.Visible = _newGame.Visible;
+        RenderRoutePanel();
     }
 
     private void RenderChoices()
     {
         var frame = _shown;
-        bool canChoose = !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && !_transitioning && !_closing &&
+        bool canChoose = !MediaPanelOpen && !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && !_transitioning && !_closing &&
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
         int count = frame?.Choices.Length ?? 0;
@@ -505,7 +577,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (MediaPanelOpen || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {
@@ -514,6 +586,31 @@ public partial class NextWorkbench : Control
         }
         return queued;
     }
+
+    private void SubmitTitle(bool load)
+    {
+        if (_shown is { } frame && NativeDecision.BuiltInTitleInput(frame, load) is { } original)
+            Submit(frame, original);
+    }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter } &&
+            TryContinueReading())
+            GetViewport().SetInputAsHandled();
+    }
+
+    private void ContinueOnReadingClick(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } &&
+            TryContinueReading())
+            GetViewport().SetInputAsHandled();
+    }
+
+    private bool TryContinueReading() =>
+        _modern.IsVisibleInTree() && !_send.Disabled &&
+        _shown is { InputType: "EnterKey" or "AnyKey", Choices.Length: 0 } frame &&
+        Submit(frame, "");
 
     private void SendText()
     {

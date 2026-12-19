@@ -21,6 +21,8 @@ internal static class NextBridge
     private static PresentationJournal? _journal;
     private static Guid _session;
     private static long _revision, _lastRequest = long.MinValue;
+    private static long _loadEpoch;
+    private static int? _lastLoadedSlot;
     private static string _lastState = "";
     private static int _stopping, _recording, _ownerThread;
     public static NativeFrame? Latest => Volatile.Read(ref _latest);
@@ -43,6 +45,8 @@ internal static class NextBridge
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
         _revision = 0;
+        _loadEpoch = 0;
+        _lastLoadedSlot = null;
         _lastRequest = long.MinValue;
         _lastState = "";
         global::EmueraThread.instance.PublishNextInput(null);
@@ -66,7 +70,7 @@ internal static class NextBridge
         if (!Enabled || console is null || Volatile.Read(ref _recording) == 0) return;
         var identity = console.NextIdentity();
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
-        var frame = console.NextCapture(_session, ++_revision);
+        var frame = console.NextCapture(_session, ++_revision) with { LoadEpoch = _loadEpoch, LastLoadedSlot = _lastLoadedSlot };
         frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
             ContentEpoch = NativeKojo.ContentEpoch };
         var receipt = LastInput;
@@ -87,11 +91,29 @@ internal static class NextBridge
         global::EmueraThread.instance.PublishNextInput(frame);
     }
 
+    // Runs on the VM owner after the original save reader returns successfully.
+    // The load itself is native; this only retires projections from before it.
+    internal static void LoadedSave(int slot) => CheckpointLoaded(slot);
+
+    internal static void CheckpointLoaded(int? slot)
+    {
+        if (!IsRecording || !IsOwnerThread) return;
+        NativeRegion.ResetAfterLoad();
+        ++_loadEpoch;
+        _lastLoadedSlot = slot;
+        _lastRequest = long.MinValue;
+        Volatile.Write(ref _lastInput, null);
+        global::EmueraThread.instance.PublishNextInput(null);
+    }
+
     public static void SuspendInput()
     {
         Volatile.Write(ref _stopping, 1);
         global::EmueraThread.instance.ResetNextAuthority();
     }
+
+    internal static bool CanSubmitPlayer(NativeFrame? displayed) =>
+        displayed is not null && global::EmueraThread.instance.CanSubmitNextPlayer(displayed);
 
     public static NativeFrame? Observe() => global::EmueraThread.instance.ObserveNextInput();
     public static NativeAgentPermit? GrantAgent(string context, string role) =>
@@ -125,6 +147,8 @@ internal static class NextBridge
 
     internal static void InputCompleted(NativeFrame before, Guid intent, string value, string origin, string outcome)
     {
+        // The input that selected the slot belonged to the pre-load branch.
+        if (before.LoadEpoch != _loadEpoch) return;
         var receipt = new NativeInputReceipt(before.SessionId, before.RequestId, before.Revision,
             outcome, _revision + 1, origin) {
             IntentId = intent, DecisionId = before.DecisionId, Value = value, Before = before.World,

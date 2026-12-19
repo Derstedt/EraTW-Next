@@ -18,6 +18,7 @@ public partial class NextWorkbench
     private const float InlinePortraitMinimumWindowHeight = 560;
     private Control? _inlinePlaceStrip;
     private TextureRect _inlinePlaceArtwork = null!;
+    private TextureRect? _inlineTargetArt;
     private Label _inlinePlaceTitle = null!;
     private PanelContainer _dialoguePaper = null!, _speakerSeal = null!;
     private TextureRect _dialogueImprint = null!;
@@ -44,7 +45,9 @@ public partial class NextWorkbench
         _dialogueVellum = new ColorRect { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
         _dialoguePaper.AddChild(_dialogueImprint);
         _dialoguePaper.AddChild(_dialogueVellum);
-        _dialoguePaper.AddChild(_transcript);
+        _readingMargins = new MarginContainer { MouseFilter = MouseFilterEnum.Pass };
+        _readingMargins.AddChild(_transcript);
+        _dialoguePaper.AddChild(_readingMargins);
         column.AddChild(_dialoguePaper);
     }
 
@@ -88,6 +91,21 @@ public partial class NextWorkbench
         };
         _inlinePlaceStrip.AddChild(_inlinePlaceArtwork);
         _inlinePlaceArtwork.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        if (MediaEnabled)
+        {
+            // A legacy input surface owns the stage. Show art in the reading rail
+            // rather than obscuring the native controls or stealing their focus.
+            _inlineTargetArt = new TextureRect
+            {
+                Name = "InlineTargetArt", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered
+            };
+            _inlinePlaceStrip.AddChild(_inlineTargetArt);
+            _inlineTargetArt.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _inlineTargetArt.AnchorLeft = .55f;
+            _inlineTargetArt.OffsetLeft = 0;
+        }
         if (_previewOriginalW1Portrait)
         {
             _inlineSpeakingPortrait = new NextPortraitStage
@@ -203,6 +221,24 @@ public partial class NextWorkbench
         PresentArtFirstSpeaker();
         var shown = _shown;
         var latest = EraTW.Next.GEmuera.NextBridge.Latest;
+        if (_inlineTargetArt is not null)
+        {
+            bool current = shown is { Ended: false, RequestId: >= 0 } && latest is not null &&
+                latest.SessionId == shown.SessionId && latest.ContentEpoch == shown.ContentEpoch &&
+                latest.RequestId == shown.RequestId;
+            bool narrow = _sceneLayout.Vertical;
+            bool display = current && _surfaceMode == SurfaceMode.InlineNative &&
+                _modern.Size.Y >= (narrow ? 510 : 400) && _mediaBackground?.Texture is not null;
+            _inlinePlaceArtwork.Texture = display ? _mediaBackground!.Texture : null;
+            _inlineTargetArt.Texture = display ? _mediaPortrait?.Texture : null;
+            _inlineTargetArt.Visible = _inlineTargetArt.Texture is not null;
+            _inlinePlaceTitle.Text = display ? MediaSceneLabel : "";
+            float height = narrow ? 72 : Mathf.Clamp(_modern.Size.Y * .34f, 116, 248);
+            var desired = new Vector2(0, height);
+            if (_inlinePlaceStrip.CustomMinimumSize != desired) _inlinePlaceStrip.CustomMinimumSize = desired;
+            _inlinePlaceStrip.Visible = display;
+            return;
+        }
         var title = shown?.Region?.Current?.Name?.Trim();
         // This decorative strip shares the decoder's already validated image.
         // Never hold onto an old place across a redraw, transit, or restart.

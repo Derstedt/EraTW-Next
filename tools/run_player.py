@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run the real native Godot host, not the synthetic diagnostic app.
+"""Launch the pinned native Godot host, or the explicitly requested synthetic demo.
 
 Pass a dedicated checkout of the pinned gEmuera source and a trusted game
 directory. No private content is downloaded or uploaded by this command.
@@ -55,6 +55,9 @@ def main() -> int:
     parser.add_argument("--n01-pack", type=Path, help="Opt in to a compiled native pack. Requires a CSV-only --game.")
     parser.add_argument("--n01-save-root", type=Path, help="Dedicated N01 store (default: .local/n01-saves).")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
+    parser.add_argument("--fixture-checkpoints", action="store_true", help="Enable verified original fixture checkpoints only.")
+    parser.add_argument("--content-checkpoints", action="store_true",
+                        help="Enable wait checkpoints for an isolated, eagerly loaded --game copy.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--background-map", type=Path, help="Opt-in local backdrop JSON; uses existing observation profile.")
@@ -98,6 +101,12 @@ def main() -> int:
     dotnet = shutil.which("dotnet")
     if godot is None or dotnet is None:
         parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
+    if args.demo:
+        project = ROOT / "apps" / "player"
+        subprocess.run([dotnet, "build", "EraTW.Next.Player.csproj", "-c", "Debug"], cwd=project, check=True)
+        subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
+                       cwd=project, check=True)
+        return subprocess.call([godot, "--path", str(project)], cwd=project)
     project = args.upstream.resolve(strict=True)
     if args.game is not None:
         game = args.game.resolve(strict=True)

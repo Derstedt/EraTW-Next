@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -94,6 +95,21 @@ class NativeClientTests(unittest.TestCase):
         self.assertEqual({"ok":True,"frame":None},json.loads(result.stdout))
         self.assertFalse(errors)
         self.assertEqual("observe",received[0]["operation"])
+
+
+    def test_cli_uses_utf8_regardless_of_console_encoding(self):
+        value = "\u65e9\u5b89\U0001f642"
+        reply = {"ok": True, "queued": True, "detail": value}
+        thread, received, errors = self.serve((json.dumps(reply, ensure_ascii=False) + "\n").encode())
+        request = {"operation": "choose", "context": "observed", "value": value}
+        result = subprocess.run([sys.executable, "-m", "tools.native_client", "--endpoint", str(self.path)],
+                                input=json.dumps(request, ensure_ascii=False).encode(), capture_output=True,
+                                env={**os.environ, "PYTHONIOENCODING": "ascii"}, timeout=10)
+        thread.join(5)
+        self.assertFalse(errors)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([{"token": "a" * 64, **request}], received)
+        self.assertEqual(reply, json.loads(result.stdout.decode("utf-8")))
 
 
 class NativeMcpTests(unittest.TestCase):

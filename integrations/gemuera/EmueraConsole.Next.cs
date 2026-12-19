@@ -17,6 +17,31 @@ internal sealed partial class EmueraConsole
     internal bool NextAccepts(long request) =>
         IsWaitInputState && inputReq is not null && inputReq.ID == request;
 
+    // Called on the VM owner. The saved interval is relative, never the old
+    // process deadline. An expired or superseded timer cannot yield a checkpoint.
+    internal GameProc.NativeWaitRequest? NextCaptureCheckpointWait(uint now)
+    {
+        var request = inputReq;
+        if (!IsWaitInputState || request is null) return null;
+        var saved = GameProc.NativeWaitRequest.Capture(request);
+        if (request.Timelimit <= 0 || need_settimer) return saved;
+        if (isTimeout || wait_timeout || timerID != request.ID || timer is not { Enabled: true }) return null;
+        long remaining = timer_endTime - timer_startTime - unchecked(now - (uint)timer_startTime);
+        return remaining > 0 ? saved with { Timelimit = remaining } : null;
+    }
+
+    // Only during VM-owner commit, after restoring the display and retiring the
+    // old mailbox. WaitInput would consume a pending SEQUENCEINPUT and redraw.
+    internal void NextInstallCheckpointWait(GameProc.InputRequest restored)
+    {
+        if (timer is not null) stopTimer();
+        timerID = -1;
+        isTimeout = wait_timeout = false;
+        inputReq = restored;
+        state = restored.NoFocus ? ConsoleState.WaitInputNoFocus : ConsoleState.WaitInput;
+        need_settimer = restored.Timelimit > 0;
+    }
+
     // Hooks capture values only. Journal append cannot call Godot or wait for a
     // consumer, including when deleteLine is nested under addDisplayLine's lock.
     private void NextRecord(string kind, string text = "", int count = 0, ImmutableArray<KojoSpan>? spans = null,
@@ -108,7 +133,8 @@ internal sealed partial class EmueraConsole
         if (continuations is not null)
             foreach (var piece in continuations.Values)
                 choices[piece.Index] = choices[piece.Index] with { Label = piece.Label.ToString() };
-        var code = GlobalStatic.Process?.State?.CurrentLine;
+        var process = GlobalStatic.Process?.State;
+        var code = process?.CurrentLine;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
@@ -117,6 +143,9 @@ internal sealed partial class EmueraConsole
             World: NativeObservation.Capture())
         {
             ButtonGeneration = LastButtonGeneration,
+            AtBuiltInTitle = process?.SystemState == GameProc.SystemStateCode.Openning &&
+                identity.RequestId >= 0 && InputType == GameProc.InputType.IntValue,
+            WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null,
             AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
         };
     }

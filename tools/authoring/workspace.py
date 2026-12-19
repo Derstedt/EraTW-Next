@@ -278,12 +278,12 @@ class Workspace:
             # complete temporary archive, not the read-only source document.
             with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
+                # Bind the receipt to our archive, not a later replacement at the destination.
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
             try:
                 publish_new(temporary, destination)
             except FileExistsError as error:
                 raise AuthoringError("exists", "Export destination appeared during publication.") from error
         finally:
             temporary.unlink(missing_ok=True)
-        with destination.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return {"path": str(destination), "sha256": digest}

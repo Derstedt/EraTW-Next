@@ -28,8 +28,14 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    public bool AtBuiltInTitle { get; init; }
+    public long LoadEpoch { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NativeCallSite[]? WaitCallPath { get; init; }
+    public int? LastLoadedSlot { get; init; }
 }
 internal sealed record NativeSource(string File, int Line, string Function);
+internal sealed record NativeCallSite(NativeSource Callee, NativeSource? ReturnSite);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
     NativeSource? Source = null, NativeFrame? State = null)

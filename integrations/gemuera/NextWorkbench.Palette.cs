@@ -336,6 +336,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
+        if (MediaPanelOpen) return;
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
         if (!EditingPalette)
         {

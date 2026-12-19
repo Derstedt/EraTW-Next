@@ -882,7 +882,11 @@ namespace MinorShift.Emuera.GameProc
                 Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
                         && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
                 using var file = new FileStream(PackPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                Require(file.Length is > 0 and <= 134217728, "packet size");
+                const long ordinaryPackLimit = 128L * 1024 * 1024;
+                bool large = file.Length > ordinaryPackLimit;
+                bool allowLarge = Environment.Is64BitProcess &&
+                    Environment.GetEnvironmentVariable("ERATW_N01_LOCAL_LARGE_PACK") == "384";
+                Require(file.Length > 0 && (!large || allowLarge && file.Length <= 384L * 1024 * 1024), "packet size");
                 var bytes = new byte[(int)file.Length];
                 file.ReadExactly(bytes);
                 Require(file.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(PackHash)), "digest");
@@ -890,6 +894,7 @@ namespace MinorShift.Emuera.GameProc
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 bool hasOrder = root.TryGetProperty("engineOrder", out J orderRoot);
+                Require(!large || hasOrder, "large packet requires explicit engine order");
                 if (hasOrder)
                     Fields(root, "format", "compiler", "ir", "sources", "units", "shared", "engineOrder");
                 else

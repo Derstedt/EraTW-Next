@@ -135,6 +135,8 @@ internal static partial class NativeRegion
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 64 } &&
         (char.IsLetter(value[0]) || value[0] == '_') && value.All(c => char.IsLetterOrDigit(c) || c == '_');
 
+    internal static void ResetAfterLoad() => Clear();
+
     private static void Clear()
     {
         ++_generation;

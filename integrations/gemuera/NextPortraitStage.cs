@@ -14,13 +14,13 @@ namespace EraTW.Next.GEmuera;
 public partial class NextPortraitStage : Control
 {
     private const string Folder = "res://Next/w1-original-portrait/";
-    private static readonly string[] LayerOrder = ["coat", "head", "scarf"];
+    private static readonly string[] OriginalLayerOrder = ["coat", "head", "scarf"];
     internal sealed record SpriteFrame(Texture2D Texture, Rect2 Bounds, int DurationMs);
     internal sealed record VerifiedPortrait(Rect2 Bounds, SpriteFrame[][] Layers, int[][] Durations);
 
     // One lazy package per workbench. Views share verified, read-only frame
     // data and textures, never their playback or visibility state.
-    internal sealed class OriginalAssets
+    internal sealed class OriginalAssets(string? packagePath = null, string[]? layerOrder = null)
     {
         private bool _attempted;
         private VerifiedPortrait? _portrait;
@@ -29,9 +29,9 @@ public partial class NextPortraitStage : Control
         {
             if (_attempted) return _portrait;
             _attempted = true;
-            try { _portrait = LoadPackage(); }
+            try { _portrait = LoadPackage(packagePath, layerOrder ?? OriginalLayerOrder); }
             catch (Exception error) when (error is InvalidDataException or JsonException or IOException or
-                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or UnauthorizedAccessException or ArgumentException)
             {
                 // Missing or corrupt exported layers restore the landscape.
             }
@@ -89,8 +89,17 @@ public partial class NextPortraitStage : Control
         return playing;
     }
 
-    private static byte[] ReadAsset(string name, ulong maximum)
+    private static byte[] ReadAsset(string? directory, string name, ulong maximum)
     {
+        if (directory is not null)
+        {
+            using var stream = new FileStream(Path.Combine(directory, name), FileMode.Open, System.IO.FileAccess.Read);
+            if (stream.Length <= 0 || (ulong)stream.Length > maximum)
+                throw new InvalidDataException("Missing or oversized portrait export.");
+            var bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
         using var file = GodotFile.Open(Folder + name, GodotFile.ModeFlags.Read);
         if (file is null || file.GetLength() is 0 || file.GetLength() > maximum)
             throw new InvalidDataException("Missing or oversized portrait export.");
@@ -106,9 +115,10 @@ public partial class NextPortraitStage : Control
         return new(x, y);
     }
 
-    private static VerifiedPortrait LoadPackage()
+    private static VerifiedPortrait LoadPackage(string? path, string[] layerOrder)
     {
-        using var manifest = JsonDocument.Parse(ReadAsset("sprites.json", 256 * 1024));
+        string? directory = path is null ? null : Path.GetDirectoryName(Path.GetFullPath(path));
+        using var manifest = JsonDocument.Parse(ReadAsset(directory, path is null ? "sprites.json" : Path.GetFileName(path), 256 * 1024));
         var root = manifest.RootElement;
         if (root.GetProperty("format").GetString() != "eratw-local-sprites-experimental-1")
             throw new InvalidDataException("Unsupported sprite export.");
@@ -116,7 +126,7 @@ public partial class NextPortraitStage : Control
         var textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
         var result = new List<SpriteFrame[]>();
         Rect2? bounds = null;
-        foreach (var alias in LayerOrder)
+        foreach (var alias in layerOrder)
         {
             var definition = sprites.GetProperty(alias);
             bool animated = definition.GetProperty("animated").GetBoolean();
@@ -132,7 +142,7 @@ public partial class NextPortraitStage : Control
                     throw new InvalidDataException("Unexpected exported sprite basename.");
                 if (!textures.TryGetValue(file, out var texture))
                 {
-                    var bytes = ReadAsset(file, 2 * 1024 * 1024);
+                    var bytes = ReadAsset(directory, file, 2 * 1024 * 1024);
                     if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), hash, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Portrait slice digest mismatch.");
                     using var image = new Image();

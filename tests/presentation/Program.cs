@@ -16,6 +16,8 @@ void Throws<T>(Action action) where T : Exception
 }
 void Test(string name, Action action)
 {
+    if (args.Any(arg => arg.StartsWith("--only=", StringComparison.Ordinal)) &&
+        !args.Contains("--only=" + name, StringComparer.Ordinal)) return;
     action(); passed++; Console.WriteLine("PASS " + name);
 }
 PresentationJournal New() => new(Path.Combine(root, Guid.NewGuid() + ".etnlog"), Guid.NewGuid());
@@ -23,6 +25,137 @@ try
 {
     NativeFrame ChoiceFrame() => new(Guid.NewGuid(), 1, 2, "IntValue", 80, "WaitInput",
         ["Choose a path"], [new NativeChoice("East", "10")], false, "MAP.ERB", 8, "MAP");
+    Test("observed_status_never_carries_unavailable_or_terminal_values", () =>
+    {
+        var f = ChoiceFrame() with { World = new NativeWorld(5, [
+            new NativeWatchedValue("area", "A", [0], true, 42L, null),
+            new NativeWatchedValue("room", "R", [0], false, 12L, "stale"),
+            new NativeWatchedValue("target", "TARGET", [0], true, -1L, null),
+            new NativeWatchedValue("private", "FLAG", [0], true, 123L, null)
+        ]) };
+        Check(NativeStatus.Describe(f) == "\u533a\u57df 42", "An unavailable, unset or private field leaked.");
+        var read = JsonSerializer.Deserialize<NativeFrame>(JsonSerializer.Serialize(f))!;
+        Check(NativeStatus.ReadNumber(read, "area") == 42 && NativeStatus.ReadNumber(read, "room") is null,
+            "Journal roundtrip lost a numeric observation or promoted an unavailable value.");
+        var withTarget = f with { World = new NativeWorld(null, [new("target", "TARGET", [0], true, 7L, null)]) };
+        var target = JsonSerializer.Deserialize<NativeFrame>(JsonSerializer.Serialize(withTarget))!;
+        Check(NativeStatus.ReadNumber(target, "target") == 7 &&
+            NativeStatus.ReadNumber(target with { Error = "terminated" }, "target") is null, "Portrait target was not exact.");
+        Check(NativeStatus.Describe(f with { Ended = true }) == "", "Ended status was displayed.");
+        Check(NativeStatus.Describe(f with { World = null }) == "", "Missing world was displayed.");
+    });
+    Test("local_route_matches_only_exact_observed_native_option", () =>
+    {
+        var frame = ChoiceFrame() with { World = new NativeWorld(null, [
+            new("area", "A", [0], true, 2L, null), new("room", "R", [0], true, 4L, null)
+        ]) };
+        var choice = frame.Choices[0];
+        var route = new LocalRoute(2, 4, frame.SourceFile, frame.SourceLine, frame.FunctionName,
+            choice.Value, choice.Label, 3, 4);
+        string file = Path.Combine(root, "routes.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(new[] { route }));
+        var routes = LocalRoutes.Load(file);
+        Check(routes.Match(frame, choice) == route, "An exact native exit was not labelled.");
+        var wrongArea = frame with { World = new NativeWorld(null, [
+            new("area", "A", [0], true, 9L, null), new("room", "R", [0], true, 4L, null)
+        ]) };
+        Check(routes.Match(wrongArea, choice) is null, "Same room number elsewhere matched.");
+        var reused = choice with { Label = "Inspect" };
+        Check(routes.Match(frame with { Choices = [reused] }, reused) is null,
+            "An input value reused by another branch inherited the destination.");
+        Check(routes.Match(frame with { Choices = [choice, new NativeChoice("Other", choice.Value)] }, choice) is null,
+            "An ambiguous native input was relabelled as a route.");
+    });
+    Test("native_save_restore_changes_identity_even_for_identical_visible_wait", () =>
+    {
+        var before = ChoiceFrame();
+        before = before with { DecisionId = NativeDecision.Fingerprint(before) };
+        var authority = new NativeInputAuthority();
+        var permit = authority.Grant(before, before.DecisionId!, "player")!;
+        Check(authority.Submit(before, permit.Id) is not null, "Old wait did not acquire its one permit.");
+        var after = before with { LoadEpoch = 1, LastLoadedSlot = 2 };
+        after = after with { DecisionId = NativeDecision.Fingerprint(after) };
+        Check(!NativeDecision.KeepsChoicePage(before, after) &&
+              !NativeDecision.Allows(after, before.DecisionId!, "10") &&
+              !authority.BeginConsume(after, permit.Id, permit.Epoch),
+            "A visually identical restored wait inherited pre-load permission.");
+        Check(NativeDecision.Allows(after, after.DecisionId!, "10") &&
+              NativeStatus.Describe(after).Contains("\u5df2\u8bfb\u6863 2"),
+            "The restored native wait did not accept a fresh decision or report the native slot.");
+    });
+    Test("manual_checkpoint_keeps_the_last_successfully_displaced_version", () =>
+    {
+        string folder = Path.Combine(root, "manual-with-backup");
+        var store = new WaitCheckpointStore(folder);
+        var older = new CheckpointNode(Guid.NewGuid(), 1, "content-r1", "old");
+        var later = older with { Ordinal = 2, Continuation = "later" };
+        var newest = later with { Ordinal = 3, Continuation = "newest" };
+        store.SaveManual(0, older, [1]);
+        store.SaveManual(0, later, [2]);
+        store.SaveManual(0, newest, [3]);
+        store.SaveAutomatic(older, () => [1]);
+        var reopened = new WaitCheckpointStore(folder);
+        Check(reopened.Read(0, "content-r1").Node == newest &&
+            reopened.ReadPreviousManual(0, "content-r1").Node == later,
+            "Backup was not the immediately preceding successful manual state.");
+        Throws<ArgumentException>(() => store.SaveManual(0, older, []));
+        Check(reopened.ReadPreviousManual(0, "content-r1").Payload.SequenceEqual(new byte[] { 2 }) &&
+            reopened.Read(null, "content-r1").Node == older,
+            "A failed replacement or automatic save affected manual history.");
+    });
+    Test("wait_checkpoint_keeps_auto_and_manual_independent", () =>
+    {
+        string folder = Path.Combine(root, "checkpoint-slots");
+        var store = new WaitCheckpointStore(folder);
+        var first = new CheckpointNode(Guid.NewGuid(), 1, "content-r1", "first-choice");
+        var second = first with { Ordinal = 2, Continuation = "second-choice" };
+        Check(store.SaveAutomatic(first, () => [1]), "First waiting node was not saved.");
+        Check(!store.SaveAutomatic(first, () => throw new Exception("Redraw captured again.")),
+            "A redraw replaced the rolling save.");
+        store.SaveManual(0, first, [1]);
+        Check(store.SaveAutomatic(second, () => [2]), "A distinct node did not roll the automatic slot.");
+        var reopened = new WaitCheckpointStore(folder);
+        Check(reopened.Read(null, "content-r1").Node == second &&
+            reopened.Read(null, "content-r1").Payload.SequenceEqual(new byte[] { 2 }) &&
+            reopened.Read(0, "content-r1").Node == first, "Automatic save overwrote the free slot.");
+        Throws<InvalidDataException>(() => reopened.Read(0, "content-r2"));
+        Throws<IOException>(() => store.SaveAutomatic(second with { Ordinal = 3 },
+            () => throw new IOException("VM snapshot failed.")));
+        Check(reopened.Read(null, "content-r1").Node == second, "A failed capture erased the last valid save.");
+    });
+    Test("native_status_location_transition", () =>
+    {
+        NativeWorld Place(long area) => new(null, [
+            new("area", "A", [0], true, area, null),
+            new("room", "R", [0], true, 4L, null)
+        ]);
+        var wait = ChoiceFrame() with { World = Place(20) };
+        var receipt = new NativeInputReceipt(wait.SessionId, 1, 0, "handled", wait.Revision)
+        {
+            Before = Place(10), After = wait.World, FollowingRequestId = wait.RequestId,
+            Progress = "next-wait"
+        };
+        var observed = wait with { Receipt = receipt };
+        Check(NativeStatus.Describe(observed).Contains("10/4 \u2192 20/4"),
+            "A different area with the same room number was lost.");
+        Check(!NativeStatus.Describe(observed with { Revision = wait.Revision + 1 }).Contains("\u2192"),
+            "An old receipt leaked into a newer observation.");
+        Check(!NativeStatus.Describe(observed with { Receipt = receipt with { Progress = "same-wait" } })
+            .Contains("\u2192"), "An unfinished native wait was counted as movement.");
+    });
+    Test("choice_page_follows_decision_not_request", () =>
+    {
+        NativeFrame WithId(NativeFrame frame) => frame with { DecisionId = NativeDecision.Fingerprint(frame) };
+        var first = WithId(ChoiceFrame());
+        Check(NativeDecision.KeepsChoicePage(first, WithId(first with { RequestId = 100, Revision = 20 })),
+            "Transport refresh forced page one.");
+        Check(!NativeDecision.KeepsChoicePage(first, WithId(first with { Choices = [new NativeChoice("West", "20")] })),
+            "Changed choices kept an old page.");
+        Check(!NativeDecision.KeepsChoicePage(first, WithId(first with { SessionId = Guid.NewGuid() })),
+            "New session inherited choice page.");
+        Check(!NativeDecision.KeepsChoicePage(first, first with { Ended = true }), "Terminal frame kept a page.");
+        Check(!NativeDecision.KeepsChoicePage(null, first), "First frame inherited choice page.");
+    });
     Test("decision_refresh_excludes_transport_identity_only", () =>
     {
         var first = ChoiceFrame();
@@ -121,6 +254,23 @@ try
         Check(!NativeInputRoles.IsCurrent(frame), "Source replacement retained authority.");
         NativeInputRoles.Configure(null, game);
         Check(NativeInputRoles.Capture(frame).Kind == "player", "Optional profile could not be disabled.");
+    });
+
+    Test("local_backdrop_uses_observed_key_and_exact_export_bytes", () =>
+    {
+        byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+4/foAAAAASUVORK5CYII=");
+        string name = "bg-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png)).ToLowerInvariant() + ".png";
+        string export = Path.Combine(root, name);
+        File.WriteAllBytes(export, png);
+        string json = Path.Combine(root, "background-map.json");
+        File.WriteAllText(json, JsonSerializer.Serialize(new { observation = "room", scenes = new Dictionary<string, string> { ["7"] = name } }));
+        var profile = LocalBackdrop.Load(json);
+        var atRoom = ChoiceFrame() with { World = new(null, [new("room", "ROOM", [0], true, 7L, null)]) };
+        Check(profile.Select(atRoom) == name && profile.Read(name).SequenceEqual(png), "Export did not bind to the observed room.");
+        Check(profile.Select(atRoom with { Ended = true }) is null && profile.Select(atRoom with { World = null }) is null,
+            "A stale or unknown place displayed its backdrop.");
+        File.WriteAllBytes(export, png.Concat(new byte[] { 0 }).ToArray());
+        Throws<InvalidDataException>(() => profile.Read(name));
     });
     Test("legacy_paths_exact_case_and_missing_are_observable", () =>
     {

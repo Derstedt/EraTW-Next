@@ -16,10 +16,16 @@ import zlib
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
+DISPLAY_LINE = "Scripts/Emuera/GameView/ConsoleDisplayLine.cs"
+DISPLAY_BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
+DISPLAY_IMAGE = "Scripts/Emuera/GameView/ConsoleImagePart.cs"
+DISPLAY_SHAPE = "Scripts/Emuera/GameView/ConsoleShapePart.cs"
+DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
+SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
 UTILS = "Scripts/uEmuera/Utils.cs"
 READER = "Scripts/Emuera/Sub/EraStreamReader.cs"
 STATE = "Scripts/Emuera/GameProc/Process.State.cs"
@@ -29,6 +35,7 @@ SCRIPT = "Scripts/Emuera/GameProc/Process.ScriptProc.cs"
 BUFFER = "Scripts/Emuera/GameView/PrintStringBuffer.cs"
 PART = "Scripts/Emuera/GameView/AConsoleDisplayPart.cs"
 STYLED = "Scripts/Emuera/GameView/ConsoleStyledString.cs"
+CONTEXT = "Scripts/Emuera/GameProc/ExecutionContext.cs"
 MANIFEST = ".next-overlay.json"
 
 
@@ -59,19 +66,31 @@ def patch_thread(text: str) -> str:
         try { EraTW.Next.GEmuera.NextBridge.Begin(); WorkCore(); }
         catch (System.Exception error) when (EraTW.Next.GEmuera.NextBridge.Enabled)
         { nextError = error; }
-        finally { EraTW.Next.GEmuera.NextBridge.End(nextError); }
+        finally
+        {
+            try { EraTW.Next.GEmuera.NextBridge.End(nextError); }
+            finally { NextFinishCheckpoint(false); }
+        }
 \t}
 
     void WorkCore()
 \t{""")
+    start = "MinorShift.Emuera.Program.Main(new string[0] { });"
+    text = replace_once(text, start, "var nextFixtureInputs = NextCheckFixtureBeforeStart(effectiveDebug);\n\t\t"
+        + start + "\n        NextCheckFixtureAfterStart(nextFixtureInputs);")
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +
-        "\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+    marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
+    text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
-    text = replace_once(text, marker, marker + "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
+    text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
+        "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
+    marker = "inputEvent.Reset();\n\t\t\t\tnextInput = TakePendingInput();\n\t\t\t\tif (nextInput != null)\n\t\t\t\t\tbreak;"
+    text = replace_once(text, marker, marker + "\n                NextServiceCheckpoint(console);")
     # Publish the resulting revision while the old envelope still owns the
     # mailbox. Releasing first permits a late duplicate of the old frame.
     text = replace_once(text, "void CompletePendingInput(PendingInput completedInput)",
@@ -247,6 +266,43 @@ def patch_kojo_styled(text: str) -> str:
         "ret.XsubPixel = this.XsubPixel;\n            NextSplit(ret, index);")
 
 
+def patch_call_trace(text: str) -> str:
+    text = replace_once(text, "functionList.Add(call);",
+        "functionList.Add(call);"
+        "\n            EraTW.Next.GEmuera.NativeCallTrace.Record(call, false, functionList.Count);")
+    text = replace_once(text, "TryFinalizeEraFlGMapLoad(called);",
+        ""
+        "EraTW.Next.GEmuera.NativeCallTrace.Record(called, true, functionList.Count);\n\t\t\tTryFinalizeEraFlGMapLoad(called);")
+    text = replace_once(text, "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));",
+        "PushContext(new ExecutionContext(called.CurrentLabel, CurrentContext));\n"
+        "                    EraTW.Next.GEmuera.NativeCallTrace.Record(called, false, functionList.Count);")
+    text = replace_once(text, "currentLine = functionList[functionList.Count - 1].ReturnAddress;",
+        ""
+        "EraTW.Next.GEmuera.NativeCallTrace.Record(functionList[functionList.Count - 1], true, functionList.Count);\n"
+        "            currentLine = functionList[functionList.Count - 1].ReturnAddress;")
+
+
+    return replace_once(text, "public LogicalLine ErrorLine", """// Diagnostic only: no locals, references, stack reconstruction or save writes.
+        internal EraTW.Next.GEmuera.NativeCallSite[] CaptureNextWaitCallPath()
+        {
+            var result = new EraTW.Next.GEmuera.NativeCallSite[functionList.Count];
+            for (int i = 0; i < functionList.Count; i++)
+            {
+                var call = functionList[i];
+                var label = call.CurrentLabel;
+                var ret = call.ReturnAddress;
+                result[i] = new EraTW.Next.GEmuera.NativeCallSite(
+                    new EraTW.Next.GEmuera.NativeSource(label?.Position?.Filename ?? "",
+                        label?.Position?.LineNo ?? 0, label?.LabelName ?? ""),
+                    ret == null ? null : new EraTW.Next.GEmuera.NativeSource(ret.Position?.Filename ?? "",
+                        ret.Position?.LineNo ?? 0, ret.ParentLabelLine?.LabelName ?? ""));
+            }
+            return result;
+        }
+
+        public LogicalLine ErrorLine""")
+
+
 def fixture_image() -> bytes:
     """Original 2x2 RGBA probe, generated in the private composed checkout."""
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -331,7 +387,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, *N01_PATHS)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -347,11 +403,20 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == STYLED:
             text = patch_kojo_styled(text)
         elif path == STATE:
+            text = patch_call_trace(text)
             text = patch_region_state(text)
         elif path == CALLED:
             text = replace_once(text, "internal sealed class CalledFunction", "internal sealed partial class CalledFunction")
         elif path == BUTTON:
+            text = replace_once(text, "internal sealed class ConsoleButtonString",
+                                "internal sealed partial class ConsoleButtonString")
             text = patch_region_button(patch_button(text))
+        elif path == CONTEXT:
+            text = replace_once(text, "internal sealed class ExecutionContext",
+                                "internal sealed partial class ExecutionContext")
+        elif path == DISPLAY_LINE:
+            text = replace_once(text, "internal sealed class ConsoleDisplayLine",
+                                "internal sealed partial class ConsoleDisplayLine")
         elif path == THREAD:
             text = patch_thread(text)
         elif path == PRINT:
@@ -360,10 +425,22 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_surface(text)
         elif path == CONTENT:
             text = patch_content(text)
+        elif path == SAVE:
+            text = replace_once(text, "internal sealed class VariableEvaluator",
+                                "internal sealed partial class VariableEvaluator")
+            anchor = "\t\t\treturn true;\n\t\t}\n\n\t\tpublic void DelData(int dataIndex)"
+            text = replace_once(text, anchor, "\t\t\tEraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);\n" + anchor)
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:
             text = patch_utils(text)
+        elif path == DISPLAY_IMAGE:
+            text = replace_once(text, "class ConsoleImagePart :", "partial class ConsoleImagePart :")
+        elif path == DISPLAY_SHAPE:
+            text = replace_once(text, "abstract class ConsoleShapePart :", "abstract partial class ConsoleShapePart :")
+            text = replace_once(text, "sealed class ConsoleRectangleShapePart :", "sealed partial class ConsoleRectangleShapePart :")
+        elif path == DISPLAY_BOX:
+            text = replace_once(text, "sealed class ConsoleDivPart :", "sealed partial class ConsoleDivPart :")
         elif path == READER:
             text = patch_n01(path, text)
             text = replace_once(text,

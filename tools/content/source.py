@@ -30,7 +30,11 @@ class Bundle:
         if self.location.is_dir():
             self.workspace = Workspace(self.location)
             members = []
-            for folder, dirs, files in os.walk(self.location, followlinks=False):
+            # Never publish an unreadable subtree as a set of deletions.
+            def fail_scan(error):
+                raise error
+
+            for folder, dirs, files in os.walk(self.location, onerror=fail_scan, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if d not in {".git", ".eratw-next"}
                                  and (Path(folder) != self.location or d.casefold() in {"erb", "csv", "resources", "lang"}))
                 for name in [*dirs, *files]:

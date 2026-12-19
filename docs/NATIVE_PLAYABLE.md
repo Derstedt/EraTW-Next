@@ -136,3 +136,13 @@ python tools/ci/native_control.py .local/gemuera
 第二条启动独立 MCP 进程和真实原生宿主，验证 80ms 重绘、450ms 延迟选择、重复/过期拒绝、
 状态恢复和正常关闭。通过后必须有唯一完整退出记录及进程 0 退出；失败清理不计通过。
 公共 CI 只使用原创场景；真实游戏未上传 CI，两个证据范围不得互相替代。
+
+## 私有地图与演出配置
+
+- `--route-map 路径` 需要 `--watch` 提供原生观测键 `area`、`room`。映射是 JSON 数组，每项含 `Area`、`Room`、`SourceFile`、`SourceLine`、`Function`、`Value`、`Label`、`ToArea`、`ToRoom`。按实际 `observe` 返回的源文件拼写、原生等待位置和选项值填写。它只标注本来就有的唯一按钮；费用、拒绝、相遇和到达由原 VM 决定。
+- `--stage-score 路径` 读取本地 JSON：`Lines` 逐项提供 `Source`（`File`、`Line`、`Function`）及 `Text`；`Wait` 同样填写实际输入等待的位置（`File`、`Line`、`Function`）；`Cues` 的 `Line` 是上述行的 1 起始序号，另需 `Track`、`StartMs`、`DurationMs`。字幕用 `Subtitle`；`Music`、`Ambience`、`Effect`、`Voice` 可引用同目录的本地 `.ogg`。源行与文字不匹配、等待已推进或没有音频设备，不应阻塞原生输入；回看只显示字幕，不重放游戏或默认播放声音。
+- 原生成功加载后，观测帧的 `LoadEpoch` 变化并报告 `LastLoadedSlot`；旧意图不得恢复。它不证明 W2 真实分支对照通过，也不声称传统存档能够直接恢复到任意等待点。
+
+W2 本机离线核对：将存档时、同分支推进后、实际读档后的三个原生 `observe` JSON 留在私人目录。运行 `python -m tools.compat.w2_restore saved.json later.json restored.json --slot 2 --field day --field time`；字段按本地观察配置选择。这只核对已声明字段、实际读档代次和等待位置，不验证未观察状态或兼容性；命令本身不会启动游戏。
+
+演出谱的 `Pose` 可使用同目录 PNG 作为临时姿态层。等待推进或动作素材缺失时隐藏；它不会替换工作台的常驻角色资产，也不会从该图片推断剧情或镜头规则。
