@@ -1026,7 +1026,9 @@ internal sealed partial class ErbLoader
         string op = Text(value.GetProperty("operator"));
         bool nativeUpdate = orderedWriters != null && (op is "+=" or "-=" or "&=")
             && !target.GetProperty("bank").ValueEquals("EXP") && !target.GetProperty("bank").ValueEquals("STAIN");
-        var dest = Slot(target, true, plainSet: op == "=", nativeUpdate: nativeUpdate);
+        bool ablKeywordAdd = nativeUpdate && op is ("+=" or "-=")
+            && source.ValueKind == JsonValueKind.Number && source.TryGetInt64(out long deltaValue) && deltaValue >= 0;
+        var dest = Slot(target, true, plainSet: op == "=", nativeUpdate: nativeUpdate, ablKeywordAdd: ablKeywordAdd);
         var rhs = orderedWriters != null ? (op == "=" ? OrderedInteger(source) : Integer(source))
             : op == "+=" && dest.Identifier.Code == VariableCode.MONEY
                 && target.GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first && first.GetInt32() == 0
