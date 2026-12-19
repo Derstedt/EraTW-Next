@@ -2772,7 +2772,7 @@ internal sealed partial class ErbLoader
                 }
                 case "sprite-dispose":
                 {
-                    var name = Operand(v);
+                    var name = Operand(v.ValueKind == JsonValueKind.Array ? Items(v, 1, 1)[0] : v);
                     Require(name.IsString, "sprite dispose argument");
                     Emit("SPRITEDISPOSE", MethodInstruction("SPRITEDISPOSE",
                         new[] { name }, EraType.Integer)); break;
