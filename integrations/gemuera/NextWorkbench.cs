@@ -96,7 +96,11 @@ public partial class NextWorkbench : Control
         var regionArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(regionPrefix, StringComparison.Ordinal));
         NativeRegion.Configure(regionArg?[regionPrefix.Length..], _gameRoot);
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
-        if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
+        const string n01CheckpointPrefix = "--next-n01-checkpoint-root=";
+        if (!_test && explicitGameRoot && OS.GetCmdlineUserArgs().FirstOrDefault(
+                arg => arg.StartsWith(n01CheckpointPrefix, StringComparison.Ordinal)) is { } n01CheckpointArg)
+            EmueraThread.instance.NextConfigureN01Checkpoints(_gameRoot, n01CheckpointArg[n01CheckpointPrefix.Length..]);
+        else if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
             EmueraThread.instance.NextConfigureFixtureCheckpoints(
                 ProjectSettings.GlobalizePath("res://"), _gameRoot,
                 ProjectSettings.GlobalizePath("user://next/original-fixture-checkpoints"));
@@ -185,7 +189,7 @@ public partial class NextWorkbench : Control
                         catch (Exception failure) { completion.SetException(failure); }
                     })).CallDeferred();
                     return completion.Task;
-                });
+                }, OS.GetCmdlineUserArgs().Contains("--next-trial-acceptance") ? RunTrialAcceptance : null);
         }
         catch (Exception failure) when (failure is IOException or ArgumentException or System.Net.Sockets.SocketException)
         {

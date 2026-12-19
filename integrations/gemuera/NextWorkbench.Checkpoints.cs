@@ -59,7 +59,7 @@ public partial class NextWorkbench
                     : "未保存：当前等待不可保存，或档案无法写入。");
             _checkpointAction = null;
         }
-        _checkpoints.Visible = !_legacy && EmueraThread.instance.NextHasCheckpointProfile;
+        _checkpoints.Visible = _surfaceMode != SurfaceMode.FullNative && EmueraThread.instance.NextHasCheckpointProfile;
         bool usable = _checkpoints.Visible && !_transitioning && !_closing && _presentationFailure is null &&
             _shown is { RequestId: >= 0, Ended: false } && _playerCanSubmit;
         _checkpoints.Disabled = !usable;

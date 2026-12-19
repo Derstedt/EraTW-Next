@@ -23,6 +23,7 @@ internal sealed class NativeControl : IDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stop = new();
     private readonly Func<string, Task<bool>> _lifecycle;
+    private readonly Func<JsonElement, Task<object>>? _trialAcceptance;
     private readonly string _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly string _endpointFile;
     private readonly Task _loop;
@@ -30,12 +31,14 @@ internal sealed class NativeControl : IDisposable
     private Exception? _failure;
     public Exception? Failure => Volatile.Read(ref _failure);
 
-    public NativeControl(string endpointFile, Func<string, Task<bool>> lifecycle)
+    public NativeControl(string endpointFile, Func<string, Task<bool>> lifecycle,
+        Func<JsonElement, Task<object>>? trialAcceptance = null)
     {
         var pointsArg = Godot.OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-npc-points="));
         NativeInputRoles.Configure(pointsArg is null ? null : pointsArg["--next-npc-points=".Length..], FirstWindow.SelectedGamePath);
         _endpointFile = Path.GetFullPath(endpointFile);
         _lifecycle = lifecycle;
+        _trialAcceptance = trialAcceptance;
         _listener.Start();
         string staging = Path.Combine(Path.GetDirectoryName(_endpointFile)!, "." + Guid.NewGuid().ToString("N") + ".endpoint.tmp");
         try
@@ -171,6 +174,8 @@ internal sealed class NativeControl : IDisposable
                 return new { ok = true, queued = agentQueued,
                     execution = agentQueued ? "pending" : "not-submitted",
                     intent = agentQueued ? request.GetProperty("permit").GetGuid() : (Guid?)null };
+            case "trial_acceptance" when _trialAcceptance is not null:
+                return await _trialAcceptance(request);
             case "close":
                 bool scheduled = await _lifecycle(operation);
                 return new { ok = scheduled, operation, execution = "scheduled" };

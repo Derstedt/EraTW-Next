@@ -56,6 +56,8 @@ internal static partial class NativeRegion
     private static string? _profile, _error;
     private static bool _enabled;
     private static string? _profilePath, _gameRoot;
+    private const string N01Profile = "n01-tw-a-4910";
+    private static (HashSet<string> Sources, string Revision)? _nativePack;
     private static long? _mapArea, _mapFrom;
     private static string? _mapMode;
     private static Guid _session;
@@ -71,8 +73,8 @@ internal static partial class NativeRegion
         _session = session; _generation = 0; _bindings = [];
         NativeKojo.Begin(null);
         Clear();
-        Files.Clear(); _profile = null; _error = null; _enabled = false;
-        if (_profilePath is null) return;
+        Files.Clear(); _nativePack = null; _profile = null; _error = null; _enabled = false;
+        if (_profilePath is null || ErbLoader.N01Selected) return;
         try
         {
             var profile = JsonSerializer.Deserialize<Profile>(File.ReadAllBytes(_profilePath))
@@ -110,6 +112,16 @@ internal static partial class NativeRegion
             // Optional projection cannot prevent the original game from running.
             Files.Clear(); _bindings = []; _enabled = false; _error = error.Message;
         }
+    }
+
+    internal static void BindVerifiedN01(IEnumerable<string> executableSources, string revision)
+    {
+        if (!NextBridge.IsOwnerThread || _profilePath != N01Profile) return;
+        // Source IDs come from the linked packet; none is an on-disk script path.
+        _nativePack = (new(executableSources, StringComparer.Ordinal), revision);
+        _profile = N01Profile;
+        _enabled = true;
+        NativeKojo.Begin(new());
     }
 
     private static void ValidateBindings(FieldBinding[] bindings)
@@ -156,6 +168,9 @@ internal static partial class NativeRegion
     internal static RegionSource? Resolve(NativeSource? source)
     {
         if (!_enabled || source is null) return null;
+        if (_nativePack is { } pack)
+            return pack.Sources.Contains(source.File)
+                ? new(source.File, source.Line, source.Function, pack.Revision) : null;
         string normalized = source.File.Replace('\\', '/');
         if (!Files.TryGetValue(Path.GetFileName(normalized), out var file)) return null;
         if (!normalized.Equals(Path.GetFileName(file.Full), StringComparison.OrdinalIgnoreCase) &&

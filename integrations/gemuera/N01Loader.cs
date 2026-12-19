@@ -1241,6 +1241,7 @@ namespace MinorShift.Emuera.GameProc
                     throw Reject("native validation");
                 }
                 labelDic.Initialized = true;
+                EraTW.Next.GEmuera.NativeRegion.BindVerifiedN01(executable.Select(SourceKey), PackHash);
                 Console.WriteLine("N01: verified native package");
                 return true;
             }

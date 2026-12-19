@@ -75,11 +75,15 @@ def main() -> int:
             raise ValueError(f"Missing mounted playtest artwork index: {index}")
     handoff = json.loads(receipt.read_text(encoding="utf-8"))
     declared = handoff.get("pack_sha256")
-    if not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared) or sha256(pack) != declared:
+    if not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared) or declared != stamp.get('pack_sha256') or sha256(pack) != declared:
         raise ValueError("The native pack does not match Astra's handoff receipt.")
     store = root / "n01-saves"
     if store.exists():
         checked(root, store)
+
+    checkpoints = root / "n01-checkpoints"
+    if checkpoints.exists():
+        checked(root, checkpoints)
 
     # Only the verified joined source may decide the pack ABI, table dependency,
     # memory limit, isolated session and save publication (no secondary loader).
@@ -92,7 +96,8 @@ def main() -> int:
             return 0
         result = subprocess.call([str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
                                   "--", f"--game-root={session.game}", f"--next-media={media}",
-                                  f"--next-watch={watch}"],
+                                  f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
+                                  "--next-h07-live-preview", f"--next-n01-checkpoint-root={checkpoints}"],
                                  cwd=host, env={**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"})
         if result == 0:
             session.publish()

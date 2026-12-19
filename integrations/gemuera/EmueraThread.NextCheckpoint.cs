@@ -72,19 +72,23 @@ public partial class EmueraThread
         }
     }
 
-    private (string? Project, string Root, string Slots)? nextLocalCheckpointProfile;
+    private (string? Project, string Root, string Slots, bool N01)? nextLocalCheckpointProfile;
 
     internal void NextConfigureFixtureCheckpoints(string project, string root, string slots) =>
-        nextLocalCheckpointProfile = (project, root, slots);
+        nextLocalCheckpointProfile = (project, root, slots, false);
 
     internal void NextConfigureContentCheckpoints(string root, string slots) =>
-        nextLocalCheckpointProfile = (null, root, slots);
+        nextLocalCheckpointProfile = (null, root, slots, false);
+
+    internal void NextConfigureN01Checkpoints(string root, string slots) =>
+        nextLocalCheckpointProfile = (null, root, slots, true);
 
     private string? NextCheckFixtureBeforeStart(bool debug) =>
         !debug && nextLocalCheckpointProfile is { } profile
-            ? ReadCheckpointContent(profile.Project, profile.Root) : null;
+            ? ReadCheckpointContent(profile.Project, profile.Root, profile.Slots, profile.N01) : null;
 
-    private static string? ReadCheckpointContent(string? project, string root) =>
+    private static string? ReadCheckpointContent(string? project, string root, string slots, bool n01) =>
+        n01 ? NativeN01CheckpointIdentity.Read(root, slots) :
         project is null ? NativeContentCheckpointIdentity.Read(root) :
             NativeFixtureCheckpointIdentity.ReadStatic(project, root);
 
@@ -98,14 +102,15 @@ public partial class EmueraThread
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
             MinorShift.Emuera.GlobalStatic.Process is not { } process ||
             !process.NextUsesEagerCheckpointContent ||
-            ReadCheckpointContent(profile.Project, actualRoot) != before)
+            (profile.N01 && !NativeN01CheckpointIdentity.Loaded()) ||
+            ReadCheckpointContent(profile.Project, actualRoot, profile.Slots, profile.N01) != before)
         {
             if (profile.Project is null)
                 Godot.GD.PushWarning("H05 unavailable: the selected content is not a stable full-load game root.");
             return;
         }
         nextCheckpointContent = NativeFixtureCheckpointIdentity.Complete(
-            profile.Project is null ? "local-game-1:" + before : before,
+            profile.N01 ? "n01-mounted-1:" + before : profile.Project is null ? "local-game-1:" + before : before,
             MinorShift.Emuera.Program.CoreProfile.ToString(), MinorShift.Emuera.JSONConfig.Data,
             typeof(EmueraThread).Module.ModuleVersionId,
             typeof(GEmuera.Core.Compatibility.BuiltInDialectCatalog).Module.ModuleVersionId);
