@@ -66,6 +66,7 @@ public partial class NextWorkbench
             GD.PushWarning("Local stage score not loaded: " + failure.Message);
             return;
         }
+        if (_stageScore.Cues.Length == 0) return;
         var row = new HBoxContainer();
         _stageSkip = new Button { Text = "\u8df3\u8fc7\u6f14\u51fa", Disabled = true };
         var mute = new CheckButton { Text = "\u6f14\u51fa\u9759\u97f3" };
@@ -134,13 +135,16 @@ public partial class NextWorkbench
     private void ObserveStageBoundary(NativeFrame frame)
     {
         if (_stageScore is null || _stream is null || _legacy) return;
+        var tail = _stageTail.ToArray();
+        foreach (var (sequence, role) in _stageScore.BindText(tail)) _screenRoles[sequence] = role;
+        if (_stageScore.Cues.Length == 0) return;
         if (_stageSession != frame.SessionId)
         {
             _stageTimeline?.Stop();
             _stageSession = frame.SessionId;
             _stageTimeline = new StageTimeline(frame.SessionId);
         }
-        _stageTimeline!.Offer(_stageScore.Bind(_stageTail.ToArray()));
+        _stageTimeline!.Offer(_stageScore.Bind(tail));
     }
 
     private void RenderStage(bool skip = false)

@@ -45,6 +45,22 @@ try
         (score with { Lines = [new(source, "other line")] }).Bind(page) is null &&
         (score with { Wait = source with { Line = 19 } }).Bind(page) is null,
         "A local score was attached to unrelated source text.");
+    var script = score with
+    {
+        Lines = [new(source, line, StageTextRole.Dialogue),
+            new(source with { Line = 9 }, "你收起了伞。", StageTextRole.Narration)],
+        Cues = []
+    };
+    NativeEvent[] nativeText = [page[0],
+        page[0] with { Sequence = 2, Source = source with { Line = 9 }, Text = "你收起了伞。" },
+        page[2]];
+    Check(script.BindText(nativeText).SequenceEqual(new[]
+        { (1L, StageTextRole.Dialogue), (2L, StageTextRole.Narration) }) &&
+        script.Bind(nativeText) is null &&
+        !script.BindText([nativeText[0], nativeText[1] with { Source = source }, nativeText[2]]).Any() &&
+        !script.BindText([nativeText[0], nativeText[1] with { Text = "modified" }, nativeText[2]]).Any(),
+        "Text roles must follow exact source and rendered text, without requiring AV cues");
+    Console.WriteLine("PASS anchored dialogue and narration roles without any media");
     var clock = new StageTimeline(session);
     Check(!clock.Start(segment, live with { Choices = [] }), "Changed choice with stale identity accepted");
     Check(clock.Start(segment, live) && !clock.Start(segment, live), "Redraw restarted playback");

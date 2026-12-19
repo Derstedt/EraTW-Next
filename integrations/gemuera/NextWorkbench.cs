@@ -27,7 +27,8 @@ public partial class NextWorkbench : Control
     private PresentationCursor? _reader;
     private Exception? _presentationFailure;
     private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
-    private readonly LinkedList<string> _screen = new();
+    private readonly LinkedList<NativeEvent> _screen = new();
+    private readonly Dictionary<long, StageTextRole> _screenRoles = new();
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
     private bool _test, _legacy;
@@ -121,14 +122,14 @@ public partial class NextWorkbench : Control
         area.AddChild(_modern);
         var column = new VBoxContainer();
         _modern.AddChild(column);
-       var titleActions = new HBoxContainer();
+        var titleActions = new HBoxContainer();
         column.AddChild(titleActions);
         _newGame = new Button { Text = "开始新游戏", Visible = false };
         _legacyLoad = new Button { Text = "读取原生档", Visible = false };
         _newGame.Pressed += () => SubmitTitle(load: false);
         _legacyLoad.Pressed += () => SubmitTitle(load: true);
         titleActions.AddChild(_newGame); titleActions.AddChild(_legacyLoad);
-       BuildBackdrop(column);
+        BuildBackdrop(column);
         BuildPortrait(column);
         BuildStage(column);
         _transcript = new RichTextLabel
@@ -266,7 +267,7 @@ public partial class NextWorkbench : Control
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
                 _input.Clear();
-                _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
+                _screen.Clear(); _screenRoles.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _ = ObserveBackdropAsync(null);
                 ObservePortrait(null);
                 ClearStage();
@@ -339,15 +340,17 @@ public partial class NextWorkbench : Control
         {
             case "trace-enter":
             case "trace-return": break; // Diagnostics remain in history, not the live transcript.
-            case "begin": _screen.Clear(); break;
-            case "append": _screen.AddLast(entry.Text); break;
-            case "clear": _screen.Clear(); break;
+            case "begin": _screen.Clear(); _screenRoles.Clear(); break;
+            case "append": _screen.AddLast(entry); break;
+            case "clear": _screen.Clear(); _screenRoles.Clear(); break;
             case "remove":
             case "trim":
                 for (int i = 0; i < entry.Count; i++)
                 {
                     if (_screen.Count == 0) throw new InvalidDataException("Display mutation underflow.");
-                    if (entry.Kind == "remove") _screen.RemoveLast(); else _screen.RemoveFirst();
+                    var removed = entry.Kind == "remove" ? _screen.Last! : _screen.First!;
+                    _screenRoles.Remove(removed.Value.Sequence);
+                    _screen.Remove(removed);
                 }
                 break;
             case "background":
@@ -377,12 +380,28 @@ public partial class NextWorkbench : Control
     private void RenderScreen()
     {
         // Bound visible layout work, not source/history retention.
-        var lines = new List<string>(200);
+        var lines = new List<NativeEvent>(200);
         for (var node = _screen.Last; node is not null && lines.Count < 200; node = node.Previous)
             lines.Add(node.Value);
-        lines.Reverse();
-        _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
-            string.Join("\n", lines);
+        if (_screenRoles.Count == 0)
+        {
+            lines.Reverse();
+            _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
+                string.Join("\n", lines.Select(line => line.Text));
+            return;
+        }
+        _transcript.Clear();
+        if (_screen.Count > lines.Count) _transcript.AddText("〔完整内容见“完整历史”〕\n");
+        for (int i = lines.Count - 1; i >= 0; i--)
+        {
+            if (_screenRoles.TryGetValue(lines[i].Sequence, out var role))
+            {
+                _transcript.PushBold();
+                _transcript.AddText(role == StageTextRole.Dialogue ? "对话｜" : "剧情｜");
+                _transcript.Pop();
+            }
+            _transcript.AddText(i == 0 ? lines[i].Text : lines[i].Text + "\n");
+        }
     }
 
     private void RenderInput()
