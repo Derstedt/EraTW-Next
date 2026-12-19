@@ -70,7 +70,7 @@ internal sealed class StageSegment
             if (e.SessionId != anchor.Session || e.Sequence <= 0 ||
                 e.Sequence != anchor.Boundary - (events.Count - 1 - i) || e.State is not null) return null;
             if (e.Kind is "trace-enter" or "trace-return") continue;
-            if (e.Kind != "append" || printed >= anchor.Lines.Length ||
+            if (e.Kind != "append" || e.MenuBreaks is not null || printed >= anchor.Lines.Length ||
                 e.Source is not { Line: > 0 } source || string.IsNullOrWhiteSpace(source.File) ||
                 string.IsNullOrWhiteSpace(e.Text) ||
                 anchor.Lines[printed++] != new StageLine(e.Sequence, source, e.Text)) return null;
@@ -105,7 +105,7 @@ internal sealed class StageSegment
     // Compare that identity; do not hash the truncated state as if it were live.
     internal bool Matches(NativeFrame? current) => current is not null && Eligible(current) &&
         current.SessionId == Wait.SessionId && current.RequestId == Wait.RequestId &&
-        current.Revision == Wait.Revision &&
+        current.Revision == Wait.Revision && current.ContentEpoch == Wait.ContentEpoch &&
         current.DecisionId == Wait.DecisionId && current.InputType == Wait.InputType;
 
     internal StageView Review(int atMs, IReadOnlySet<string> available, StageMix mix,

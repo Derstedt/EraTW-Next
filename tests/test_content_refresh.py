@@ -342,6 +342,29 @@ class RefreshTests(unittest.TestCase):
         self.assertIsInstance(errors[0], FileExistsError)
         self.assert_equivalent(self.target)
 
+    def test_zip_stamp_compares_file_identity_without_mixing_ctime_sources(self):
+        from types import SimpleNamespace
+
+        path = self.root / "source.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("ERB/main.erb", "@TITLE")
+            archive.writestr("CSV/test.csv", "1")
+        other = self.root / "other.zip"
+        shutil.copy2(path, other)
+        with Bundle(path) as bundle:
+            opened = os.fstat(bundle.archive.fp.fileno())
+            # Emulate CPython/Windows: path and handle disagree only on ctime.
+            by_path = SimpleNamespace(st_dev=opened.st_dev, st_ino=opened.st_ino,
+                                      st_size=opened.st_size, st_mtime_ns=opened.st_mtime_ns,
+                                      st_ctime_ns=opened.st_ctime_ns + 100)
+            with patch.object(Path, "stat", return_value=by_path):
+                implementation._stamp(bundle)
+            # Model path replacement without renaming an open file on Windows.
+            bundle.location = other
+            with self.assertRaises(AuthoringError) as failed:
+                implementation._stamp(bundle)
+            self.assertEqual(failed.exception.code, "conflict")
+
     def test_zip_new_version_preserves_variant_and_exact_case(self):
         def pack(path):
             with zipfile.ZipFile(path, "w") as archive:

@@ -57,9 +57,11 @@ def _stamp(bundle: Bundle):
         return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     if bundle.archive:
         opened = signature(os.fstat(bundle.archive.fp.fileno()))
-        current = signature(bundle.location.stat())
-        # Windows stat/fstat can report birth versus change time for the same file.
-        if opened[:4] != current[:4]:
+        # On Windows stat(path) and fstat(fd) can disagree on ctime even for
+        # the same file. Compare like-for-like, including identity and times.
+        with bundle.location.open("rb") as current_file:
+            current = signature(os.fstat(current_file.fileno()))
+        if opened != current:
             raise AuthoringError("conflict", "Archive was replaced while being opened.")
         return current
     return {path: signature(bundle.workspace.path(path).stat()) for path in bundle.names}

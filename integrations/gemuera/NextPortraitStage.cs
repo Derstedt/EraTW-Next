@@ -118,7 +118,12 @@ public partial class NextPortraitStage : Control
     private static VerifiedPortrait LoadPackage(string? path, string[] layerOrder)
     {
         string? directory = path is null ? null : Path.GetDirectoryName(Path.GetFullPath(path));
-        using var manifest = JsonDocument.Parse(ReadAsset(directory, path is null ? "sprites.json" : Path.GetFileName(path), 256 * 1024));
+        var export = ReadAsset(directory, path is null ? "sprites.json" : Path.GetFileName(path), 256 * 1024);
+        // Only the built-in W1 export is pinned. Local portraits bind their own manifest and layers.
+        const string manifestSha256 = "C9E7E9DD0AD737CF30CB2627EFD61054A98F9B0513E591089058F32400A8B982";
+        if (path is null && Convert.ToHexString(SHA256.HashData(export)) != manifestSha256)
+            throw new InvalidDataException("Unexpected W1 portrait set revision.");
+        using var manifest = JsonDocument.Parse(export);
         var root = manifest.RootElement;
         if (root.GetProperty("format").GetString() != "eratw-local-sprites-experimental-1")
             throw new InvalidDataException("Unsupported sprite export.");
@@ -130,6 +135,13 @@ public partial class NextPortraitStage : Control
         {
             var definition = sprites.GetProperty(alias);
             bool animated = definition.GetProperty("animated").GetBoolean();
+            if (animated)
+            {
+                // Keep transparent margins stable across frames. Signed offsets may
+                // extend beyond this canvas, so union rather than clip the slices.
+                var canvas = new Rect2(Vector2.Zero, ReadPair(definition.GetProperty("canvas"), 1, 4096));
+                bounds = bounds is { } prior ? prior.Merge(canvas) : canvas;
+            }
             var frames = definition.GetProperty("frames");
             if (frames.GetArrayLength() is < 1 or > 8 || (!animated && frames.GetArrayLength() != 1))
                 throw new InvalidDataException("Unsupported frame count.");
