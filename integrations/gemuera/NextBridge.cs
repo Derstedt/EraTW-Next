@@ -89,7 +89,9 @@ internal static class NextBridge
 
     // Runs on the VM owner after the original save reader returns successfully.
     // The load itself is native; this only retires projections from before it.
-    internal static void LoadedSave(int slot)
+    internal static void LoadedSave(int slot) => CheckpointLoaded(slot);
+
+    internal static void CheckpointLoaded(int? slot)
     {
         if (!IsRecording || !IsOwnerThread) return;
         ++_loadEpoch;

@@ -475,6 +475,57 @@ if ($Case -ne 'Frame') {
                     -not [object]::ReferenceEquals($request, $consoleType.GetField('inputReq', $flags).GetValue($console))) {
                     throw 'VM commit lost world state/RNG or prematurely changed the console wait.'
                 }
+                foreach ($name in 'displayLineLock', 'cbgLock', 'displayLineList', 'cbgList') {
+                    $field = $consoleType.GetField($name, $flags)
+                    $field.SetValue($console, [Activator]::CreateInstance($field.FieldType))
+                }
+                $bufferField = $consoleType.GetField('printBuffer', $flags)
+                $bufferField.SetValue($console, $bufferField.FieldType.GetConstructors()[0].Invoke([object[]]@($console)))
+                $assembly.GetType('MinorShift.Emuera.GlobalStatic', $true).GetField('Process').SetValue($null, $process)
+                $bridge = $assembly.GetType('EraTW.Next.GEmuera.NextBridge', $true)
+                $threadType = $assembly.GetType('EmueraThread', $true)
+                $thread = $threadType.GetProperty('instance').GetValue($null)
+                $latest = $bridge.GetProperty('Latest')
+                $logDirectory = Join-Path ([IO.Path]::GetTempPath()) ('eratw-node-' + [guid]::NewGuid().ToString('N'))
+                $bridge.GetProperty('Enabled').SetValue($null, $true)
+                $bridge.GetProperty('HistoryDirectory').SetValue($null, $logDirectory)
+                try {
+                    [void]$bridge.GetMethod('Begin').Invoke($null, $null)
+                    [void]$bridge.GetMethod('Publish').Invoke($null, [object[]]@($console, $true))
+                    $before = $latest.GetValue($null)
+                    $captureCheckpoint = $threadType.GetMethod('NextCaptureTextCheckpoint', $flags)
+                    $sessionCheckpoint = $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))
+                    if ($null -eq $sessionCheckpoint) { throw 'No owner-thread checkpoint was captured.' }
+                    $submit = $threadType.GetMethod('TrySubmitNext', $flags)
+                    if (-not $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
+                        throw 'Could not queue the original request for the restore test.'
+                    }
+                    $pending = $threadType.GetField('pendingInput', $flags)
+                    $restore = $threadType.GetMethod('NextRestoreTextCheckpoint', $flags)
+                    $queued = $pending.GetValue($thread)
+                    if ($null -ne $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))) {
+                        throw 'A submitted but unsettled wait was eligible for save.'
+                    }
+                    $processType.GetField('labelDic', $flags).SetValue($process, [Activator]::CreateInstance($dictionaryType))
+                    if ($restore.Invoke($thread, [object[]]@($process, $console, $sessionCheckpoint, 0)) -or
+                        -not [object]::ReferenceEquals($queued, $pending.GetValue($thread)) -or
+                        -not [object]::ReferenceEquals($before, $latest.GetValue($null))) {
+                        throw 'A failed prepare changed the original mailbox or projection.'
+                    }
+                    $processType.GetField('labelDic', $flags).SetValue($process, $destination)
+                    if (-not $restore.Invoke($thread, [object[]]@($process, $console, $sessionCheckpoint, 0))) {
+                        throw 'A valid owner-thread checkpoint did not restore.'
+                    }
+                    $after = $latest.GetValue($null)
+                    if ($null -ne $pending.GetValue($thread) -or $after.RequestId -eq $before.RequestId -or
+                        $after.InputType -ne $before.InputType -or $after.LoadEpoch -ne ($before.LoadEpoch + 1) -or
+                        $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
+                        throw 'The previous input survived a successful owner-thread restore.'
+                    }
+                    $copy = $process.State
+                } finally {
+                    [void]$bridge.GetMethod('End').Invoke($null, [object[]]@($null))
+                }
             } elseif ($Case -eq 'Execution') {
                 $execution = $assembly.GetType('MinorShift.Emuera.GameProc.NativeExecutionCheckpoint')
                 if ($null -eq $execution) { throw 'Native execution checkpoint is not implemented.' }
