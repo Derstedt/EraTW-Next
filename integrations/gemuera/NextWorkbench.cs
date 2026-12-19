@@ -362,7 +362,7 @@ public partial class NextWorkbench : Control
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy) SetLegacy(true);
-                StartStage(frame);
+                ObserveStageBoundary(frame);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;

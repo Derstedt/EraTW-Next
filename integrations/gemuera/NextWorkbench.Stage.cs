@@ -131,7 +131,7 @@ public partial class NextWorkbench
         _stageTail.Enqueue(entry);
     }
 
-    private void StartStage(NativeFrame frame)
+    private void ObserveStageBoundary(NativeFrame frame)
     {
         if (_stageScore is null || _stream is null || _legacy) return;
         if (_stageSession != frame.SessionId)
@@ -140,20 +140,17 @@ public partial class NextWorkbench
             _stageSession = frame.SessionId;
             _stageTimeline = new StageTimeline(frame.SessionId);
         }
-        // The recorded state omits screen lines. Only the identical live wait
-        // can start the live timeline, and never a backlog state after advancement.
-        var current = NextBridge.Latest;
-        if (current is null || current.SessionId != frame.SessionId || current.Revision != frame.Revision)
-            return;
-        var clip = _stageScore.Bind(_stageTail.ToArray());
-        if (clip is not null && _stageTimeline!.Start(clip, current))
-            _stageStart = Time.GetTicksMsec();
+        _stageTimeline!.Offer(_stageScore.Bind(_stageTail.ToArray()));
     }
 
     private void RenderStage(bool skip = false)
     {
         if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
-        var view = _stageTimeline.Sample(_legacy || _transitioning || _closing ? null : NextBridge.Latest,
+        bool stageVisible = !_legacy && !_transitioning && !_closing;
+        var current = stageVisible ? NextBridge.Latest : null;
+        if (!stageVisible) _stageTimeline.Offer(null);
+        if (_stageTimeline.StartPublished(current)) _stageStart = Time.GetTicksMsec();
+        var view = _stageTimeline.Sample(current,
             (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
             _stageMix with { Device = AudioServer.GetOutputDevice() != "Dummy", Muted = _stageMuted }, skip);
         _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
@@ -201,6 +198,7 @@ public partial class NextWorkbench
     private void ClearStage()
     {
         _stageTimeline?.Stop();
+        _stageTimeline?.Offer(null);
         _stageTail.Clear();
         foreach (var track in _stagePlaying.Keys.ToArray()) StopStageTrack(track);
         if (_stageSubtitle is not null) _stageSubtitle.Text = "";

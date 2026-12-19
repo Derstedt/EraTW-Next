@@ -48,6 +48,15 @@ try
     var clock = new StageTimeline(session);
     Check(!clock.Start(segment, live with { Choices = [] }), "Changed choice with stale identity accepted");
     Check(clock.Start(segment, live) && !clock.Start(segment, live), "Redraw restarted playback");
+    var delayed = new StageTimeline(session);
+    delayed.Offer(segment);
+    Check(!delayed.StartPublished(live with { Revision = live.Revision - 1 })
+        && delayed.StartPublished(live) && !delayed.StartPublished(live),
+        "Reading the journal before input publication lost or duplicated playback.");
+    var obsolete = new StageTimeline(session);
+    obsolete.Offer(segment);
+    Check(!obsolete.StartPublished(live with { Revision = live.Revision + 1 })
+        && !obsolete.StartPublished(live), "A superseded wait started retrospective playback.");
     var first = clock.Sample(live, 50, ready, mix);
     Check(first.Samples.Length == 8 && first.Samples.Single(s => s.Track == Music) is { Loop: true, Gain: .25f }
         && first.Samples.Single(s => s.Track == Subtitle).Value == line, "Concurrent projection or ducking");

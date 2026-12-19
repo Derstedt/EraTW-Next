@@ -164,11 +164,22 @@ internal sealed class StageSegment
 // One owner per session. Resolve clips and perform IO outside the frame loop.
 internal sealed class StageTimeline(Guid session)
 {
-    private StageSegment? _active;
+    private StageSegment? _active, _pending;
     private long _boundary;
     private string? _decision;
     private int _position;
     private readonly HashSet<StageCue> _suppressed = new();
+
+    // The journal publishes its boundary before the owner exposes the same live input.
+    internal void Offer(StageSegment? segment) => _pending = segment;
+
+    internal bool StartPublished(NativeFrame? current)
+    {
+        if (_pending is not { } clip || current is null || current.SessionId != session ||
+            current.Revision < clip.Wait.Revision) return false;
+        _pending = null;
+        return Start(clip, current);
+    }
 
     internal bool Start(StageSegment segment, NativeFrame? current)
     {
