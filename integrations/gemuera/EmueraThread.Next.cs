@@ -6,6 +6,7 @@ using EraTW.Next.GEmuera;
 public partial class EmueraThread
 {
     private readonly NativeInputAuthority _nextAuthority = new();
+    private bool NextMailboxBusy => pendingInput is not null || nextPendingCheckpoint is not null;
 
     internal void ResetNextAuthority() { lock (inputGate) _nextAuthority.Reset(); }
     internal void PublishNextInput(NativeFrame? frame)
@@ -19,7 +20,7 @@ public partial class EmueraThread
     internal bool CanSubmitNextPlayer(NativeFrame displayed)
     {
         lock (inputGate)
-            return pendingInput is null &&
+            return !NextMailboxBusy &&
                 NextBridge.Matches(displayed.SessionId, displayed.RequestId, displayed.Revision) &&
                 _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
     }
@@ -28,7 +29,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            return frame is null ? null : frame with { InputControl = _nextAuthority.Access(frame, pendingInput is not null) };
+            return frame is null ? null : frame with { InputControl = _nextAuthority.Access(frame, NextMailboxBusy) };
         }
     }
     internal NativeAgentPermit? GrantNextAgent(string context, string role)
@@ -36,7 +37,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            return pendingInput is not null || frame is null || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+            return NextMailboxBusy || frame is null || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
                 !NativeInputRoles.IsCurrent(frame) ? null : _nextAuthority.Grant(frame, context, role);
         }
     }
@@ -52,7 +53,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            if (pendingInput is not null || !NextBridge.Matches(session, request, revision) ||
+            if (NextMailboxBusy || !NextBridge.Matches(session, request, revision) ||
                 !_nextAuthority.PlayerMaySubmit(frame)) return false;
             pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame!, "external");
         }
@@ -65,7 +66,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            if (pendingInput is not null || !NativeDecision.Allows(frame, context, value) ||
+            if (NextMailboxBusy || !NativeDecision.Allows(frame, context, value) ||
                 !NextBridge.Matches(frame!.SessionId, frame.RequestId, frame.Revision) ||
                 !NativeInputRoles.IsCurrent(frame)) return false;
             var permission = _nextAuthority.Submit(frame, permit);
@@ -84,7 +85,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            if (pendingInput is not null || frame is null || generation != frame.ButtonGeneration ||
+            if (NextMailboxBusy || frame is null || generation != frame.ButtonGeneration ||
                 !NextPlayerMaySubmit()) return false;
             pendingInput = BindNextInput(new PendingInput(value, skip, mouseButton, true), frame, "native-ui");
         }
@@ -93,7 +94,7 @@ public partial class EmueraThread
     }
 
     // These two hooks are called inside the existing inputGate in native Input().
-    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || nextPendingCheckpoint is null && _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
     private void NextBindPlayerInput(PendingInput input)
     {
         if (NextBridge.Enabled && NextBridge.Latest is { } frame)

@@ -539,9 +539,23 @@ if ($Case -ne 'Frame') {
                         throw 'A failed prepare changed the original mailbox or projection.'
                     }
                     $processType.GetField('labelDic', $flags).SetValue($process, $destination)
-                    if (-not $loadSlot.Invoke($thread, [object[]]@($process, $console, 0))) {
-                        throw 'A valid owner-thread checkpoint did not restore.'
-                    }
+                    $pending.SetValue($thread, $null)
+                    $running = $threadType.GetField('running', $flags)
+                    $running.SetValue($thread, $true)
+                    try {
+                        $requestSlot = $threadType.GetMethod('NextRequestCheckpoint', $flags)
+                        $arguments = [object[]]@($before, 0, $true)
+                        $task = $requestSlot.Invoke($thread, $arguments)
+                        if ($task.IsCompleted -or
+                            -not [object]::ReferenceEquals($before, $latest.GetValue($null)) -or
+                            $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
+                            throw 'Checkpoint ran before the owner service or did not reserve the mailbox.'
+                        }
+                        [void]$threadType.GetMethod('NextServiceCheckpoint', $flags).Invoke($thread, [object[]]@($console))
+                        if (-not $task.IsCompletedSuccessfully -or -not $task.Result) {
+                            throw 'A valid owner-thread checkpoint request did not restore.'
+                        }
+                    } finally { $running.SetValue($thread, $false) }
                     $after = $latest.GetValue($null)
                     if ($null -ne $pending.GetValue($thread) -or $after.RequestId -eq $before.RequestId -or
                         $after.InputType -ne $before.InputType -or $after.LoadEpoch -ne ($before.LoadEpoch + 1) -or

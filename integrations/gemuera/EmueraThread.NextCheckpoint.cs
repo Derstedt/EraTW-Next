@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using MinorShift.Emuera.GameProc;
 using MinorShift.Emuera.GameView;
@@ -18,6 +19,57 @@ public partial class EmueraThread
     private long nextObservedWait = -1;
     private long nextCheckpointRequest = -1;
     private CheckpointNode? nextCheckpointNode;
+
+    private sealed record PendingCheckpoint(NativeFrame Frame, int? Slot, bool Load)
+    {
+        public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    private PendingCheckpoint? nextPendingCheckpoint;
+
+    internal Task<bool> NextRequestCheckpoint(NativeFrame frame, int? slot, bool load)
+    {
+        PendingCheckpoint request;
+        lock (inputGate)
+        {
+            if (!running || nextCheckpointStore is null || slot is < 0 || (!load && slot is null) ||
+                NextMailboxBusy || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                !_nextAuthority.PlayerMaySubmit(NextBridge.Latest))
+                return Task.FromResult(false);
+            nextPendingCheckpoint = request = new(frame, slot, load);
+        }
+        SignalInputEvent();
+        return request.Result.Task;
+    }
+
+    private void NextServiceCheckpoint(EmueraConsole? console)
+    {
+        PendingCheckpoint? request;
+        lock (inputGate) request = nextPendingCheckpoint;
+        if (request is null) return;
+        bool success = false;
+        try
+        {
+            var frame = request.Frame;
+            lock (inputGate)
+                if (!running || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                    !_nextAuthority.PlayerMaySubmit(NextBridge.Latest)) return;
+            if (console is null || !console.NextAccepts(frame.RequestId) ||
+                MinorShift.Emuera.GlobalStatic.Process is not { } process) return;
+            success = request.Load
+                ? NextReadTextCheckpoint(process, console, request.Slot)
+                : NextSaveManualCheckpoint(process, console, request.Slot!.Value);
+        }
+        finally { NextFinishCheckpoint(success); }
+    }
+
+    private void NextFinishCheckpoint(bool success)
+    {
+        lock (inputGate)
+        {
+            nextPendingCheckpoint?.Result.TrySetResult(success);
+            nextPendingCheckpoint = null;
+        }
+    }
 
     // The host must supply the verified effective content/format identity and
     // a private profile directory. Until it can, the real loop leaves this off.
