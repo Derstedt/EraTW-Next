@@ -79,9 +79,11 @@ internal sealed partial class ErbLoader
         var label = nativeLabels[index];
         Require(!label.IsEvent && label.IsMethod == method && (!method || label.MethodType == result), "dispatch");
         Require(labelDic.GetNonEventLabel(label.LabelName) == label, "static label target");
-        string spelling = LabelId(nativeUnits[index].GetProperty("name"), method);
-        Require(LabelId(value.GetProperty("name"), method) == spelling.ToLowerInvariant()
-                && (method || Nil(exact) || LabelId(exact, false) == spelling), "call spelling");
+        // A resolved call must use the same identifier grammar as its target.
+        bool orderedName = orderedWriters != null;
+        string spelling = LabelId(nativeUnits[index].GetProperty("name"), method, orderedName);
+        Require(LabelId(value.GetProperty("name"), method, orderedName) == spelling.ToLowerInvariant()
+                && (method || Nil(exact) || LabelId(exact, false, orderedName) == spelling), "call spelling");
         var raw = Items(value.GetProperty("args"), label.Arg.Length);
         Require(!method || raw.Length == label.Arg.Length, "method arity");
         bool byRef = ReferenceMethod(label);
@@ -89,7 +91,12 @@ internal sealed partial class ErbLoader
         Require(!mixed || label.Arg.Length != 1 || allowLeaf, "leaf return position");
         bool ordered = OrderedWriter(label) || OrderedReferenceMethod(label);
         if (ordered)
-            Require((Nil(exact) || OrderedWriter(label)) && label.Def.Skip(raw.Length).All(v => v != null), "reference arity");
+        {
+            // Method operands have no exact-target field and Bind receives the default JsonElement.
+            // Procedure instructions still require an explicit null or an approved writer target.
+            bool unqualified = Nil(exact) || (method && exact.ValueKind == JsonValueKind.Undefined);
+            Require((unqualified || OrderedWriter(label)) && label.Def.Skip(raw.Length).All(v => v != null), "reference arity");
+        }
         if (byRef && !method && !ordered)
         {
             Require(Nil(exact) && raw.Length == label.Arg.Length, "writer arity");
@@ -2257,6 +2264,7 @@ internal sealed partial class ErbLoader
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
+            packageOpIndex = index;
             J op = ops[index];
             Fields(op, "kind", "value", "at", "exact_target");
             string kind = Text(op.GetProperty("kind"));
