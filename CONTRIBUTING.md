@@ -13,3 +13,7 @@
 - 发现评审意见时回应技术问题；对事不对人，允许暂停和交接。
 
 完整规则：[协作 SOP](docs/COLLABORATION_SOP.md) · [质量门槛](docs/QUALITY_GATES.md) · [AI 指南](docs/AI_WORKFLOW.md) · [交接模板](docs/templates/HANDOFF.md)。
+
+## 新增原创内容的许可
+
+既有 MIT 与第三方许可保留。拟按非商用许可提交的新增原创文件，先按 [非商用授权政策](NONCOMMERCIAL_POLICY.md) 登记路径和权利人同意；未登记的提交不会自动转为非商用。
