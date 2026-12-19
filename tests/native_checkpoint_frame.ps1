@@ -502,41 +502,44 @@ if ($Case -ne 'Frame') {
                     }
                     $originalSlot = [IO.File]::ReadAllText($rolling)
                     $firstNode = ($originalSlot | ConvertFrom-Json).Node
-                    $store = $threadType.GetField('nextCheckpointStore', $flags).GetValue($thread)
-                    $read = $store.GetType().GetMethod('Read', $flags)
-                    try {
-                        [void]$read.Invoke($store, [object[]]@($null, 'verified-fixture-v2'))
-                        throw 'The rolling slot opened under a different effective combination.'
-                    } catch {
-                        if ($_.Exception.GetBaseException() -isnot [IO.InvalidDataException]) { throw }
+                    $saveManual = $threadType.GetMethod('NextSaveManualCheckpoint', $flags)
+                    $loadSlot = $threadType.GetMethod('NextReadTextCheckpoint', $flags)
+                    $manual = Join-Path $slots 'manual-0.checkpoint'
+                    if (-not $saveManual.Invoke($thread, [object[]]@($process, $console, 0)) -or
+                        [IO.File]::ReadAllText($manual) -cne $originalSlot) {
+                        throw 'Manual save did not independently retain the same VM-node identity.'
                     }
-                    $record = $read.Invoke($store, [object[]]@($null, 'verified-fixture-v1'))
                     [void]$bridge.GetMethod('Publish').Invoke($null, [object[]]@($console, $true))
                     $before = $latest.GetValue($null)
                     $captureCheckpoint = $threadType.GetMethod('NextCaptureTextCheckpoint', $flags)
                     $sessionCheckpoint = $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))
                     if ($null -eq $sessionCheckpoint) { throw 'No owner-thread checkpoint was captured.' }
-                    $slotJson = [Text.Encoding]::UTF8.GetString($record.Payload)
-                    $options = [System.Text.Json.JsonSerializerOptions]::new()
-                    $sessionCheckpoint = [System.Text.Json.JsonSerializer]::Deserialize($slotJson, $sessionCheckpoint.GetType(), $options)
                     $submit = $threadType.GetMethod('TrySubmitNext', $flags)
                     if (-not $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
                         throw 'Could not queue the original request for the restore test.'
                     }
                     $pending = $threadType.GetField('pendingInput', $flags)
-                    $restore = $threadType.GetMethod('NextRestoreTextCheckpoint', $flags)
                     $queued = $pending.GetValue($thread)
                     if ($null -ne $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))) {
                         throw 'A submitted but unsettled wait was eligible for save.'
                     }
+                    $contentIdentity = $threadType.GetField('nextCheckpointContent', $flags)
+                    $contentIdentity.SetValue($thread, 'verified-fixture-v2')
+                    if ($loadSlot.Invoke($thread, [object[]]@($process, $console, $null)) -or
+                        -not [object]::ReferenceEquals($queued, $pending.GetValue($thread)) -or
+                        -not [object]::ReferenceEquals($before, $latest.GetValue($null)) -or
+                        [IO.File]::ReadAllText($rolling) -cne $originalSlot) {
+                        throw 'Content rejection changed mailbox, projection, or rolling slot.'
+                    }
+                    $contentIdentity.SetValue($thread, 'verified-fixture-v1')
                     $processType.GetField('labelDic', $flags).SetValue($process, [Activator]::CreateInstance($dictionaryType))
-                    if ($restore.Invoke($thread, [object[]]@($process, $console, $sessionCheckpoint, 0)) -or
+                    if ($loadSlot.Invoke($thread, [object[]]@($process, $console, 0)) -or
                         -not [object]::ReferenceEquals($queued, $pending.GetValue($thread)) -or
                         -not [object]::ReferenceEquals($before, $latest.GetValue($null))) {
                         throw 'A failed prepare changed the original mailbox or projection.'
                     }
                     $processType.GetField('labelDic', $flags).SetValue($process, $destination)
-                    if (-not $restore.Invoke($thread, [object[]]@($process, $console, $sessionCheckpoint, 0))) {
+                    if (-not $loadSlot.Invoke($thread, [object[]]@($process, $console, 0))) {
                         throw 'A valid owner-thread checkpoint did not restore.'
                     }
                     $after = $latest.GetValue($null)
@@ -554,7 +557,8 @@ if ($Case -ne 'Frame') {
                     [void]$consoleType.GetMethod('NextInstallCheckpointWait', $flags).Invoke($console, [object[]]@($newRequest))
                     if (-not $observe.Invoke($thread, [object[]]@($console))) { throw 'Fresh native wait did not advance the rolling slot.' }
                     $nextNode = ([IO.File]::ReadAllText($rolling) | ConvertFrom-Json).Node
-                    if ($nextNode.Branch -eq $firstNode.Branch -or $nextNode.Ordinal -ne 1) {
+                    if ($nextNode.Branch -eq $firstNode.Branch -or $nextNode.Ordinal -ne 1 -or
+                        [IO.File]::ReadAllText($manual) -cne $originalSlot) {
                         throw 'Progress after restore did not start a separate branch.'
                     }
                 } finally {

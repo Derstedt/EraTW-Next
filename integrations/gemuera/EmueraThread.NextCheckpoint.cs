@@ -16,6 +16,8 @@ public partial class EmueraThread
     private Guid nextCheckpointBranch;
     private long nextCheckpointOrdinal;
     private long nextObservedWait = -1;
+    private long nextCheckpointRequest = -1;
+    private CheckpointNode? nextCheckpointNode;
 
     // The host must supply the verified effective content/format identity and
     // a private profile directory. Until it can, the real loop leaves this off.
@@ -34,7 +36,18 @@ public partial class EmueraThread
     {
         nextCheckpointBranch = Guid.NewGuid();
         nextCheckpointOrdinal = 0;
-        nextObservedWait = -1;
+        nextObservedWait = nextCheckpointRequest = -1;
+        nextCheckpointNode = null;
+    }
+
+    private CheckpointNode? NextNodeFor(long request, NextTextCheckpoint saved)
+    {
+        if (nextCheckpointRequest == request) return nextCheckpointNode;
+        if (saved.Vm.Execution.Stack.Line is not { } continuation) return null;
+        var node = new CheckpointNode(nextCheckpointBranch, ++nextCheckpointOrdinal,
+            nextCheckpointContent, JsonSerializer.Serialize(continuation));
+        nextCheckpointRequest = request;
+        return nextCheckpointNode = node;
     }
 
     internal bool NextObserveCheckpointWait(EmueraConsole? console)
@@ -43,21 +56,18 @@ public partial class EmueraThread
             !NextBridge.IsRecording || !NextBridge.IsOwnerThread ||
             MinorShift.Emuera.GlobalStatic.Process is not { } process) return false;
         NextTextCheckpoint? saved;
+        long id;
         lock (inputGate)
         {
-            var id = console.NextIdentity().RequestId;
+            id = console.NextIdentity().RequestId;
             if (id < 0 || id == nextObservedWait || pendingInput is not null) return false;
             nextObservedWait = id; // process-local dedupe only; never persisted as progress
             saved = NextCaptureTextCheckpoint(process, console);
         }
-        if (saved?.Vm.Execution.Stack.Line is not { } continuation) return false;
-        var node = new CheckpointNode(nextCheckpointBranch, nextCheckpointOrdinal + 1,
-            nextCheckpointContent, JsonSerializer.Serialize(continuation));
+        if (saved is null || NextNodeFor(id, saved) is not { } node) return false;
         try
         {
-            if (!store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved))) return false;
-            nextCheckpointOrdinal = node.Ordinal;
-            return true;
+            return store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -66,6 +76,45 @@ public partial class EmueraThread
             NextBridge.Record("checkpoint-error", "automatic write failed");
             return false;
         }
+    }
+
+    internal bool NextSaveManualCheckpoint(Process process, EmueraConsole console, int slot)
+    {
+        if (slot < 0 || nextCheckpointStore is not { } store ||
+            NextCaptureTextCheckpoint(process, console) is not { } saved ||
+            NextNodeFor(console.NextIdentity().RequestId, saved) is not { } node) return false;
+        try
+        {
+            store.SaveManual(slot, node, JsonSerializer.SerializeToUtf8Bytes(saved));
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal bool NextReadTextCheckpoint(Process process, EmueraConsole console, int? slot)
+    {
+        if (slot is < 0 || nextCheckpointStore is not { } store ||
+            !NextBridge.IsRecording || !NextBridge.IsOwnerThread) return false;
+        WaitCheckpoint record;
+        NextTextCheckpoint? saved;
+        try
+        {
+            record = store.Read(slot, nextCheckpointContent);
+            saved = JsonSerializer.Deserialize<NextTextCheckpoint>(record.Payload);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return false;
+        }
+        if (saved is not { Vm: { Execution.Stack.Line: { } continuation }, Screen: not null } ||
+            JsonSerializer.Serialize(continuation) != record.Node.Continuation ||
+            !NextRestoreTextCheckpoint(process, console, saved, slot)) return false;
+        nextCheckpointRequest = nextObservedWait;
+        nextCheckpointNode = record.Node; // manual copy of the restored node retains its identity
+        return true;
     }
 
     internal NextTextCheckpoint? NextCaptureTextCheckpoint(Process process, EmueraConsole console)
@@ -78,9 +127,16 @@ public partial class EmueraThread
 
     internal bool NextRestoreTextCheckpoint(Process process, EmueraConsole console, NextTextCheckpoint checkpoint, int? slot)
     {
-        if (!NextBridge.IsRecording || !NextBridge.IsOwnerThread ||
-            process.NextPrepareVmCheckpoint(checkpoint.Vm) is not { } vm ||
-            console.NextPrepareTextScreen(checkpoint.Screen) is not { } screen) return false;
+        if (!NextBridge.IsRecording || !NextBridge.IsOwnerThread) return false;
+        NativeVmCheckpoint.Prepared? vm;
+        Action? screen;
+        try
+        {
+            vm = process.NextPrepareVmCheckpoint(checkpoint.Vm);
+            screen = vm is null ? null : console.NextPrepareTextScreen(checkpoint.Screen);
+        }
+        catch (InvalidDataException) { return false; }
+        if (vm is null || screen is null) return false;
         lock (inputGate)
         {
             pendingInput = null;
