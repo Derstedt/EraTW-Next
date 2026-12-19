@@ -98,6 +98,8 @@ internal sealed partial class EmueraConsole
             World: NativeObservation.Capture())
         {
             ButtonGeneration = LastButtonGeneration,
+            AtBuiltInTitle = process?.SystemState == GameProc.SystemStateCode.Openning &&
+                identity.RequestId >= 0 && InputType == GameProc.InputType.IntValue,
             WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null
         };
     }

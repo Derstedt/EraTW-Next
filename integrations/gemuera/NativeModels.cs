@@ -16,6 +16,7 @@ internal sealed record NativeFrame(
     bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
 {
     public NativeRegionFrame? Region { get; init; }
+    public bool AtBuiltInTitle { get; init; }
     public long ButtonGeneration { get; init; }
     public long LoadEpoch { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

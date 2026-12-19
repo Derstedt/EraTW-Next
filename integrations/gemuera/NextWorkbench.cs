@@ -18,7 +18,7 @@ public partial class NextWorkbench : Control
     private Label _state = null!, _source = null!, _page = null!, _worldStatus = null!;
     private VBoxContainer _choices = null!;
     private LineEdit _input = null!;
-    private Button _send = null!, _restart = null!, _stop = null!;
+    private Button _send = null!, _restart = null!, _stop = null!, _newGame = null!, _legacyLoad = null!;
     private NativeFrame? _shown;
     private LocalRoutes? _localRoutes;
     private NativeControl? _control;
@@ -122,6 +122,13 @@ public partial class NextWorkbench : Control
         _modern.AddChild(column);
         _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
         column.AddChild(_source);
+        var titleActions = new HBoxContainer();
+        column.AddChild(titleActions);
+        _newGame = new Button { Text = "开始新游戏", Visible = false };
+        _legacyLoad = new Button { Text = "读取原生档", Visible = false };
+        _newGame.Pressed += () => SubmitTitle(load: false);
+        _legacyLoad.Pressed += () => SubmitTitle(load: true);
+        titleActions.AddChild(_newGame); titleActions.AddChild(_legacyLoad);
         _worldStatus = new Label { Visible = false };
         column.AddChild(_worldStatus);
         BuildBackdrop(column);
@@ -380,6 +387,8 @@ public partial class NextWorkbench : Control
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         _input.Editable = waiting && _shown!.InputType is "StrValue" or "IntValue" or "AnyValue";
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
+        _newGame.Visible = _legacyLoad.Visible = NativeDecision.BuiltInTitleInput(_shown, load: false) is not null;
+        _newGame.Disabled = _legacyLoad.Disabled = !waiting;
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
         RenderRoutePanel();
@@ -416,6 +425,12 @@ public partial class NextWorkbench : Control
             RenderChoices(); RenderInput();
         }
         return queued;
+    }
+
+    private void SubmitTitle(bool load)
+    {
+        if (_shown is { } frame && NativeDecision.BuiltInTitleInput(frame, load) is { } original)
+            Submit(frame, original);
     }
 
     private void SendText()

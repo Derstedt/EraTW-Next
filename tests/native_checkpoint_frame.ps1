@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity', 'RouteProjection')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity', 'RouteProjection', 'TitleOpening')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,23 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'TitleOpening') {
+    $frameType = $assembly.GetType('EraTW.Next.GEmuera.NativeFrame', $true)
+    $titleInput = $assembly.GetType('EraTW.Next.GEmuera.NativeDecision', $true).GetMethod('BuiltInTitleInput', $flags)
+    $options = [System.Text.Json.JsonSerializerOptions]::new()
+    $fixture = '{"RequestId":5,"InputType":"IntValue","Lines":[],"Choices":[],"AtBuiltInTitle":true}'
+    $builtin = [System.Text.Json.JsonSerializer]::Deserialize($fixture, $frameType, $options)
+    $custom = [System.Text.Json.JsonSerializer]::Deserialize($fixture.Replace('true', 'false'), $frameType, $options)
+    $gone = [System.Text.Json.JsonSerializer]::Deserialize($fixture.Replace('":5', '":-1'), $frameType, $options)
+    if ($titleInput.Invoke($null, [object[]]@($builtin, $false)) -ne '0' -or
+        $titleInput.Invoke($null, [object[]]@($builtin, $true)) -ne '1' -or
+        $null -ne $titleInput.Invoke($null, [object[]]@($custom, $false)) -or
+        $null -ne $titleInput.Invoke($null, [object[]]@($gone, $false))) {
+        throw 'Opening input was not tied to the native built-in title contract.'
+    }
+    'PASS: built-in native title offers fresh new game and load without guessing script-owned inputs.'
+    return
+}
 if ($Case -eq 'RouteProjection') {
     $type = $assembly.GetType('EraTW.Next.GEmuera.LocalRoutes', $true)
     $frameType = $assembly.GetType('EraTW.Next.GEmuera.NativeFrame', $true)
