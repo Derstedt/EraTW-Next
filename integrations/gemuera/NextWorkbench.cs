@@ -15,7 +15,7 @@ public partial class NextWorkbench : Control
     private PanelContainer _modern = null!;
     private StyleBoxFlat _background = null!;
     private RichTextLabel _transcript = null!;
-    private Label _state = null!, _source = null!, _page = null!, _worldStatus = null!;
+    private Label _state = null!, _page = null!;
     private VBoxContainer _choices = null!;
     private LineEdit _input = null!;
     private Button _send = null!, _restart = null!, _stop = null!, _newGame = null!, _legacyLoad = null!;
@@ -93,6 +93,7 @@ public partial class NextWorkbench : Control
         toolbar.AddChild(_readingSize);
         BuildCheckpointPanel(toolbar);
         BuildRoutePanel(toolbar);
+        BuildInfoPanels(toolbar);
         _readingSize.Pressed += OpenReadingSize;
         _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         toolbar.AddChild(_state);
@@ -120,18 +121,14 @@ public partial class NextWorkbench : Control
         area.AddChild(_modern);
         var column = new VBoxContainer();
         _modern.AddChild(column);
-        _source = new Label { Text = "生产宿主：原生 VM / 原生存档 / 原生计时器" };
-        column.AddChild(_source);
-        var titleActions = new HBoxContainer();
+       var titleActions = new HBoxContainer();
         column.AddChild(titleActions);
         _newGame = new Button { Text = "开始新游戏", Visible = false };
         _legacyLoad = new Button { Text = "读取原生档", Visible = false };
         _newGame.Pressed += () => SubmitTitle(load: false);
         _legacyLoad.Pressed += () => SubmitTitle(load: true);
         titleActions.AddChild(_newGame); titleActions.AddChild(_legacyLoad);
-        _worldStatus = new Label { Visible = false };
-        column.AddChild(_worldStatus);
-        BuildBackdrop(column);
+       BuildBackdrop(column);
         BuildPortrait(column);
         BuildStage(column);
         _transcript = new RichTextLabel
@@ -140,7 +137,13 @@ public partial class NextWorkbench : Control
         };
         _readingMargins = new MarginContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _readingMargins.AddChild(_transcript);
-        column.AddChild(_readingMargins);
+        var readingRow = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+        column.AddChild(readingRow);
+        readingRow.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore });
+        var dialogue = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 10 };
+        readingRow.AddChild(dialogue);
+        dialogue.AddChild(_readingMargins);
+        readingRow.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore });
         _transcript.GuiInput += ContinueOnReadingClick;
         _readingMargins.GuiInput += ContinueOnReadingClick;
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
@@ -229,6 +232,7 @@ public partial class NextWorkbench : Control
     {
         _legacy = enabled;
         _readingSize.Visible = !enabled;
+        RenderInfo(_shown);
         RenderRoutePanel();
         _modern.Visible = !enabled;
         _native.Visible = enabled;
@@ -266,7 +270,7 @@ public partial class NextWorkbench : Control
                 _ = ObserveBackdropAsync(null);
                 ObservePortrait(null);
                 ClearStage();
-                _worldStatus.Hide();
+                RenderInfo(null);
                 _playerCanSubmit = false;
                 RenderChoices(); RenderInput();
                 AddHistorySession(journal);
@@ -307,7 +311,7 @@ public partial class NextWorkbench : Control
                 _state.Text = terminal.Error;
                 _ = ObserveBackdropAsync(terminal);
                 ObservePortrait(terminal);
-                _worldStatus.Hide();
+                RenderInfo(null);
                 _send.Disabled = true; _input.Editable = false;
             }
         }
@@ -357,10 +361,8 @@ public partial class NextWorkbench : Control
                 if (!NativeDecision.KeepsTextDraft(_shown, frame)) _input.Clear();
                 _shown = frame;
                 _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
-                _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
-                _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
-                _worldStatus.Text = NativeStatus.Describe(frame);
-                _worldStatus.Visible = _worldStatus.Text.Length > 0;
+                _state.Text = frame.Error ?? "";
+                RenderInfo(frame);
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy) SetLegacy(true);

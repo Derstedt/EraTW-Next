@@ -16,6 +16,8 @@ internal static class NativeObservation
     private static ImmutableArray<NativeWatch> _watches = [
         new("day", "DAY", [0]), new("time", "TIME", [0]),
         new("master", "MASTER", [0]), new("target", "TARGET", [0]),
+        new("masterName", "NAME", [], "master"), new("masterCallName", "CALLNAME", [], "master"),
+        new("targetName", "NAME", [], "target"), new("targetCallName", "CALLNAME", [], "target"),
         new("selectedCommand", "SELECTCOM", [0])
     ];
 
