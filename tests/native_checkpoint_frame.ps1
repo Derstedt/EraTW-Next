@@ -93,6 +93,8 @@ if ($Case -eq 'ContentIdentity') {
         $initial = $read.Invoke($null, @($root))
         [void][IO.Directory]::CreateDirectory((Join-Path $root 'sav'))
         [IO.File]::WriteAllText((Join-Path $root 'sav/save99.sav'), 'private slot')
+        [void][IO.Directory]::CreateDirectory((Join-Path $root 'DEBUG'))
+        [IO.File]::WriteAllText((Join-Path $root 'DEBUG/load_times.log'), '[LOADTIME] csv: 127ms')
         if ($null -eq $initial -or $initial -cne $read.Invoke($null, @($root))) {
             throw 'An isolated native slot changed or prevented content binding.'
         }
@@ -105,11 +107,11 @@ if ($Case -eq 'ContentIdentity') {
             [IO.File]::Delete($extra)
         }
     } finally {
-        foreach ($name in @($entries.Keys) + @('sav/save99.sav', 'lazyloading.cfg','unknown.dll')) {
+        foreach ($name in @($entries.Keys) + @('sav/save99.sav', 'DEBUG/load_times.log', 'lazyloading.cfg','unknown.dll')) {
             $entryFile = Join-Path $root $name
             if ([IO.File]::Exists($entryFile)) { [IO.File]::Delete($entryFile) }
         }
-        foreach ($name in 'ERB','CSV','lang','sav') {
+        foreach ($name in 'ERB','CSV','lang','sav','DEBUG') {
             $dir = Join-Path $root $name
             if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) }
         }

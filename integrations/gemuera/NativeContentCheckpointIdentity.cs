@@ -29,7 +29,12 @@ internal static class NativeContentCheckpointIdentity
                     if (name is "ERB" or "CSV" or "RESOURCES" or "LANG") directories.Push(path);
                     else if (name == "DEBUG")
                     {
-                        if (Directory.EnumerateFileSystemEntries(path).Any()) return null;
+                        // Process.cs appends startup timings here. This log is
+                        // neither game input nor part of the checkpoint world.
+                        foreach (string debugFile in Directory.EnumerateFileSystemEntries(path))
+                            if (!Path.GetFileName(debugFile).Equals("load_times.log", StringComparison.OrdinalIgnoreCase) ||
+                                (File.GetAttributes(debugFile) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                                return null;
                     }
                     else if (name == "SAV")
                     {
