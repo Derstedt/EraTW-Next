@@ -491,11 +491,34 @@ if ($Case -ne 'Frame') {
                 $bridge.GetProperty('HistoryDirectory').SetValue($null, $logDirectory)
                 try {
                     [void]$bridge.GetMethod('Begin').Invoke($null, $null)
+                    $slots = Join-Path $logDirectory 'slots'
+                    [void]$threadType.GetMethod('NextBindCheckpointProfile', $flags).Invoke($thread, [object[]]@($slots.PSObject.BaseObject, 'verified-fixture-v1'))
+                    [void]$threadType.GetMethod('NextBeginCheckpointSession', $flags).Invoke($thread, $null)
+                    $observe = $threadType.GetMethod('NextObserveCheckpointWait', $flags)
+                    $rolling = Join-Path $slots 'automatic.checkpoint'
+                    if (-not $observe.Invoke($thread, [object[]]@($console)) -or
+                        $observe.Invoke($thread, [object[]]@($console))) {
+                        throw 'Original native wait did not produce exactly one automatic slot write.'
+                    }
+                    $originalSlot = [IO.File]::ReadAllText($rolling)
+                    $firstNode = ($originalSlot | ConvertFrom-Json).Node
+                    $store = $threadType.GetField('nextCheckpointStore', $flags).GetValue($thread)
+                    $read = $store.GetType().GetMethod('Read', $flags)
+                    try {
+                        [void]$read.Invoke($store, [object[]]@($null, 'verified-fixture-v2'))
+                        throw 'The rolling slot opened under a different effective combination.'
+                    } catch {
+                        if ($_.Exception.GetBaseException() -isnot [IO.InvalidDataException]) { throw }
+                    }
+                    $record = $read.Invoke($store, [object[]]@($null, 'verified-fixture-v1'))
                     [void]$bridge.GetMethod('Publish').Invoke($null, [object[]]@($console, $true))
                     $before = $latest.GetValue($null)
                     $captureCheckpoint = $threadType.GetMethod('NextCaptureTextCheckpoint', $flags)
                     $sessionCheckpoint = $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))
                     if ($null -eq $sessionCheckpoint) { throw 'No owner-thread checkpoint was captured.' }
+                    $slotJson = [Text.Encoding]::UTF8.GetString($record.Payload)
+                    $options = [System.Text.Json.JsonSerializerOptions]::new()
+                    $sessionCheckpoint = [System.Text.Json.JsonSerializer]::Deserialize($slotJson, $sessionCheckpoint.GetType(), $options)
                     $submit = $threadType.GetMethod('TrySubmitNext', $flags)
                     if (-not $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
                         throw 'Could not queue the original request for the restore test.'
@@ -523,6 +546,17 @@ if ($Case -ne 'Frame') {
                         throw 'The previous input survived a successful owner-thread restore.'
                     }
                     $copy = $process.State
+                    if ($observe.Invoke($thread, [object[]]@($console)) -or [IO.File]::ReadAllText($rolling) -cne $originalSlot) {
+                        throw 'A restored first frame rewrote the automatic slot.'
+                    }
+                    $nextWait = $sessionCheckpoint.Vm.Execution.Wait
+                    $newRequest = $nextWait.GetType().GetMethod('Restore', $flags).Invoke($nextWait, $null)
+                    [void]$consoleType.GetMethod('NextInstallCheckpointWait', $flags).Invoke($console, [object[]]@($newRequest))
+                    if (-not $observe.Invoke($thread, [object[]]@($console))) { throw 'Fresh native wait did not advance the rolling slot.' }
+                    $nextNode = ([IO.File]::ReadAllText($rolling) | ConvertFrom-Json).Node
+                    if ($nextNode.Branch -eq $firstNode.Branch -or $nextNode.Ordinal -ne 1) {
+                        throw 'Progress after restore did not start a separate branch.'
+                    }
                 } finally {
                     [void]$bridge.GetMethod('End').Invoke($null, [object[]]@($null))
                 }

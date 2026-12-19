@@ -66,11 +66,14 @@ def patch_thread(text: str) -> str:
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +
-        "\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+    marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
+    text = replace_once(text, marker, marker + "\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
-    text = replace_once(text, marker, marker + "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
+    text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
+        "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
     # Publish the resulting revision while the old envelope still owns the
     # mailbox. Releasing first permits a late duplicate of the old frame.
     text = replace_once(text, "void CompletePendingInput(PendingInput completedInput)",
