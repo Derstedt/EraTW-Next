@@ -69,6 +69,10 @@ public partial class NextWorkbench : Control
         NativeCallTrace.Configure(OS.GetCmdlineUserArgs()
             .Where(a => a.StartsWith(tracePrefix, StringComparison.Ordinal)).Select(a => a[tracePrefix.Length..]));
         NextBridge.HistoryDirectory = ProjectSettings.GlobalizePath("user://next/history");
+        if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
+            EmueraThread.instance.NextConfigureFixtureCheckpoints(
+                ProjectSettings.GlobalizePath("res://"), _gameRoot,
+                ProjectSettings.GlobalizePath("user://next/original-fixture-checkpoints"));
         NextBridge.Enabled = true;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var layout = new VBoxContainer();

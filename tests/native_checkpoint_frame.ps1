@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,38 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'FixtureIdentity') {
+    $identity = $assembly.GetType('EraTW.Next.GEmuera.NativeFixtureCheckpointIdentity', $true)
+    $read = $identity.GetMethod('ReadStatic', $flags)
+    $complete = $identity.GetMethod('Complete', $flags)
+    $project = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('eratw-identity-' + [guid]::NewGuid()))
+    $root = [IO.Path]::Combine($project, 'Next', 'fixture')
+    $inputs = [ordered]@{'ERB/MAIN.ERB' = '@MAIN'; 'CSV/GAMEBASE.CSV' = 'NAME,Original'}
+    $files = [ordered]@{}
+    foreach ($entry in $inputs.GetEnumerator()) {
+        $file = [IO.Path]::Combine($root, $entry.Key)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::WriteAllText($file, $entry.Value)
+        $files['Next/fixture/' + $entry.Key] = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+    }
+    $marker = @{upstream = 'ff3ce7e090f33c8f935878765e345e9cf1b8904c'; files = $files}
+    [IO.File]::WriteAllText([IO.Path]::Combine($project, '.next-overlay.json'), ($marker | ConvertTo-Json))
+    $inputsBefore = $read.Invoke($null, [object[]]@($project, $root))
+    if ($null -eq $inputsBefore -or $null -ne $read.Invoke($null, [object[]]@($project, $project))) {
+        throw 'Only the manifest-backed fixture root should be eligible.'
+    }
+    $mvid = $assembly.ManifestModule.ModuleVersionId
+    $v1 = $complete.Invoke($null, [object[]]@($inputsBefore, 'snake', 'effective-config-v1', $mvid, $mvid))
+    [IO.File]::WriteAllText([IO.Path]::Combine($project, 'automatic.checkpoint'), 'writable profile content')
+    if ($read.Invoke($null, [object[]]@($project, $root)) -cne $inputsBefore -or
+        $complete.Invoke($null, [object[]]@($inputsBefore, 'snake', 'effective-config-v2', $mvid, $mvid)) -ceq $v1) {
+        throw 'Slot data affected identity or an effective config change was ignored.'
+    }
+    [IO.File]::WriteAllText([IO.Path]::Combine($root, 'ERB', 'EXTRA.ERB'), '@UNKNOWN')
+    if ($null -ne $read.Invoke($null, [object[]]@($project, $root))) { throw 'An unmanaged script was accepted.' }
+    'PASS: composed fixture identity excludes slots, records effective configuration and refuses unmanaged scripts.'
+    return
+}
 if ($Case -eq 'TextDisplay') {
     $screenType = $assembly.GetType('MinorShift.Emuera.GameView.NativeTextDisplay', $true)
     $consoleType = $assembly.GetType('MinorShift.Emuera.GameView.EmueraConsole', $true)

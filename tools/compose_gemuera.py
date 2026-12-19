@@ -67,6 +67,9 @@ def patch_thread(text: str) -> str:
 
     void WorkCore()
 \t{""")
+    start = "MinorShift.Emuera.Program.Main(new string[0] { });"
+    text = replace_once(text, start, "var nextFixtureInputs = NextCheckFixtureBeforeStart(effectiveDebug);\n\t\t"
+        + start + "\n        NextCheckFixtureAfterStart(nextFixtureInputs);")
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +

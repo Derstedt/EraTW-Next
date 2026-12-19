@@ -72,6 +72,29 @@ public partial class EmueraThread
         }
     }
 
+    private (string Project, string Root, string Slots)? nextFixtureProfile;
+
+    internal void NextConfigureFixtureCheckpoints(string project, string root, string slots) =>
+        nextFixtureProfile = (project, root, slots);
+
+    private string? NextCheckFixtureBeforeStart(bool debug) =>
+        !debug && nextFixtureProfile is { } profile
+            ? NativeFixtureCheckpointIdentity.ReadStatic(profile.Project, profile.Root) : null;
+
+    private void NextCheckFixtureAfterStart(string? before)
+    {
+        if (nextFixtureProfile is not { } profile) return;
+        nextCheckpointStore = null;
+        if (before is null || MinorShift.Emuera.Program.ExeDir is not { } actualRoot ||
+            MinorShift.Emuera.GlobalStatic.Process is null ||
+            NativeFixtureCheckpointIdentity.ReadStatic(profile.Project, actualRoot) != before) return;
+        nextCheckpointContent = NativeFixtureCheckpointIdentity.Complete(before,
+            MinorShift.Emuera.Program.CoreProfile.ToString(), MinorShift.Emuera.JSONConfig.Data,
+            typeof(EmueraThread).Module.ModuleVersionId,
+            typeof(GEmuera.Core.Compatibility.BuiltInDialectCatalog).Module.ModuleVersionId);
+        nextCheckpointStore = new WaitCheckpointStore(profile.Slots);
+    }
+
     // The host must supply the verified effective content/format identity and
     // a private profile directory. Until it can, the real loop leaves this off.
     internal void NextBindCheckpointProfile(string folder, string contentIdentity)
