@@ -155,10 +155,28 @@ public partial class NextWorkbench : Control
         {
             int slot = i;
             var button = new Button { Visible = false };
+            (NativeFrame Frame, long Character)? targetPress = null;
+            button.ButtonDown += () =>
+            {
+                targetPress = _shown is { } frame && _choiceOffset + slot < frame.Choices.Length &&
+                    TargetForChoice(frame, frame.Choices[_choiceOffset + slot]) is { } target
+                    ? (frame, target.Index) : null;
+            };
             button.Pressed += () =>
             {
+                if (targetPress is { } captured)
+                {
+                    targetPress = null;
+                    if (_choiceOffset + slot < captured.Frame.Choices.Length &&
+                        TargetForChoice(captured.Frame, captured.Frame.Choices[_choiceOffset + slot])?.Index == captured.Character)
+                        SelectTarget(captured.Frame, captured.Character);
+                    return;
+                }
                 if (_shown is { } frame && _choiceOffset + slot < frame.Choices.Length)
-                    Submit(frame, frame.Choices[_choiceOffset + slot].Value);
+                {
+                    var choice = frame.Choices[_choiceOffset + slot];
+                    if (TargetForChoice(frame, choice) is null) Submit(frame, choice.Value);
+                }
             };
             _choices.AddChild(button);
             _choiceButtons[i] = button;
@@ -426,11 +444,19 @@ public partial class NextWorkbench : Control
             int index = _choiceOffset + i;
             bool present = frame is not null && index < frame.Choices.Length;
             button.Visible = present;
-            if (!present) continue;
+            if (!present)
+            {
+                button.Name = $"NativeChoice{i}";
+                continue;
+            }
             var choice = frame!.Choices[index];
-            button.Text = _localRoutes?.Match(frame, choice) is { } route
-                ? string.Create(CultureInfo.InvariantCulture, $"{choice.Label}  \u2192 {route.ToArea}/{route.ToRoom}")
-                : choice.Label;
+            var target = TargetForChoice(frame, choice);
+            button.Name = target is null ? $"NativeChoice{i}" : $"NativeTargetId{target.Index}";
+            button.Text = target is not null
+                ? (target.Number is long id ? $"ID {id} · {choice.Label}" : $"索引 {target.Index} · {choice.Label}")
+                : _localRoutes?.Match(frame, choice) is { } route
+                    ? string.Create(CultureInfo.InvariantCulture, $"{choice.Label}  \u2192 {route.ToArea}/{route.ToRoom}")
+                    : choice.Label;
             button.Disabled = !_playerCanSubmit || _transitioning || frame.Ended || frame.RequestId < 0 ||
                 _submittedRevision == frame.Revision || _presentationFailure is not null;
         }

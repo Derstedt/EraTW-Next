@@ -37,6 +37,30 @@ internal static class NativeDecision
         frame is { AtBuiltInTitle: true, Ended: false, Error: null, RequestId: >= 0, InputType: "IntValue" }
             ? (load ? "1" : "0") : null;
 
+    // A character's ID is a label, not a VM input. Only forward a unique
+    // TARGET_CHANGE option the source-bound adapter observed in this wait.
+    internal static NativeChoice? TargetChoice(NativeFrame? frame, long character)
+    {
+        if (frame is not { Ended: false, Error: null, RequestId: >= 0, Region.Status: "observed" } ||
+            frame.InputType is not ("IntValue" or "StrValue") ||
+            !frame.Region.People.Any(person => person.Index == character && !person.IsTarget))
+            return null;
+        NativeChoice? match = null;
+        foreach (var candidate in frame.Region.Candidates)
+        {
+            if (candidate.Kind != "target" || candidate.Character != character ||
+                candidate.Source.Function != "TARGET_CHANGE" || candidate.Availability != "advertised" ||
+                !candidate.Unambiguous || candidate.ChoiceIndex < 0 || candidate.ChoiceIndex >= frame.Choices.Length)
+                continue;
+            var choice = frame.Choices[candidate.ChoiceIndex];
+            if (choice.Value != candidate.Value || choice.Label != candidate.Label ||
+                frame.Choices.Count(option => option.Value == choice.Value) != 1) continue;
+            if (match is not null) return null;
+            match = choice;
+        }
+        return match;
+    }
+
     public static bool Allows(NativeFrame? frame, string context, string value) =>
         frame is { Ended: false, Error: null } && frame.RequestId >= 0 &&
         frame.InputType is "IntValue" or "StrValue" &&

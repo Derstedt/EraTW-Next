@@ -25,14 +25,27 @@ public partial class NextWorkbench
             return;
         }
         _portrait = new NextPortraitStage {
-            PackagePath = path, LayerOrder = layers, Visible = false,
+            Name = "NativeTargetPortrait", PackagePath = path, LayerOrder = layers, Visible = false,
             CustomMinimumSize = new(0, 128), MouseFilter = MouseFilterEnum.Ignore
+        };
+        _portrait.GuiInput += input =>
+        {
+            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } &&
+                _portrait.IsVisibleInTree() && SelectTarget(_shown, _portraitTarget))
+                GetViewport().SetInputAsHandled();
         };
         column.AddChild(_portrait);
         _portrait.SetReducedMotion(args.Contains("--next-reduced-motion"));
     }
 
-    private void ObservePortrait(NativeFrame? frame) =>
-        _portrait?.ShowBoundPortrait(frame is { RequestId: >= 0 } &&
+    private void ObservePortrait(NativeFrame? frame)
+    {
+        if (_portrait is null) return;
+        bool offered = NativeDecision.TargetChoice(frame, _portraitTarget) is not null;
+        bool visible = _portrait.ShowBoundPortrait(offered || frame is { RequestId: >= 0 } &&
             NativeStatus.ReadNumber(frame, "target") == _portraitTarget);
+        bool clickable = visible && offered && CanSelectTarget(frame);
+        _portrait.MouseFilter = clickable ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        _portrait.MouseDefaultCursorShape = clickable ? CursorShape.PointingHand : CursorShape.Arrow;
+    }
 }
