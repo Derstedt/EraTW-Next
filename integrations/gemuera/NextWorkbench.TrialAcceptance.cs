@@ -38,7 +38,7 @@ public partial class NextWorkbench
         var mapArt = _scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
-                notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
+                hud = _scroll?.HudSnapshot(), notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
                 ready = ScrollReady(), history = ReadingHistory, art = MediaPanelOpen,
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
                 savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",

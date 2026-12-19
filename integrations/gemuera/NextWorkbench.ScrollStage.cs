@@ -49,13 +49,7 @@ public partial class NextWorkbench
             _atmosphere.Draw += DrawStageAtmosphere;
             _listener = MediaLayer(296,178,668,916, false);
             Lead = MediaLayer(958,114,728,976, false);
-            _locPanel = CreateChrome(this,38,24,356,76,out _locDeco,false);
-            _locBar = At(_locPanel,new ColorRect { MouseFilter=MouseFilterEnum.Ignore },0,0,4,76);
-            _locNameLabel = AddLabel(_locPanel,"",22,8,192,38,26,_inkLabels);
-            _locTagLabel = AddLabel(_locPanel,"",23,45,190,22,15,_accentLabels);
-            AddRule(_locPanel,222,16,1,44);
-            _clock = AddLabel(_locPanel,"",236,10,106,32,22,_accentLabels,true,HorizontalAlignment.Center);
-            _day = AddLabel(_locPanel,"",236,42,106,24,15,_mutedLabels,align:HorizontalAlignment.Center);
+            BuildLocationCard();
             _topPanel = CreateChrome(this,1462,24,420,60,out _topDeco,false);
             KeyButton(_topPanel,"历史",10,9,86,42,History);
             KeyButton(_topPanel,"全部行动",102,9,116,42,() => OpenList(false));
@@ -164,8 +158,9 @@ public partial class NextWorkbench
             bool left = _left.Visible && _leftTall, right = _right.Visible && _rightTall;
             void Side(Panel panel, Control deco, Button tab, Button height, Control body, bool tall, bool first)
             {
-                panel.Position = new Vector2(panel.Position.X,tall?12:146);
-                panel.Size = new Vector2(308,tall?1056:Menu?548:292);
+                float top = first ? _locPanel.Position.Y + _locPanel.Size.Y + 14 : tall ? 12 : 146;
+                panel.Position = new Vector2(panel.Position.X,top);
+                panel.Size = new Vector2(308,tall ? 1068-top : Menu ? 548 : 292);
                 deco.Size = panel.Size; deco.QueueRedraw();
                 body.GetParent<Control>().Size = new Vector2(282,panel.Size.Y-93);
                 height.Text=tall?"还原":"全高";
@@ -174,7 +169,6 @@ public partial class NextWorkbench
             }
             Side(_left,_leftDeco,_leftTab,_leftHeight,_sceneList,left,true);
             Side(_right,_rightDeco,_rightTab,_rightHeight,_targetList,right,false);
-            _locPanel.Position=new Vector2(left?354:38,24);
             _topPanel.Position=new Vector2(right?1146:1462,24);
             float start=left?354:230, end=right?1566:1690;
             LayoutReading(start,end-start);
@@ -197,10 +191,7 @@ public partial class NextWorkbench
                 ? place!.Name! : _owner.MediaSceneKey.Length>0 ? _owner.MediaSceneLabel : "";
             _locale=ScrollPaper.ResolveLocale(location);
             _emblem=ScrollPaper.ResolveEmblem(speaker);
-            _locNameLabel.Text=location;
-            _locTagLabel.Text=title?"标题":place?.Name is null?"":ScrollPaper.LocaleTag(_locale);
-            _clock.Text=!title && place?.Time is long t?$"{t/60:00} : {t%60:00}":"—";
-            _day.Text=!title && place?.Day is long d?$"第 {d} 日":"";
+            SetLocationCard(frame, location, title);
             _leftTitle.Text=title?"◆  主菜单":menu?"◆  行动":"◆  场景";
             _rightTitle.Text=Lead.Texture is not null && _owner.MediaActorKey.Length>0 ? _owner.MediaActorLabel : menu?"◆  互动":"◆  对话";
             _options.Clear();
@@ -294,7 +285,7 @@ public partial class NextWorkbench
             Paper.SetScene(_locale,_emblem); Paper.SetLook(_night,_still,Speaker.Visible);
             TintAtlas();
             var style=Box(ScaleAlpha(p.ChromeBg),p.ChromeBorder,1,6,0,0,p.ChromeShadow,10);
-            foreach (var panel in new[]{_locPanel,_topPanel,_left,_right,_settings,_windowPanel,_atlas})
+            foreach (var panel in new[]{_topPanel,_left,_right,_settings,_windowPanel,_atlas})
             {
                 panel.AddThemeStyleboxOverride("panel",style);
                 panel.GetChild<Control>(0).QueueRedraw();
