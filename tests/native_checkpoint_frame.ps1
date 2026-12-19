@@ -140,6 +140,10 @@ if ($Case -eq 'TextDisplay') {
         $button.Width = 90
         $buttons.SetValue($button, $i)
     }
+    $originProp = $buttonType.GetProperty('NextOrigin', $flags)
+    $origin = [Activator]::CreateInstance($assembly.GetType('EraTW.Next.GEmuera.NativeSource', $true),
+        [object[]]@('MAP.ERB', 8, 'DRAW_MAP'))
+    $originProp.SetValue($buttons.GetValue(1), $origin)
     $line = $lineType.GetConstructors()[0].Invoke([object[]]@($buttons, $true, $false))
     $line.SetAlignment('RIGHT', 400)
     $line.IsLineEnd = $false
@@ -162,6 +166,7 @@ if ($Case -eq 'TextDisplay') {
         $copy[0].Buttons[0].Input -ne 12 -or $copy[0].Buttons[1].Input -ne 12 -or
         $copy[0].Buttons[0].PointX -ne $line.Buttons[0].PointX -or
         $copy[0].Buttons[1].StrArray[0].Str -ne 'choice 1' -or
+        -not $origin.Equals($originProp.GetValue($copy[0].Buttons[1])) -or
         $copy[0].Buttons[1].StrArray[0].StringStyle.FontStyle -ne 'Bold' -or $console.NewButtonGeneration -ne 42) {
         throw 'Reconstruction lost native display semantics or changed the active button generation.'
     }
@@ -541,6 +546,10 @@ if ($Case -ne 'Frame') {
                 $processType.GetField('state', $flags).SetValue($process, $state)
                 $processType.GetField('originalState', $flags).SetValue($process, $state)
                 $processType.GetField('vEvaluator', $flags).SetValue($process, $evaluator)
+                $day = [int][Enum]::Parse($flagCode, 'DAY') -band [int][Enum]::Parse($flagCode, '__LOWERCASE__')
+                $time = [int][Enum]::Parse($flagCode, 'TIME') -band [int][Enum]::Parse($flagCode, '__LOWERCASE__')
+                $evaluator.VariableData.DataIntegerArray[$day][0] = 3L
+                $evaluator.VariableData.DataIntegerArray[$time][0] = 719L
                 $evaluator.VariableData.DataIntegerArray[$flag][80] = 2L
                 [void]$evaluator.GetNextRand(100L)
                 $captureVm = $processType.GetMethod('NextCaptureVmCheckpoint', $flags)
@@ -619,6 +628,11 @@ if ($Case -ne 'Frame') {
                     if (-not $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
                         throw 'Could not queue the original request for the restore test.'
                     }
+                    # An observed future branch has advanced its calendar and settled.
+                    # Disk restore must not run the day-end or replay that settlement.
+                    $evaluator.VariableData.DataIntegerArray[$day][0] = 4L
+                    $evaluator.VariableData.DataIntegerArray[$time][0] = 0L
+                    $evaluator.VariableData.DataIntegerArray[$flag][80] = 0L
                     $pending = $threadType.GetField('pendingInput', $flags)
                     $queued = $pending.GetValue($thread)
                     if ($null -ne $captureCheckpoint.Invoke($thread, [object[]]@($process, $console))) {
@@ -658,6 +672,11 @@ if ($Case -ne 'Frame') {
                         }
                     } finally { $running.SetValue($thread, $false) }
                     $after = $latest.GetValue($null)
+                    if ($evaluator.VariableData.DataIntegerArray[$day][0] -ne 3 -or
+                        $evaluator.VariableData.DataIntegerArray[$time][0] -ne 719 -or
+                        $evaluator.VariableData.DataIntegerArray[$flag][80] -ne 2) {
+                        throw 'Restoring a wait inherited the abandoned future calendar or its settlement.'
+                    }
                     if ($null -ne $pending.GetValue($thread) -or $after.RequestId -eq $before.RequestId -or
                         $after.InputType -ne $before.InputType -or $after.LoadEpoch -ne ($before.LoadEpoch + 1) -or
                         $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {

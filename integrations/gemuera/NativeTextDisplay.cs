@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using EraTW.Next.GEmuera;
 
 using MinorShift.Emuera.Sub;
 using uEmuera.Drawing;
@@ -33,7 +34,7 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
 
     internal sealed record Button(Text[] Spans, bool IsButton, bool IsInteger, long Number, string? Value,
         long Generation, int X, int Width, float SubPixel, bool Locked, int RelativeX,
-        string? Title, string? ErrorFile, int ErrorLine);
+        string? Title, string? ErrorFile, int ErrorLine, NativeSource? Origin);
 
     internal sealed record Line(Button[] Buttons, int Number, bool Logical, bool Temporary, bool Ends,
         DisplayLineAlignment Align, int? Background);
@@ -55,7 +56,7 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
                 }
                 buttons.Add(new(spans.ToArray(), button.IsButton, button.IsInteger, button.Input, button.Inputs,
                     button.Generation, button.PointX, button.Width, button.XsubPixel, button.PointXisLocked,
-                    button.RelativePointX, button.Title, button.ErrPos?.Filename, button.ErrPos?.LineNo ?? 0));
+                    button.RelativePointX, button.Title, button.ErrPos?.Filename, button.ErrPos?.LineNo ?? 0, button.NextOrigin));
             }
             lines.Add(new(buttons.ToArray(), line.LineNo, line.IsLogicalLine, line.IsTemporary,
                 line.IsLineEnd, line.Align, line.TextBackgroundColor?.ToArgb()));
@@ -98,6 +99,7 @@ internal sealed partial class ConsoleButtonString
         Input = saved.Number, Inputs = saved.Value!, Generation = saved.Generation,
         PointX = saved.X, Width = saved.Width, XsubPixel = saved.SubPixel,
         PointXisLocked = saved.Locked, RelativePointX = saved.RelativeX, Title = saved.Title!,
+        NextOrigin = saved.Origin,
         ErrPos = saved.ErrorFile is { } file ? new ScriptPosition(file, saved.ErrorLine) : null
     };
 }
