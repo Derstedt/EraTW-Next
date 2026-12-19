@@ -20,7 +20,7 @@ from tools.authoring.file_lock import document_lock
 from tools.compose_gemuera import PIN
 
 
-SLOT = re.compile(r'(?:sav/)?save0[0-9]\.sav')
+SLOT = re.compile(r'(?:sav/)?save[0-9]{2}\.sav')
 DIGEST = re.compile('[0-9a-f]{64}')
 # CPython TemporaryDirectory names from this and previous launches. Never descend
 # into abandoned workspaces: only a digest partition's current pointer is live.
