@@ -137,9 +137,9 @@ public partial class EmueraThread
     private CheckpointNode? NextNodeFor(long request, NextTextCheckpoint saved)
     {
         if (nextCheckpointRequest == request) return nextCheckpointNode;
-        if (saved.Vm.Execution.Stack.Line is not { } continuation) return null;
+        if (saved.Vm.ContinuationKey() is not { } continuation) return null;
         var node = new CheckpointNode(nextCheckpointBranch, ++nextCheckpointOrdinal,
-            nextCheckpointContent, JsonSerializer.Serialize(continuation));
+            nextCheckpointContent, continuation);
         nextCheckpointRequest = request;
         return nextCheckpointNode = node;
     }
@@ -174,9 +174,17 @@ public partial class EmueraThread
 
     internal bool NextSaveManualCheckpoint(Process process, EmueraConsole console, int slot)
     {
-        if (slot < 0 || nextCheckpointStore is not { } store ||
-            NextCaptureTextCheckpoint(process, console) is not { } saved ||
-            NextNodeFor(console.NextIdentity().RequestId, saved) is not { } node) return false;
+        if (slot < 0 || nextCheckpointStore is not { } store) return false;
+        if (NextCaptureTextCheckpoint(process, console) is not { } saved)
+        {
+            Godot.GD.PushWarning("H05 capture refused: " + console.NextDescribeCheckpointDisplay());
+            return false;
+        }
+        if (NextNodeFor(console.NextIdentity().RequestId, saved) is not { } node)
+        {
+            Godot.GD.PushWarning("H05 capture has no resumable native source line.");
+            return false;
+        }
         try
         {
             store.SaveManual(slot, node, JsonSerializer.SerializeToUtf8Bytes(saved));
@@ -203,8 +211,8 @@ public partial class EmueraThread
         {
             return false;
         }
-        if (saved is not { Vm: { Execution.Stack.Line: { } continuation }, Screen: not null } ||
-            JsonSerializer.Serialize(continuation) != record.Node.Continuation ||
+        if (saved is not { Vm.Execution.Stack: not null, Screen: not null } || saved.Vm.ContinuationKey() is not { } continuation ||
+            continuation != record.Node.Continuation ||
             !NextRestoreTextCheckpoint(process, console, saved, slot)) return false;
         nextCheckpointRequest = nextObservedWait;
         nextCheckpointNode = record.Node; // manual copy of the restored node retains its identity
@@ -246,7 +254,7 @@ public partial class EmueraThread
         NextBridge.Record("clear");
         NextBridge.Record("background", unchecked((uint)checkpoint.Screen.Background).ToString("X8"));
         foreach (var line in checkpoint.Screen.Display.Lines)
-            NextBridge.Record("append", string.Concat(line.Buttons.SelectMany(b => b.Spans).Select(p => p.Value)));
+            NextBridge.Record("append", string.Concat(line.Buttons.SelectMany(NativeTextDisplay.NativeText)));
         NextBridge.Publish(console, force: true);
         return true;
     }

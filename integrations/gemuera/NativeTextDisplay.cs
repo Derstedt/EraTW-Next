@@ -34,7 +34,17 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
 
     internal sealed record Button(Text[] Spans, bool IsButton, bool IsInteger, long Number, string? Value,
         long Generation, int X, int Width, float SubPixel, bool Locked, int RelativeX,
-        string? Title, string? ErrorFile, int ErrorLine, NativeSource? Origin);
+        string? Title, string? ErrorFile, int ErrorLine, NativeSource? Origin, Visual[]? Visuals = null);
+
+    internal sealed record Visual(int Index, NextInlineImage? Image = null, NextInlineShape? Shape = null, NextInlineBox? Box = null)
+    {
+        internal string? Text => Image?.Part.Value ?? Shape?.Part.Value ?? Box?.Part.Value;
+        internal AConsoleDisplayPart? Restore(EmueraConsole console, Func<long, long>? mapGeneration) =>
+            Image is { } image ? ConsoleImagePart.NextRestoreImage(image) :
+            Shape is { } shape ? ConsoleShapePart.NextRestoreShape(shape) :
+            Box is { } box && box.Children.Restore(console, mapGeneration) is { } children
+                ? ConsoleDivPart.NextRestoreBox(box, children) : null;
+    }
 
     internal sealed record Line(Button[] Buttons, int Number, bool Logical, bool Temporary, bool Ends,
         DisplayLineAlignment Align, int? Background);
@@ -49,14 +59,28 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
             foreach (var button in line.Buttons)
             {
                 var spans = new List<Text>();
+                var visuals = new List<Visual>();
+                int index = 0;
                 foreach (var part in button.StrArray)
                 {
-                    if (part is not ConsoleStyledString { Error: false } span) return null;
-                    spans.Add(Text.Capture(span));
+                    if (part is null || part.Error) return null;
+                    switch (part)
+                    {
+                        case ConsoleStyledString span: spans.Add(Text.Capture(span)); break;
+                        case ConsoleImagePart image when image.NextCaptureImage() is { } saved:
+                            visuals.Add(new(index, Image: saved)); break;
+                        case ConsoleRectangleShapePart rect: visuals.Add(new(index, Shape: rect.NextCaptureRectangle())); break;
+                        case ConsoleSpacePart space: visuals.Add(new(index, Shape: space.NextCaptureShape(true))); break;
+                        case ConsoleDivPart box when Capture(box.Children) is { } children:
+                            visuals.Add(new(index, Box: NextInlineBox.Capture(box, children))); break;
+                        default: return null;
+                    }
+                    index++;
                 }
                 buttons.Add(new(spans.ToArray(), button.IsButton, button.IsInteger, button.Input, button.Inputs,
                     button.Generation, button.PointX, button.Width, button.XsubPixel, button.PointXisLocked,
-                    button.RelativePointX, button.Title, button.ErrPos?.Filename, button.ErrPos?.LineNo ?? 0, button.NextOrigin));
+                    button.RelativePointX, button.Title, button.ErrPos?.Filename, button.ErrPos?.LineNo ?? 0, button.NextOrigin,
+                    visuals.Count == 0 ? null : visuals.ToArray()));
             }
             lines.Add(new(buttons.ToArray(), line.LineNo, line.IsLogicalLine, line.IsTemporary,
                 line.IsLineEnd, line.Align, line.TextBackgroundColor?.ToArgb()));
@@ -64,6 +88,14 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
         return new(lines.ToArray());
     }
 
+    internal static IEnumerable<string?> NativeText(Button button)
+    {
+        var visuals = button.Visuals ?? [];
+        int text = 0, visual = 0;
+        for (int i = 0; i < button.Spans.Length + visuals.Length; i++)
+            yield return visual < visuals.Length && visuals[visual].Index == i
+                ? visuals[visual++].Text : button.Spans[text++].Value;
+    }
     internal ConsoleDisplayLine[]? Restore(EmueraConsole console, Func<long, long>? mapGeneration = null)
     {
         var lines = new List<ConsoleDisplayLine>();
@@ -72,8 +104,17 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
             var buttons = new List<ConsoleButtonString>();
             foreach (var button in saved.Buttons)
             {
-                var spans = button.Spans.Select(part => part.Restore()).ToArray();
-                if (spans.Any(part => part.Error)) return null;
+                var visuals = button.Visuals ?? [];
+                var spans = new AConsoleDisplayPart[button.Spans.Length + visuals.Length];
+                int text = 0, visual = 0;
+                for (int i = 0; i < spans.Length; i++)
+                {
+                    AConsoleDisplayPart? part = visual < visuals.Length && visuals[visual].Index == i
+                        ? visuals[visual++].Restore(console, mapGeneration)
+                        : text < button.Spans.Length ? button.Spans[text++].Restore() : null;
+                    if (part is null || part.Error) return null;
+                    spans[i] = part;
+                }
                 buttons.Add(ConsoleButtonString.NextRestoreTextButton(console, spans,
                     mapGeneration is null ? button : button with { Generation = mapGeneration(button.Generation) }));
             }

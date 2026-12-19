@@ -18,6 +18,9 @@ THREAD = "Scripts/EmueraThread.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
 DISPLAY_LINE = "Scripts/Emuera/GameView/ConsoleDisplayLine.cs"
 DISPLAY_BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
+DISPLAY_IMAGE = "Scripts/Emuera/GameView/ConsoleImagePart.cs"
+DISPLAY_SHAPE = "Scripts/Emuera/GameView/ConsoleShapePart.cs"
+DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
@@ -259,7 +262,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE, CONTEXT, CALL, DISPLAY_LINE, DISPLAY_BUTTON)
+        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, SAVE, CONTEXT, CALL, DISPLAY_LINE, DISPLAY_BUTTON, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -298,6 +301,13 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_variable(text)
         elif path == UTILS:
             text = patch_utils(text)
+        elif path == DISPLAY_IMAGE:
+            text = replace_once(text, "class ConsoleImagePart :", "partial class ConsoleImagePart :")
+        elif path == DISPLAY_SHAPE:
+            text = replace_once(text, "abstract class ConsoleShapePart :", "abstract partial class ConsoleShapePart :")
+            text = replace_once(text, "sealed class ConsoleRectangleShapePart :", "sealed partial class ConsoleRectangleShapePart :")
+        elif path == DISPLAY_BOX:
+            text = replace_once(text, "sealed class ConsoleDivPart :", "sealed partial class ConsoleDivPart :")
         elif path == READER:
             text = replace_once(text,
                 "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
