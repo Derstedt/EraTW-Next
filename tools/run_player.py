@@ -21,6 +21,7 @@ def main() -> int:
     source.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout.")
     source.add_argument("--demo", action="store_true", help="Use the original synthetic player, not ERB.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
+    parser.add_argument("--fixture-checkpoints", action="store_true", help="Enable verified original fixture checkpoints only.")
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     parser.add_argument("--control", type=Path, help="Create an authenticated localhost endpoint file; enables local control.")
     parser.add_argument("--watch", type=Path, help="Read-only native variable observation profile (JSON).")
@@ -37,6 +38,8 @@ def main() -> int:
     if args.demo and any((args.game, args.control, args.watch, args.npc_points, args.background_map, args.portrait,
                                args.portrait_target is not None, args.portrait_layers, args.reduced_motion, args.trace_function, args.route_map, args.stage_score)):
         parser.error("--demo does not accept native game, observation or control options.")
+    if args.fixture_checkpoints and (args.demo or args.game is not None):
+        parser.error("--fixture-checkpoints requires the default original fixture.")
     if args.npc_points is not None and (args.control is None or args.watch is None):
         parser.error("--npc-points requires --control and --watch.")
     if args.route_map is not None and args.watch is None:
@@ -77,6 +80,8 @@ def main() -> int:
     subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
                    cwd=project, check=True)
     options = ["--game-root=" + str(game)]
+    if args.fixture_checkpoints:
+        options.append("--next-fixture-checkpoints")
     if args.control is not None:
         options.append("--next-control=" + str(args.control.resolve()))
     if args.watch is not None:

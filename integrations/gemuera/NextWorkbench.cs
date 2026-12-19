@@ -89,6 +89,7 @@ public partial class NextWorkbench : Control
         _readingSize = new Button { Text = "正文字号" };
         toolbar.AddChild(_readingSize);
         BuildCheckpointPanel(toolbar);
+        BuildRoutePanel(toolbar);
         _readingSize.Pressed += OpenReadingSize;
         _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         toolbar.AddChild(_state);
@@ -216,6 +217,7 @@ public partial class NextWorkbench : Control
     {
         _legacy = enabled;
         _readingSize.Visible = !enabled;
+        RenderRoutePanel();
         _modern.Visible = !enabled;
         _native.Visible = enabled;
         _native.MouseFilter = enabled && !_transitioning ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
@@ -377,6 +379,7 @@ public partial class NextWorkbench : Control
         _send.Disabled = !waiting || _shown!.InputType is "PrimitiveMouseKey" or "IntButton" or "StrButton";
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
+        RenderRoutePanel();
     }
 
     private void RenderChoices()

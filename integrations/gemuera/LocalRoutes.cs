@@ -24,6 +24,10 @@ internal sealed class LocalRoutes(LocalRoute[] routes)
         return new(rows);
     }
 
+    internal (NativeChoice Choice, LocalRoute Route)[] Exits(NativeFrame frame) =>
+        frame.Choices.Select(choice => (Choice: choice, Route: Match(frame, choice)))
+            .Where(exit => exit.Route is not null).Select(exit => (exit.Choice, exit.Route!)).ToArray();
+
     internal LocalRoute? Match(NativeFrame frame, NativeChoice choice)
     {
         if (frame is not { Ended: false, Error: null, RequestId: >= 0 } ||

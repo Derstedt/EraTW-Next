@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string] $HostAssembly,
-    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity')][string] $Case = 'Frame'
+    [ValidateSet('Frame', 'ProgramCounter', 'CallFrame', 'Stack', 'WaitRequest', 'Execution', 'Random', 'IntegerWorld', 'TimedWait', 'InstallWait', 'VmCheckpoint', 'TextDisplay', 'FixtureIdentity', 'RouteProjection')][string] $Case = 'Frame'
 )
 $ErrorActionPreference = 'Stop'
 $hostFile = (Resolve-Path -LiteralPath $HostAssembly).Path
@@ -9,6 +9,27 @@ $assembly = [Reflection.Assembly]::LoadFrom($hostFile)
 $contextType = $assembly.GetType('MinorShift.Emuera.GameProc.ExecutionContext', $true)
 $labelType = $assembly.GetType('MinorShift.Emuera.GameProc.FunctionLabelLine', $true)
 $flags = [Reflection.BindingFlags]'NonPublic, Instance, Static'
+if ($Case -eq 'RouteProjection') {
+    $type = $assembly.GetType('EraTW.Next.GEmuera.LocalRoutes', $true)
+    $frameType = $assembly.GetType('EraTW.Next.GEmuera.NativeFrame', $true)
+    $options = [System.Text.Json.JsonSerializerOptions]::new()
+    $file = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('eratw-route-' + [guid]::NewGuid() + '.json'))
+    try {
+        [IO.File]::WriteAllText($file, '[{"Area":2,"Room":4,"SourceFile":"MAP.ERB","SourceLine":8,"Function":"MAP","Value":"10","Label":"East","ToArea":3,"ToRoom":4}]')
+        $routes = $type.GetMethod('Load', $flags).Invoke($null, [object[]]@($file))
+        $exits = $type.GetMethod('Exits', $flags)
+        $json = '{"SessionId":"c5dad4f1-40c7-4f9a-afe5-397c9a07cab3","Revision":1,"RequestId":2,"InputType":"IntValue","EngineState":"WaitInput","Lines":[],"Choices":[{"Label":"East","Value":"10"},{"Label":"Talk","Value":"20"}],"SourceFile":"MAP.ERB","SourceLine":8,"FunctionName":"MAP","World":{"Values":[{"Key":"area","Available":true,"Value":2},{"Key":"room","Available":true,"Value":4}]}}'
+        $frame = [System.Text.Json.JsonSerializer]::Deserialize($json, $frameType, $options)
+        $matches = $exits.Invoke($routes, [object[]]@($frame))
+        if ($matches.Length -ne 1 -or $matches[0].Item1.Value -ne '10' -or $matches[0].Item2.ToArea -ne 3) {
+            throw 'The actual route projection did not expose precisely the native exit.'
+        }
+        $ambiguous = [System.Text.Json.JsonSerializer]::Deserialize($json.Replace('"20"', '"10"'), $frameType, $options)
+        if ($exits.Invoke($routes, [object[]]@($ambiguous)).Length -ne 0) { throw 'The map exposed an ambiguous input.' }
+    } finally { [IO.File]::Delete($file) }
+    'PASS: native map lists exact exits, not ordinary or ambiguous choices.'
+    return
+}
 if ($Case -eq 'FixtureIdentity') {
     $identity = $assembly.GetType('EraTW.Next.GEmuera.NativeFixtureCheckpointIdentity', $true)
     $read = $identity.GetMethod('ReadStatic', $flags)
