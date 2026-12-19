@@ -34,7 +34,7 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
 
     internal sealed record Button(Text[] Spans, bool IsButton, bool IsInteger, long Number, string? Value,
         long Generation, int X, int Width, float SubPixel, bool Locked, int RelativeX,
-        string? Title, string? ErrorFile, int ErrorLine, NativeSource? Origin, Visual[]? Visuals = null);
+        string? Title, string? ErrorFile, int ErrorLine, NativeSource? Origin, Visual[]? Visuals = null, int FragmentGroup = 0);
 
     internal sealed record Visual(int Index, NextInlineImage? Image = null, NextInlineShape? Shape = null, NextInlineBox? Box = null)
     {
@@ -52,6 +52,9 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
     internal static NativeTextDisplay? Capture(IEnumerable<ConsoleDisplayLine> source)
     {
         var lines = new List<Line>();
+        // Use capture-local identities, never the submitted value: independent
+        // actions can legitimately have the same value on a single screen.
+        var groups = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
         foreach (var line in source)
         {
             if (line?.Buttons is null) return null;
@@ -77,10 +80,13 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
                     }
                     index++;
                 }
+                int group = 0;
+                if (button.NextFragmentGroup is { } key && !groups.TryGetValue(key, out group))
+                    groups.Add(key, group = groups.Count + 1);
                 buttons.Add(new(spans.ToArray(), button.IsButton, button.IsInteger, button.Input, button.Inputs,
                     button.Generation, button.PointX, button.Width, button.XsubPixel, button.PointXisLocked,
                     button.RelativePointX, button.Title, button.ErrPos?.Filename, button.ErrPos?.LineNo ?? 0, button.NextOrigin,
-                    visuals.Count == 0 ? null : visuals.ToArray()));
+                    visuals.Count == 0 ? null : visuals.ToArray(), group));
             }
             lines.Add(new(buttons.ToArray(), line.LineNo, line.IsLogicalLine, line.IsTemporary,
                 line.IsLineEnd, line.Align, line.TextBackgroundColor?.ToArgb()));
@@ -99,6 +105,7 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
     internal ConsoleDisplayLine[]? Restore(EmueraConsole console, Func<long, long>? mapGeneration = null)
     {
         var lines = new List<ConsoleDisplayLine>();
+        var groups = new Dictionary<int, (Button First, object Key)>();
         foreach (var saved in Lines)
         {
             var buttons = new List<ConsoleButtonString>();
@@ -115,8 +122,24 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
                     if (part is null || part.Error) return null;
                     spans[i] = part;
                 }
+                object? fragment = null;
+                if (button.FragmentGroup != 0)
+                {
+                    if (!button.IsButton || button.FragmentGroup < 0) return null;
+                    if (!groups.TryGetValue(button.FragmentGroup, out var group))
+                    {
+                        if (button.FragmentGroup != groups.Count + 1) return null;
+                        group = (button, new object());
+                        groups.Add(button.FragmentGroup, group);
+                    }
+                    var first = group.First;
+                    if (first.Generation != button.Generation || first.Origin != button.Origin ||
+                        first.IsInteger != button.IsInteger || first.Number != button.Number || first.Value != button.Value)
+                        return null;
+                    fragment = group.Key;
+                }
                 buttons.Add(ConsoleButtonString.NextRestoreTextButton(console, spans,
-                    mapGeneration is null ? button : button with { Generation = mapGeneration(button.Generation) }));
+                    mapGeneration is null ? button : button with { Generation = mapGeneration(button.Generation) }, fragment));
             }
             var line = new ConsoleDisplayLine(buttons.ToArray(), saved.Logical, saved.Temporary)
             {
@@ -133,14 +156,14 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
 internal sealed partial class ConsoleButtonString
 {
     internal static ConsoleButtonString NextRestoreTextButton(EmueraConsole console,
-        AConsoleDisplayPart[] spans, NativeTextDisplay.Button saved) => new(console, spans)
+        AConsoleDisplayPart[] spans, NativeTextDisplay.Button saved, object? fragment) => new(console, spans)
     {
         // The noninteractive constructor never changes the console's generation.
         IsButton = saved.IsButton, IsInteger = saved.IsInteger,
         Input = saved.Number, Inputs = saved.Value!, Generation = saved.Generation,
         PointX = saved.X, Width = saved.Width, XsubPixel = saved.SubPixel,
         PointXisLocked = saved.Locked, RelativePointX = saved.RelativeX, Title = saved.Title!,
-        NextOrigin = saved.Origin,
+        NextOrigin = saved.Origin, NextFragmentGroup = fragment!,
         ErrPos = saved.ErrorFile is { } file ? new ScriptPosition(file, saved.ErrorLine) : null
     };
 }
