@@ -143,7 +143,6 @@ public partial class NextWorkbench : Control
         _readingRail.GuiInput += ContinueOnReadingClick;
         _dialoguePaper.GuiInput += ContinueOnReadingClick;
         BuildPortrait(_readingColumn);
-        BuildReadingSize();
         if (MediaEnabled) AttachMedia();
         const string backgroundArg = "--next-background-map=";
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
@@ -156,6 +155,7 @@ public partial class NextWorkbench : Control
         _hostArea.Resized += SyncNativeRect;
         _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
+        BuildReadingSize();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         var window = GetWindow();
         _legacyScaleMode = window.ContentScaleMode;
