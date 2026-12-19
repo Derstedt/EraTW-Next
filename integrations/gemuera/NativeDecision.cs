@@ -26,6 +26,11 @@ internal static class NativeDecision
         previous is { DecisionId: not null } && !next.Ended &&
         previous.SessionId == next.SessionId && previous.DecisionId == next.DecisionId;
 
+    internal static bool KeepsTextDraft(NativeFrame? previous, NativeFrame next) =>
+        previous is not null && !next.Ended && next.RequestId >= 0 &&
+        previous.SessionId == next.SessionId && previous.RequestId == next.RequestId &&
+        previous.InputType == next.InputType && previous.LoadEpoch == next.LoadEpoch;
+
     public static bool Allows(NativeFrame? frame, string context, string value) =>
         frame is { Ended: false, Error: null } && frame.RequestId >= 0 &&
         frame.InputType is "IntValue" or "StrValue" &&

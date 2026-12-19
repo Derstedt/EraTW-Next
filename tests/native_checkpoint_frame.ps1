@@ -562,6 +562,13 @@ if ($Case -ne 'Frame') {
                         $submit.Invoke($thread, [object[]]@($before.SessionId, $before.RequestId, $before.Revision, ''))) {
                         throw 'The previous input survived a successful owner-thread restore.'
                     }
+                    $keepsDraft = $assembly.GetType('EraTW.Next.GEmuera.NativeDecision', $true).GetMethod('KeepsTextDraft', $flags)
+                    $repaint = $before.GetType().GetMethod('<Clone>$').Invoke($before, $null)
+                    $repaint.GetType().GetProperty('Revision').SetValue($repaint, [long]($before.Revision + 1))
+                    if (-not $keepsDraft.Invoke($null, [object[]]@($before, $repaint)) -or
+                        $keepsDraft.Invoke($null, [object[]]@($before, $after))) {
+                        throw 'A repaint did not preserve its draft or the restored request retained the old draft.'
+                    }
                     $copy = $process.State
                     if ($observe.Invoke($thread, [object[]]@($console)) -or [IO.File]::ReadAllText($rolling) -cne $originalSlot) {
                         throw 'A restored first frame rewrote the automatic slot.'

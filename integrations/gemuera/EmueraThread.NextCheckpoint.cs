@@ -13,6 +13,7 @@ public partial class EmueraThread
     internal sealed record NextTextCheckpoint(NativeVmCheckpoint Vm, EmueraConsole.NextTextScreen Screen);
 
     private WaitCheckpointStore? nextCheckpointStore;
+    internal bool NextHasCheckpointProfile => nextCheckpointStore is not null;
     private string nextCheckpointContent = "";
     private Guid nextCheckpointBranch;
     private long nextCheckpointOrdinal;
@@ -125,7 +126,7 @@ public partial class EmueraThread
         {
             // A failed rolling write leaves the preceding checkpoint usable and
             // must not stall play or retry on every timer tick at this same wait.
-            NextBridge.Record("checkpoint-error", "automatic write failed");
+            Godot.GD.PushWarning("Automatic checkpoint could not be written; previous slot retained.");
             return false;
         }
     }

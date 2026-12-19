@@ -84,6 +84,7 @@ public partial class NextWorkbench : Control
         toolbar.AddChild(history);
         _readingSize = new Button { Text = "正文字号" };
         toolbar.AddChild(_readingSize);
+        BuildCheckpointPanel(toolbar);
         _readingSize.Pressed += OpenReadingSize;
         _state = new Label { Text = "加载真实 ERB 内核…", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         toolbar.AddChild(_state);
@@ -219,6 +220,7 @@ public partial class NextWorkbench : Control
 
     public override void _Process(double delta)
     {
+        RenderCheckpointPanel();
         if (!_controlFailureShown && _control?.Failure is { } controlFailure)
         {
             _controlFailureShown = true;
@@ -241,6 +243,7 @@ public partial class NextWorkbench : Control
                 _reader = new PresentationCursor(journal);
                 _presentationFailure = null;
                 _cursor = 0; _shown = null;
+                _input.Clear();
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _ = ObserveBackdropAsync(null);
                 ObservePortrait(null);
@@ -333,6 +336,7 @@ public partial class NextWorkbench : Control
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
                 if (!NativeDecision.KeepsChoicePage(_shown, frame)) _choiceOffset = 0;
+                if (!NativeDecision.KeepsTextDraft(_shown, frame)) _input.Clear();
                 _shown = frame;
                 _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
