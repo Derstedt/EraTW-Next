@@ -63,7 +63,7 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
         return new(lines.ToArray());
     }
 
-    internal ConsoleDisplayLine[]? Restore(EmueraConsole console)
+    internal ConsoleDisplayLine[]? Restore(EmueraConsole console, Func<long, long>? mapGeneration = null)
     {
         var lines = new List<ConsoleDisplayLine>();
         foreach (var saved in Lines)
@@ -73,7 +73,8 @@ internal sealed record NativeTextDisplay(NativeTextDisplay.Line[] Lines)
             {
                 var spans = button.Spans.Select(part => part.Restore()).ToArray();
                 if (spans.Any(part => part.Error)) return null;
-                buttons.Add(ConsoleButtonString.NextRestoreTextButton(console, spans, button));
+                buttons.Add(ConsoleButtonString.NextRestoreTextButton(console, spans,
+                    mapGeneration is null ? button : button with { Generation = mapGeneration(button.Generation) }));
             }
             var line = new ConsoleDisplayLine(buttons.ToArray(), saved.Logical, saved.Temporary)
             {

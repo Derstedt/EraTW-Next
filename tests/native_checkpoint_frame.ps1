@@ -54,7 +54,7 @@ if ($Case -eq 'TextDisplay') {
     $json = [System.Text.Json.JsonSerializer]::Serialize($snapshot, $screenType, $options)
     $snapshot = [System.Text.Json.JsonSerializer]::Deserialize($json, $screenType, $options)
     $generation.SetValue($console, 42)
-    $copy = $screenType.GetMethod('Restore', $flags).Invoke($snapshot, [object[]]@($console))
+    $copy = $screenType.GetMethod('Restore', $flags).Invoke($snapshot, [object[]]@($console, $null))
     if ($copy.Length -ne 1 -or $copy[0].LineNo -ne 19 -or $copy[0].Align -ne 'RIGHT' -or
         $copy[0].IsLineEnd -or $colorType.GetMethod('ToArgb').Invoke($backgroundField.GetValue($copy[0]), $null) -ne -16119286 -or
         $copy[0].Buttons[0].Generation -ne 7 -or $copy[0].Buttons[1].Generation -ne 8 -or
@@ -64,7 +64,38 @@ if ($Case -eq 'TextDisplay') {
         $copy[0].Buttons[1].StrArray[0].StringStyle.FontStyle -ne 'Bold' -or $console.NewButtonGeneration -ne 42) {
         throw 'Reconstruction lost native display semantics or changed the active button generation.'
     }
-    'PASS: native text and repeated choices retain style, line geometry and separate generations.'
+    foreach ($name in 'displayLineLock', 'cbgLock', 'displayLineList', 'cbgList') {
+        $field = $consoleType.GetField($name, $flags)
+        $field.SetValue($console, [Activator]::CreateInstance($field.FieldType))
+    }
+    $bufferField = $consoleType.GetField('printBuffer', $flags)
+    $bufferField.SetValue($console, $bufferField.FieldType.GetConstructors()[0].Invoke([object[]]@($console)))
+    $display = $consoleType.GetField('displayLineList', $flags).GetValue($console)
+    [Array]::Reverse($buttons)
+    $display.Add($line)
+    $consoleType.GetField('lineNo', $flags).SetValue($console, 20)
+    $consoleType.GetField('logicalLineCount', $flags).SetValue($console, 1L)
+    $consoleType.GetField('lastButtonGeneration', $flags).SetValue($console, 8)
+    $generation.SetValue($console, 9)
+    $savedScreen = $consoleType.GetMethod('NextCaptureTextScreen', $flags).Invoke($console, $null)
+
+    $display.Clear()
+    $consoleType.GetField('lineNo', $flags).SetValue($console, 21)
+    $consoleType.GetField('selectingButton', $flags).SetValue($console, $buttons[1])
+    $generation.SetValue($console, 42)
+    $install = $consoleType.GetMethod('NextPrepareTextScreen', $flags).Invoke($console, [object[]]@($savedScreen))
+    if ($display.Count -ne 0 -or $console.NewButtonGeneration -ne 42) {
+        throw 'Preparing a screen changed the live display.'
+    }
+    $install.Invoke()
+    $active = $consoleType.GetMethod('HasCurrentGenerationButton', $flags).Invoke($console, [object[]]@($true))
+    if ($display.Count -ne 1 -or $console.GetLineNo -ne 20 -or $console.LineCount -ne 1 -or
+        $console.NewButtonGeneration -ne 45 -or $display[0].Buttons[0].Generation -ne 44 -or
+        $display[0].Buttons[1].Generation -eq 44 -or $null -ne $console.SelectingButton -or
+        -not $active -or -not [object]::ReferenceEquals($display[0].Buttons[0].ParentLine, $display[0])) {
+        throw 'Installing the screen did not restore its native line and input state.'
+    }
+    'PASS: native text and choices prepare without writes, then restore lines and the active generation.'
     return
 }
 if ($Case -in 'TimedWait', 'InstallWait') {
