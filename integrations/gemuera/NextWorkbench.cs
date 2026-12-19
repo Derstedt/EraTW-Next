@@ -141,6 +141,8 @@ public partial class NextWorkbench : Control
         _readingMargins = new MarginContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _readingMargins.AddChild(_transcript);
         column.AddChild(_readingMargins);
+        _transcript.GuiInput += ContinueOnReadingClick;
+        _readingMargins.GuiInput += ContinueOnReadingClick;
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150) };
         column.AddChild(scroll);
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -432,6 +434,25 @@ public partial class NextWorkbench : Control
         if (_shown is { } frame && NativeDecision.BuiltInTitleInput(frame, load) is { } original)
             Submit(frame, original);
     }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter } &&
+            TryContinueReading())
+            GetViewport().SetInputAsHandled();
+    }
+
+    private void ContinueOnReadingClick(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } &&
+            TryContinueReading())
+            GetViewport().SetInputAsHandled();
+    }
+
+    private bool TryContinueReading() =>
+        _modern.IsVisibleInTree() && !_send.Disabled &&
+        _shown is { InputType: "EnterKey" or "AnyKey", Choices.Length: 0 } frame &&
+        Submit(frame, "");
 
     private void SendText()
     {
