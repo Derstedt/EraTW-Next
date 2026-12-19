@@ -116,6 +116,20 @@ class LaunchTests(unittest.TestCase):
                 self.fail('Invalid CSV manifest admitted')
         self.assertFalse(self.store.exists())
 
+    def test_preserves_native_chara_subdirectory_and_snapshot(self):
+        chara = self.game / 'CSV/Chara/Chara0.csv'
+        chara.parent.mkdir()
+        chara.write_bytes(b'NO,0\r\n')
+        manifest = self.envelope['sources'] + [dict(path='CSV/Chara/Chara0.csv',
+            digest=sha256(chara.read_bytes()).hexdigest(), encoding='utf-8')]
+        self.pack.write_text(json.dumps(dict(self.envelope, sources=manifest)), encoding='utf-8')
+        with self.select() as session:
+            self.assertEqual((session.game / 'CSV/Chara/Chara0.csv').read_bytes(), b'NO,0\r\n')
+            session.verify()
+        (chara.parent / 'unwanted.ERB').write_bytes(b'no')
+        with self.assertRaisesRegex(ValueError, 'CSV files only'), self.select():
+            self.fail('An ERB inside CSV/Chara was admitted')
+
     def test_never_adopt_loose_legacy_slots(self):
         self.store.mkdir()
         old = self.store / 'save00.sav'

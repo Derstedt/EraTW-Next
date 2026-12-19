@@ -96,16 +96,19 @@ def _check_tables(sources: list[dict], files: dict[str, bytes]) -> None:
         path = source['path']
         if not path.lower().endswith('.csv'):
             continue
-        folder, _, name = path.rpartition('/')
-        key = name.casefold()
-        if (folder.upper() != 'CSV' or not name.isprintable() or '\\' in name or ':' in name
+        parts = path.split('/')
+        name = parts[-1]
+        key = '/'.join(parts[1:]).casefold()
+        if (not (len(parts) == 2 or len(parts) == 3 and parts[1].casefold() == 'chara')
+                or parts[0].casefold() != 'csv'
+                or not name.isprintable() or '\\' in name or ':' in name
                 or key in seen or key not in tables or source.get('digest') != _hash(tables[key])):
             raise ValueError('Missing, ambiguous or incompatible N01 CSV dependency')
         seen.add(key)
 
 
 def _csv(root: Path) -> dict[str, bytes]:
-    # No recursive copying, configuration, legacy scripts, saves, or author inputs.
+    # Only base CSV plus the engine’s standard Chara directory; no scripts or saves.
     entries = list(root.iterdir())
     if len(entries) != 1 or entries[0].name.upper() != 'CSV' or not _local(entries[0]).is_dir():
         raise ValueError('N01 --game must contain only the CSV directory')
@@ -114,14 +117,25 @@ def _csv(root: Path) -> dict[str, bytes]:
 
 def _tables(directory: Path) -> dict[str, bytes]:
     files = {}
-    for item in sorted(_local(directory).iterdir()):
-        key = item.name.casefold()
+    def add(item: Path, prefix: str = '') -> None:
+        relative = prefix + item.name
+        key = relative.casefold()
         if item.suffix.lower() != '.csv' or ':' in key or key in files:
             raise ValueError('Expected unique CSV files only')
-        files[key] = item
+        files[key] = (relative, _read(item))
+    seen_chara = False
+    for item in sorted(_local(directory).iterdir()):
+        if item.name.casefold() == 'chara':
+            if seen_chara or not _local(item).is_dir():
+                raise ValueError('Expected one ordinary CSV/Chara directory')
+            seen_chara = True
+            for character in sorted(item.iterdir()):
+                add(character, 'Chara/')
+        else:
+            add(item)
     if 'gamebase.csv' not in files:
         raise ValueError('N01 requires CSV/GAMEBASE.CSV')
-    return {p.name: _read(p) for p in files.values()}
+    return dict(files.values())
 
 
 @contextmanager
@@ -261,7 +275,9 @@ def prepare(game: Path, pack: Path, store: Path):
             # Never copy or link an ERB directory, even if the caller offers an empty one.
             (root / 'ERB').mkdir()
             for name, data in files.items():
-                (root / 'CSV' / name).write_bytes(data)
+                csv = root / 'CSV' / name
+                csv.parent.mkdir(exist_ok=True)
+                csv.write_bytes(data)
             _write_slots(root, slots)
             frozen = work / 'native.json'
             frozen.write_bytes(raw)
