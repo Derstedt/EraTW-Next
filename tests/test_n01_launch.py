@@ -121,7 +121,9 @@ class LaunchTests(unittest.TestCase):
         chara.parent.mkdir()
         chara.write_bytes(b'NO,0\r\n')
         manifest = self.envelope['sources'] + [dict(path='CSV/Chara/Chara0.csv',
-            digest=sha256(chara.read_bytes()).hexdigest(), encoding='utf-8')]
+            digest=sha256(chara.read_bytes()).hexdigest(), encoding='utf-8'),
+            dict(path='resources/portrait/Face.csv', digest='1'*64, encoding='utf-8'),
+            dict(path='ERB/author/Face.csv', digest='2'*64, encoding='utf-8')]
         self.pack.write_text(json.dumps(dict(self.envelope, sources=manifest)), encoding='utf-8')
         with self.select() as session:
             self.assertEqual((session.game / 'CSV/Chara/Chara0.csv').read_bytes(), b'NO,0\r\n')

@@ -97,6 +97,13 @@ def _check_tables(sources: list[dict], files: dict[str, bytes]) -> None:
         if not path.lower().endswith('.csv'):
             continue
         parts = path.split('/')
+        if (len(parts) > 1 and parts[0].casefold() in ('resources', 'erb')
+                and all(piece and piece not in ('.', '..') and piece.isprintable()
+                        and not piece.endswith((' ', '.')) and '\\' not in piece and ':' not in piece
+                        for piece in parts)):
+            # Provenance for original artwork, never a runtime CSV table.
+            # Its source bytes are not copied or opened by the native launcher.
+            continue
         name = parts[-1]
         key = '/'.join(parts[1:]).casefold()
         if (not (len(parts) == 2 or len(parts) == 3 and parts[1].casefold() == 'chara')
