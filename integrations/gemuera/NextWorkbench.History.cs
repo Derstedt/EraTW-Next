@@ -158,7 +158,12 @@ public partial class NextWorkbench
         _historyWindow.Hide();
         var from = _historyReturnFocus;
         _historyReturnFocus = null;
-        if (from is not null && GodotObject.IsInstanceValid(from) && from.IsVisibleInTree())
+        if (from is ScrollView)
+        {
+            SyncScrollView();
+            if (_scroll is { Visible: true } scroll) scroll.FocusWait();
+        }
+        else if (from is not null && GodotObject.IsInstanceValid(from) && from.IsVisibleInTree())
             from.GrabFocus();
         else _historyOpen.GrabFocus();
     }

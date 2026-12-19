@@ -30,7 +30,7 @@ public partial class NextWorkbench : Control
     private readonly Button[] _choiceButtons = new Button[ChoicePageSize];
     // Keep only the reviewed display identity, not full interpreter trace or TARGET.
     private readonly record struct ScreenLine(string Raw, string? RolePreview, long Sequence, StageVoice? Voice,
-        string? MenuPreview);
+        string? MenuPreview, string? Function = null);
     private readonly LinkedList<ScreenLine> _screen = new();
     private bool _showLiveRoles, _startWithLiveRoles;
     private long _cursor, _submittedRevision = -1;
@@ -38,6 +38,7 @@ public partial class NextWorkbench : Control
     private bool _test;
     private enum SurfaceMode { Reading, InlineNative, FullNative }
     private SurfaceMode _surfaceMode;
+    private bool _automaticNativeSurface;
     private bool _legacy => NativeSurfaceActive;
     private readonly Dictionary<long, StageTextRole> _screenRoles = new();
     private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
@@ -166,6 +167,7 @@ public partial class NextWorkbench : Control
         _legacyScaleAspect = window.ContentScaleAspect;
         _legacyScaleSize = window.ContentScaleSize;
         ApplyNativeSurface();
+        BuildScrollView();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -219,14 +221,22 @@ public partial class NextWorkbench : Control
         _reader?.Dispose();
     }
 
+    private bool NeedsNativePresentation(NativeFrame frame)
+    {
+        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0, InputType: not "Void" })
+            return !frame.TrialScrollInput;
+        return frame.RequiresLegacy && !(MediaEnabled && frame.TrialTextInputComplete && frame.TimeoutMs <= 0 &&
+            frame.Region is { Status: "observed", ProfileId: "n01-tw-a-4910" });
+    }
+
     private bool MustKeepNativeVisible()
     {
         var frame = NextBridge.Latest ?? _shown;
         return frame is { Ended: false, RequestId: >= 0 } &&
-            (frame.RequiresLegacy || (_explorationReturn?.Session == frame.SessionId && frame.TimeoutMs > 0));
+            (NeedsNativePresentation(frame) || (_explorationReturn?.Session == frame.SessionId && frame.TimeoutMs > 0));
     }
 
-    private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false)
+    private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false, bool automatic = false)
     {
         // All entry points share this guard, including the full-view toggle.
         if (mode == SurfaceMode.Reading && MustKeepNativeVisible())
@@ -239,6 +249,7 @@ public partial class NextWorkbench : Control
         if (mode == SurfaceMode.Reading) _explorationReturn = null;
         bool hadNativeFocus = _native.HasFocus();
         _surfaceMode = mode;
+        _automaticNativeSurface = automatic && mode == SurfaceMode.InlineNative;
         Array.Clear(_pressedChoices);
         ApplyNativeSurface();
         RenderChoices();
@@ -350,6 +361,7 @@ public partial class NextWorkbench : Control
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 ObserveStageEvent(entry);
                 ApplyEvent(entry);
+                ObserveScrollPrint(entry);
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
                 _cursor = _reader.Position;
@@ -368,6 +380,7 @@ public partial class NextWorkbench : Control
             PumpBackdrop();
             PumpOfflineReview();
             RenderStage();
+            SyncScrollView();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
@@ -408,7 +421,7 @@ public partial class NextWorkbench : Control
                 StageVoice? voice = null;
                 var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry, out voice) : entry.Text;
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
-                    entry.Sequence, voice, ModernMenuText(entry)));
+                    entry.Sequence, voice, ModernMenuText(entry), entry.Source?.Function));
                 break;
             case "clear": _screen.Clear(); _screenRoles.Clear(); break;
             case "remove":
@@ -457,14 +470,18 @@ public partial class NextWorkbench : Control
                 UpdateExplorationReturn();
                 PresentReadingPlace(frame);
                 ObserveBackdrop(frame);
+                ObserveStageBoundary(frame);
                 if (MediaEnabled) RefreshMedia(frame);
                 SyncInlinePlaceStrip();
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
                 RenderInput();
-                if (frame.RequiresLegacy && _surfaceMode == SurfaceMode.Reading)
-                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+                if (NeedsNativePresentation(frame) && _surfaceMode == SurfaceMode.Reading)
+                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
+                else if (_automaticNativeSurface && frame.Region?.ProfileId == "n01-tw-a-4910" &&
+                         _surfaceMode == SurfaceMode.InlineNative && !MustKeepNativeVisible())
+                    SetSurfaceMode(SurfaceMode.Reading);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;
@@ -490,6 +507,12 @@ public partial class NextWorkbench : Control
 
     private void RenderScreen()
     {
+        if (_shown is { Ended: false, Error: null } f && MountedScroll(f))
+        {
+            _transcript.Text = _scrollText;
+            SyncInlinePlaceStrip();
+            return;
+        }
         // Bound visible layout work, not source/history retention.
         var lines = new List<string>(200);
         bool showRoles = _showLiveRoles && LiveRolesAvailable;

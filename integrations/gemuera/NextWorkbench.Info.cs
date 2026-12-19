@@ -54,6 +54,15 @@ public partial class NextWorkbench
         _targetInfo.Details.Text = hasTarget
             ? $"称呼：{ReadCharacterText(frame, "targetCallName") ?? "未观测"}\n原生角色索引：{target}"
             : "等待原生 VM 给出当前目标。";
+        if (_scroll is null || frame.Region is not { Status: "observed" } region) return;
+        if (region.Current is { Name: { } place, Area: long area, Room: long room })
+            _playerInfo.Details.Text += $"\n{place} · 区域 {area} / 据点 {room}";
+        if (region.People.FirstOrDefault(p => p.Index == target && p.IsTarget) is { } actor && hasTarget)
+        {
+            if (targetName is null && !string.IsNullOrWhiteSpace(actor.Name)) _targetInfo.Overview.Text = actor.Name;
+            if (ProjectObservedRelationships(actor) is { } rel)
+                _targetInfo.Overview.Text += $"\n好感：{rel.Affection?.ToString() ?? "—"}　信任：{rel.Trust?.ToString() ?? "—"}";
+        }
     }
 
     private static string? ReadCharacterText(NativeFrame frame, string key)

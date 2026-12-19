@@ -35,7 +35,7 @@ public partial class NextWorkbench
     private string MediaActorKey { get; set; } = "";
     private string MediaSceneLabel { get; set; } = "等待场景";
     private string MediaActorLabel => _mediaPerson?.Label ?? "无可确认角色";
-    private string MediaMusicLabel => "待配乐";
+    private string MediaMusicLabel => _stagePlaying.ContainsKey(StageTrack.Music) ? "演出配乐中" : "暂无场景配乐";
     private string MediaBackgroundLabel => _mediaBackdropChoice?.Label ?? "原生背景";
     private string MediaPortraitLabel => _mediaPortraitChoice?.Label ?? "无立绘";
     private int MediaPortraitCount => _mediaPerson?.Variants.Count ?? 0;
@@ -327,6 +327,7 @@ public partial class NextWorkbench
         layer.Visible = texture is not null;
         // VM updates already sync both layers together. A panel edit may have no following VM frame.
         if (save) SyncInlinePlaceStrip();
+        _scroll?.BindMedia(_mediaBackground?.Texture, _mediaPortrait?.Texture);
         previous?.Dispose();
         return "";
     }

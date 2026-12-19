@@ -28,6 +28,12 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrialTextInputComplete { get; init; }
+    // Captured on the console owner. Unlike RequiresLegacy, this describes the
+    // current input targets, not historical decoration in the display list.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrialScrollInput { get; init; }
     public bool AtBuiltInTitle { get; init; }
     public long LoadEpoch { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

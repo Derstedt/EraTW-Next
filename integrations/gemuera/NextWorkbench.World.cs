@@ -200,8 +200,9 @@ public partial class NextWorkbench
     {
         // Receipt progress is not a game phase. Wait for the current native
         // request to be projected; never cover a forced or timed native wait.
-        return _shown is { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0, RequestId: >= 0 } shown &&
-            NextBridge.Latest is { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0 } latest &&
+        return _shown is { Ended: false, TimeoutMs: <= 0, RequestId: >= 0 } shown &&
+            NextBridge.Latest is { Ended: false, TimeoutMs: <= 0 } latest &&
+            !NeedsNativePresentation(shown) && !NeedsNativePresentation(latest) &&
             latest.SessionId == origin.Session && shown.SessionId == origin.Session &&
             shown.RequestId == latest.RequestId && shown.DecisionId == latest.DecisionId;
     }
@@ -259,7 +260,10 @@ public partial class NextWorkbench
         FocusReturnedConversation(origin);
     }
 
-    private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People ? WorldPage.Atlas : WorldPage.Reading, true);
+    private bool _peopleFromScroll;
+
+    private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People && !_peopleFromScroll
+        ? WorldPage.Atlas : WorldPage.Reading, true);
 
     private void OpenAtlasPerson(NextRegionMap atlas, string id, Button entry)
     {
@@ -268,9 +272,9 @@ public partial class NextWorkbench
             _transitioning || _closing ||
             _shown is not { Ended: false, RequestId: >= 0,
                 Region: { Status: "observed", Current: not null } } shown ||
-            NextBridge.Latest is not { Ended: false, RequiresLegacy: false, TimeoutMs: <= 0,
+            NextBridge.Latest is not { Ended: false, TimeoutMs: <= 0,
                 Region: { Status: "observed", Current: not null } region } live ||
-            live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
+            NeedsNativePresentation(live) || live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
             live.DecisionId != shown.DecisionId || live.Revision != shown.Revision ||
             region.People.Count(person => person.Id == id) != 1 ||
             _worldRoster?.ObservedDisplayName(id) is null)
@@ -322,13 +326,16 @@ public partial class NextWorkbench
         }
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
             ClearExitInspection();
+        if (previous != page)
+            _peopleFromScroll = page == WorldPage.People && previous == WorldPage.Reading && _scroll is { Visible: true };
         _worldPage = page;
+        if (Exploring && _scroll is { Visible: true }) SyncScrollView();
         if (Exploring)
         {
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
             else PresentObservedWorld(_shown!);
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
-            _worldBack.Text = page == WorldPage.People ? "返回地图" : "返回阅读";
+            _worldBack.Text = _peopleFromScroll ? "返回绘卷" : page == WorldPage.People ? "返回地图" : "返回阅读";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
                 : TargetSelectionNotice() ?? ObservedWorldStatus(_shown?.Region, page);
@@ -345,7 +352,11 @@ public partial class NextWorkbench
         RenderInput();
         if (browse is not null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion);
         if (!focus) return;
-        if (page == WorldPage.Reading) _worldOpen.GrabFocus();
+        if (page == WorldPage.Reading)
+        {
+            SyncScrollView();
+            if (_scroll is not { Visible: true }) _worldOpen.GrabFocus();
+        }
         else if (previous == WorldPage.People && page == WorldPage.Atlas)
         {
             if (browse is { ReturnFocus: { } entry } && ReferenceEquals(_worldAtlas, browse.Atlas) &&
