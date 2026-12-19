@@ -97,7 +97,7 @@ def main() -> int:
         result = subprocess.call([str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
                                   "--", f"--game-root={session.game}", f"--next-media={media}",
                                   f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
-                                  "--next-h07-live-preview", f"--next-n01-checkpoint-root={checkpoints}"],
+                                  "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"],
                                  cwd=host, env={**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"})
         if result == 0:
             session.publish()

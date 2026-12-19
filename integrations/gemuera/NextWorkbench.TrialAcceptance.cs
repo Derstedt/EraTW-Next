@@ -32,16 +32,30 @@ public partial class NextWorkbench
             node.EmitSignal(BaseButton.SignalName.Pressed);
             return true;
         }
+        Button? Key(string text) => _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
+            .FirstOrDefault(b => Visible(b) && !b.Disabled && b.Text == text);
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
+                ready = ScrollReady(), history = ReadingHistory, art = MediaPanelOpen,
+                actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
+                savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
+                sceneAudio = _stagePlaying.Count, muted = ReadGameMute(),
+                actions = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .Where(b => Visible(b) && !b.Disabled && b.HasMeta("native_value"))
+                    .Select(b => b.GetMeta("native_value").AsString()).Distinct().ToArray(),
+                markup = Visible(_scroll?.Passage) && _scroll!.Passage.Text.Contains("<img", StringComparison.OrdinalIgnoreCase),
                 page = _worldPage.ToString(), mode = _surfaceMode.ToString(), purpose = _worldStatus?.Text,
+                scroll = Visible(_scroll), atlas = Visible(_scroll?.AtlasPanel),
+                atlasArt = Texture(_scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect),
+                paper = Visible(_scroll?.Paper), speaker = Visible(_scroll?.Speaker) ? _scroll!.Speaker.Text : "",
                 mediaScene = MediaSceneKey, mediaActor = MediaActorKey,
-                background = Texture(_mediaBackground) || Texture(_inlinePlaceArtwork),
-                portrait = Texture(_mediaPortrait) || Texture(_inlineTargetArt),
+                background = _scroll?.HasBackdrop == true || Texture(_mediaBackground) || Texture(_inlinePlaceArtwork),
+                portrait = Texture(_scroll?.Lead) || Texture(_mediaPortrait) || Texture(_inlineTargetArt),
                 portraitLabel = MediaPortraitLabel,
-                reading = Visible(_transcript) && !string.IsNullOrWhiteSpace(_transcript?.Text),
+                reading = (Visible(_transcript) && !string.IsNullOrWhiteSpace(_transcript?.Text)) ||
+                    (Visible(_scroll?.Passage) && !string.IsNullOrWhiteSpace(_scroll?.Passage.Text)),
                 subtitle = Visible(_stageSubtitle) && !string.IsNullOrWhiteSpace(_stageSubtitle?.Text),
-                checkpoints = Visible(_checkpoints) && !_checkpoints.Disabled,
+                checkpoints = (Visible(_checkpoints) || Visible(_scroll)) && _checkpoints.Visible && !_checkpoints.Disabled,
                 exits = _shown?.Region?.Candidates.Where(item => item.Kind == "exit").Select(item => new {
                     item.ChoiceIndex, item.Label, item.Area, item.Room, item.Unambiguous
                 }).ToArray() };
@@ -52,6 +66,40 @@ public partial class NextWorkbench
             return new { ok = false, reason = "stale UI frame" };
         switch (action)
         {
+            case "capture":
+                // The test runner supplies an isolated directory, never a path from the socket.
+                string? folder = System.Environment.GetEnvironmentVariable("ERATW_TRIAL_FRAMES");
+                if (string.IsNullOrEmpty(folder) || !System.IO.Path.IsPathFullyQualified(folder))
+                    return new { ok = false, reason = "capture not enabled" };
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                if (_shown != frame || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision))
+                    return new { ok = false, reason = "frame changed while drawing" };
+                using (var pixels = GetViewport().GetTexture().GetImage())
+                {
+                    string file = $"{frame.RequestId}-{Time.GetTicksUsec()}.png";
+                    return new { ok = pixels.SavePng(System.IO.Path.Combine(folder, file)) == Error.Ok, file };
+                }
+            case "key" when ScrollReady():
+                return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
+            case "dismiss":
+                if (ReadingHistory) CloseHistory();
+                else if (_checkpointPanel.Visible) _checkpointPanel.Hide();
+                else if (_playerInfo.Dialog.Visible) _playerInfo.Dialog.Hide();
+                else if (_targetInfo.Dialog.Visible) _targetInfo.Dialog.Hide();
+                else if (MediaPanelOpen) _mediaPanel!.EmitSignal(Window.SignalName.CloseRequested);
+                else return new { ok = false };
+                return new { ok = true };
+            case "choose" when ScrollReady() && !Visible(_scroll!.AtlasPanel):
+                string value = command.GetProperty("value").GetString()!;
+                var option = _scroll!.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .FirstOrDefault(b => Visible(b) && !b.Disabled && b.HasMeta("native_value") &&
+                        b.GetMeta("native_value").AsString() == value);
+                if (option is null) return new { ok = false, reason = "no enabled choice control" };
+                option.GrabFocus();
+                return new { ok = Click(option) && _submittedRevision == frame.Revision };
+            case "advance" when ScrollReady() && frame.InputType is "EnterKey" or "AnyKey":
+                _scroll!.TrialAdvance();
+                return new { ok = true, submitted = _submittedRevision == frame.Revision };
             case "atlas":
                 return new { ok = Click(_worldOpen) && _worldPage == WorldPage.Atlas };
             case "reading":
@@ -59,13 +107,17 @@ public partial class NextWorkbench
                 return new { ok = _worldPage == WorldPage.Reading };
             case "move":
                 int index = command.GetProperty("index").GetInt32();
+                if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
+                    return new { ok = Click(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
+                        && _submittedRevision == frame.Revision };
                 var button = _worldAtlas?.FindChild($"List_native_{index}", true, false) as Button;
                 return new { ok = _worldPage == WorldPage.Atlas && Click(button) &&
                     _exitIntent?.Candidate.ChoiceIndex == index && Click(_depart) && _recentExitSubmission?.Request == frame.RequestId };
             case "save":
             case "load":
                 int slot = command.GetProperty("slot").GetInt32();
-                if (slot < 1 || !Click(_checkpoints)) return new { ok = false, reason = "checkpoint toolbar unavailable" };
+                if (slot < 1 || !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
+                    return new { ok = false, reason = "checkpoint toolbar unavailable" };
                 _checkpointSlot.Value = slot;
                 if (!Click(action == "save" ? _saveCheckpoint : _readCheckpoint) || _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };
