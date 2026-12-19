@@ -56,8 +56,9 @@ public partial class NextWorkbench
             }
             if (_drag!=grip || e is not InputEventMouseMotion m || (m.ButtonMask & MouseButtonMask.Left)==0) return;
             var target=_initial+m.GlobalPosition-_origin;
-            if (resize) panel.Size=target.Clamp(minimum,Size-panel.Position);
-            else panel.Position=target.Clamp(Vector2.Zero,Size-panel.Size);
+            var bounds=panel==_atlas ? new Vector2(Size.X,DialogueInput.Position.Y-8) : Size;
+            if (resize) panel.Size=target.Clamp(minimum,bounds-panel.Position);
+            else panel.Position=target.Clamp(Vector2.Zero,bounds-panel.Size);
             layout();
         }
 
@@ -86,22 +87,22 @@ public partial class NextWorkbench
 
         private void ArrangeKeys()
         {
-            const int gap=8;
-            int font=20*_zoom/100;
+            const int gap=5;
+            int font=Math.Max(15,17*_zoom/100);
             int width=(int)_port.Size.X-20; // reserve the scrollbar before measuring wrapped labels
             int cols=Math.Max(2,(width+gap)/(6*font+24));
             int cell=(width+gap)/cols-gap, y=0;
             for(int start=0; start<_items.Count; start+=cols)
             {
                 int count=Math.Min(cols,_items.Count-start);
-                int height=font+24;
+                int height=font+17;
                 for(int col=0; col<count; col++)
                 {
                     var key=_items[start+col];
                     key.AddThemeFontSizeOverride("font_size",font);
                     float measured=_song.GetMultilineStringSize(key.Text,HorizontalAlignment.Center,cell-22,font,-1,
                         TextServer.LineBreakFlag.WordBound|TextServer.LineBreakFlag.Adaptive).Y;
-                    height=Math.Max(height,Mathf.CeilToInt(measured)+12);
+                    height=Math.Max(height,Mathf.CeilToInt(measured)+10);
                 }
                 for(int col=0; col<count; col++)
                 {
@@ -120,6 +121,7 @@ public partial class NextWorkbench
             // The journal deserializes the presented frame; identity is not object identity.
             if (!Menu || !_owner.ScrollReady() || observed.SessionId != _frame.SessionId ||
                 observed.RequestId != _frame.RequestId || observed.Revision != _frame.Revision ||
+                observed.ContentEpoch != _frame.ContentEpoch || observed.LoadEpoch != _frame.LoadEpoch ||
                 observed.DecisionId != _frame.DecisionId || observed.Choices.Length != _frame.Choices.Length ||
                 indices.Length > _options.Count || indices.Distinct().Count() != indices.Length) return false;
             var fresh = new Option[indices.Length];
@@ -138,20 +140,41 @@ public partial class NextWorkbench
         private Option[]? _suggestions;
         private bool _showingAdvice;
 
+        private string _searchNote="";
+
+        private void SearchActions(string query)
+        {
+            if (!_owner.ScrollReady() || _veil.Visible) return;
+            var frame=_frame;
+            bool byNumber=long.TryParse(query,out _);
+            var indices=Enumerable.Range(0,_options.Count).Where(i=>query.Length>0 &&
+                (byNumber ? _options[i].Choice.Value==query :
+                    _options[i].Title.Contains(query,StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (Menu && !UpdateSuggestions(frame,indices)) return;
+            _searchNote=_options.Count==0 ? "当前等待没有行动。" : query.Length==0 ? "请输入编号或名称。" :
+                indices.Length==0 ? "没有匹配，请换个关键词。" : $"匹配 {indices.Length} 项，点选才执行。";
+            OpenList(true);
+            // A submitted slash command is no longer a speech draft. In particular
+            // it must not keep TurnPage blocked after closing a no-actions WAIT.
+            if (_windowPanel.IsVisibleInTree() && DialogueInput.Text.TrimStart().StartsWith('/'))
+                DialogueInput.Clear();
+        }
+
         private void OpenList(bool suggest)
         {
             if (!_owner.ScrollReady()) return;
             CancelGesture(); _settings.Hide(); _veil.Show(); _windowPanel.Show();
             _showingAdvice=suggest;
-            _caption.Text="全部行动";
-            _sourceLabel.Text=_options.Count==0?"此刻没有可选行动。":$"当前选项  ·  {_options.Count}";
+            _caption.Text=suggest?"AI 建议  ·  离线检索":"全部行动";
+            _sourceLabel.Text=suggest ? "不调用联网模型  ·  "+_searchNote :
+                _options.Count==0?"此刻没有可选行动。":$"当前选项  ·  {_options.Count}";
             ClearButtons(_items);
             var frame=_frame;
-            foreach (var o in suggest && _suggestions is not null ? _suggestions : _options.AsEnumerable())
+            foreach (var o in suggest ? _suggestions ?? Array.Empty<Option>() : _options.AsEnumerable())
             {
                 var card=KeyButton(_cards,o.Title,0,0,0,0,()=>{
                     if (_veil.Visible && _windowPanel.Visible) _owner.DispatchScroll(frame,o.Choice);
-                },22,_items);
+                },19,_items);
                 card.SetMeta("native_value",o.Choice.Value);
                 card.Disabled=!ScrollChoiceAllowed(frame,o.Choice.Value);
                 card.AutowrapMode=TextServer.AutowrapMode.WordSmart;

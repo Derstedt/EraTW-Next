@@ -38,21 +38,37 @@ public partial class NextWorkbench
                 _notice.Visible = !_notice.Visible;
                 FocusWait();
             }, 15);
-            _notice = CreateChrome(this, 530, 124, 860, 206, out _, false);
+            _notice = CreateChrome(this, 570, 116, 780, 240, out var rim);
             MoveChild(_notice, _veil.GetIndex());
             _notice.MouseForcePassScrollEvents = false;
-            var header = At(_notice, new Control { MouseDefaultCursorShape = CursorShape.Move }, 10, 4, 730, 42);
-            AddLabel(header, "◆   当前提示与状态", 12, 0, 410, 42, 19, _accentLabels);
-            header.GuiInput += e => DragWindow(_notice, header, false, _notice.Size, () => { }, e);
-            KeyButton(_notice, "收起", 765, 8, 78, 35, () => { _notice.Hide(); FocusWait(); }, 16);
-            AddRule(_notice, 20, 49, 820);
+            var header = At(_notice, new Control { MouseDefaultCursorShape = CursorShape.Move }, 10, 4, 600, 38);
+            AddLabel(header, "◆   当前提示与状态", 12, 0, 254, 38, 19, _accentLabels);
+            var fold = KeyButton(_notice, "收起", 684, 6, 76, 32, () => { _notice.Hide(); FocusWait(); }, 17);
+            var divider = AddRule(_notice, 18, 44, 744);
+            var grip = At(_notice, new Control { Name = "NoticeGrip", MouseDefaultCursorShape = CursorShape.Fdiagsize,
+                TooltipText = "拖动调整大小" }, 744, 204, 36, 36);
+            AddLabel(grip, "◢", 0, 0, 32, 32, 22, _accentLabels, align: HorizontalAlignment.Center);
             _noticeBody = At(_notice, new RichTextLabel {
                 BbcodeEnabled = false, SelectionEnabled = true, ScrollActive = true,
                 MouseForcePassScrollEvents = false, AutowrapMode = TextServer.AutowrapMode.WordSmart
             }, 24, 60, 812, 130);
             _noticeBody.AddThemeFontOverride("normal_font", _song);
             _noticeBody.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
-            _noticeBody.AddThemeConstantOverride("line_separation", 5);
+            _noticeBody.AddThemeConstantOverride("line_separation", 4);
+            void LayoutNotice()
+            {
+                var size = _notice.Size;
+                rim.Size = size;
+                rim.QueueRedraw();
+                header.Size = new Vector2(size.X - 114, 38);
+                fold.Position = new Vector2(size.X - 94, 6);
+                divider.Size = new Vector2(size.X - 36, 1);
+                _noticeBody.Position = new Vector2(20, 52);
+                _noticeBody.Size = size - new Vector2(44, 86);
+                grip.Position = size - new Vector2(36, 36);
+            }
+            BindFloating(_notice, header, grip, new Vector2(410, 156), LayoutNotice);
+            LayoutNotice();
             _statusSummary = AddLabel(_statusBar, "", 82, 45, 310, 26, 16, _accentLabels,
                 align: HorizontalAlignment.Center);
         }
@@ -92,7 +108,7 @@ public partial class NextWorkbench
             _notice.AddThemeStyleboxOverride("panel", Box(ScaleAlpha(p.ChromeBg), p.ChromeBorder, 1, 6, 0, 0, p.ChromeShadow, 10));
             _notice.GetChild<Control>(0).QueueRedraw();
             _noticeBody.AddThemeColorOverride("default_color", p.Ink);
-            _noticeBody.AddThemeFontSizeOverride("normal_font_size", System.Math.Max(19, _type - 6));
+            _noticeBody.AddThemeFontSizeOverride("normal_font_size", System.Math.Clamp(_type - 4, 16, 32));
         }
     }
 }

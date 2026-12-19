@@ -84,7 +84,15 @@ public partial class NextWorkbench
             _sceneList = ListArea(_left); _targetList = ListArea(_right);
             BuildReading();
             _veil = At(this,new Control { MouseForcePassScrollEvents=false, Visible=false },0,0,1920,1080);
-            _veil.GuiInput += e=> { if (e is InputEventMouseButton { ButtonIndex:MouseButton.Left, Pressed:true }) CloseOverlay(); };
+            _veil.VisibilityChanged += () => {
+                DialogueInput.Editable=_answer.Editable=!_veil.Visible;
+                DialogueSend.Disabled=_commandSearch.Disabled=_sendAnswer.Disabled=_returnStory.Disabled=_veil.Visible;
+            };
+            _veil.GuiInput += e=> {
+                if (e is not InputEventMouseButton { ButtonIndex:MouseButton.Left, Pressed:true }) return;
+                _veil.AcceptEvent();
+                CloseOverlay();
+            };
             _settings = CreateChrome(_veil,1080,116,438,434,out _);
             AddLabel(_settings,"◆   阅读与外观",22,13,292,44,23,_accentLabels);
             KeyButton(_settings,"关闭",333,16,82,38,CloseOverlay,18);
@@ -92,11 +100,11 @@ public partial class NextWorkbench
             KeyButton(_settings,"朱漆 · 暖绢",22,83,192,48,()=>SetLight(false));
             KeyButton(_settings,"永夜 · 月白",224,83,192,48,()=>SetLight(true));
             KeyButton(_settings,"－",22,146,74,46,()=>ChangeSize(-2));
-            _size = KeyButton(_settings,"",105,146,228,46,()=>ChangeSize(29-_type));
+            _size = KeyButton(_settings,"",105,146,228,46,()=>ChangeSize(22-_type));
             KeyButton(_settings,"＋",342,146,74,46,()=>ChangeSize(2));
             _opacity = KeyButton(_settings,"",22,207,192,48,()=>{_alpha=_alpha>.97f ? .94f : _alpha>.90f ? .86f : 1f;Refresh();},18);
             _motion = KeyButton(_settings,"",224,207,192,48,()=>{_still=!_still;Refresh();},18);
-            KeyButton(_settings,"还原阅读设置",22,270,192,46,()=>{_type=29;_alpha=1;_still=owner.ReduceMotion;SetLight(false);},18);
+            KeyButton(_settings,"还原阅读设置",22,270,192,46,()=>{_type=22;_alpha=1;_still=owner.ReduceMotion;SetLight(false);},18);
             _checkpointSettings = KeyButton(_settings,"存读档",224,270,192,46,()=>{
                 if (!EmueraThread.instance.NextHasCheckpointProfile) return;
                 CloseOverlay(); owner._checkpointPanel.PopupCentered();
@@ -175,9 +183,14 @@ public partial class NextWorkbench
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
             CancelGesture(); _veil.Hide(); _atlas.Hide(); _travel=false; ClearButtons(_items);
-            if (!NativeDecision.KeepsTextDraft(_frame,frame) || _frame.ContentEpoch!=frame.ContentEpoch)
-                _answer.Clear();
-            _frame=frame; Menu=menu; _suggestions=null;
+            bool sameWait=NativeDecision.KeepsTextDraft(_frame,frame) && _frame.ContentEpoch==frame.ContentEpoch;
+            if (!sameWait)
+            {
+                if (_answer.HasImeText()) _answer.CancelIme();
+                if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
+                _answer.Clear(); DialogueInput.Clear(); _localWords="";
+            }
+            _frame=frame; Menu=menu; _suggestions=null; _showingAdvice=false; _searchNote="";
             var region=frame.Region!; var place=region.Current;
             bool title=frame.FunctionName=="SYSTEM_TITLE" || frame.AtBuiltInTitle;
             string location=title ? _owner.MediaSceneLabel : !string.IsNullOrWhiteSpace(place?.Name)
@@ -200,14 +213,16 @@ public partial class NextWorkbench
                     if (label.StartsWith(prefix,StringComparison.Ordinal) && label.Length>prefix.Length)
                         label=label[prefix.Length..].Trim();
                     if (label.Length==0) label=ScrollText(c.Value);
-                    bool interaction=c.Value=="300" && c.Source?.Function=="SHOW_USERCOM" ||
-                        region.Candidates.Any(x=>x.Kind=="target" && x.Value==c.Value && x.Unambiguous);
+                    // The 3xx group belongs to SHOW_USERCOM, never a similarly numbered answer.
+                    bool interaction=c.Source?.Function=="SHOW_USERCOM" && int.TryParse(c.Value,out int command) &&
+                        command is >=300 and <400 || region.Candidates.Any(x=>x.Kind=="target" &&
+                            x.ChoiceIndex==_options.Count && x.Value==c.Value && x.Unambiguous);
                     _options.Add(new(c,label,interaction));
                 }
             }
             ResetReading(speaker,raw);
             FillSides(); LayoutStage(); Refresh();
-            if (IsVisibleInTree()) FocusWait();
+            if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus()))) FocusWait();
             SyncStatusTools(frame);
         }
 
@@ -223,7 +238,7 @@ public partial class NextWorkbench
             var current=_frame;
             void Fill(Control list, bool right)
             {
-                const int keyHeight=40, stride=keyHeight+6;
+                const int keyHeight=34, gap=4, stride=keyHeight+gap;
                 int y=0; bool second=false;
                 void Row(string title, Action action, bool wide=false, NativeChoice? choice=null)
                 {
@@ -247,6 +262,7 @@ public partial class NextWorkbench
                         Row("在场人物",()=>World(WorldPage.People));
                     if (current.Region?.Current?.Area is not null) Row("区域地图",OpenAtlas);
                 }
+                if (right) Row("AI 建议",()=>SendDialogue(true),true);
                 if (Menu)
                 {
                     foreach (var opt in _options.Where(o=>o.Interaction==right))
@@ -262,7 +278,7 @@ public partial class NextWorkbench
                     Row("历史记录",History,true);
                 }
                 else Row("阅读设置",OpenSettings,true);
-                list.CustomMinimumSize = new Vector2(0,Math.Max(0, y+(second?stride:0)-6));
+                list.CustomMinimumSize = new Vector2(0,Math.Max(0, y+(second?stride:0)-gap));
                 list.GetParent<ScrollContainer>().ScrollVertical=0;
             }
             Fill(_sceneList,false); Fill(_targetList,true);
@@ -293,6 +309,16 @@ public partial class NextWorkbench
                 bool marked=b.Text is "交谈" or "移动" or "发送" || b.Text==(_night?"永夜 · 月白":"朱漆 · 暖绢");
                 StyleButton(b,marked?p.PrimaryBtnBg:p.SecondaryBtnBg,marked?p.PrimaryBtnBorder:p.SecondaryBtnBorder,
                     marked?p.AccentText:p.Ink,p.AccentText,radius:7);
+            }
+            foreach (var input in new[]{_answer,DialogueInput})
+            {
+                input.AddThemeStyleboxOverride("normal",Box(p.InputBg,p.InputBorder,1,5,12));
+                input.AddThemeStyleboxOverride("read_only",Box(p.InputBg,p.InputBorder,1,5,12));
+                input.AddThemeStyleboxOverride("focus",Box(p.InputBg,p.FocusBorder,1,5,12));
+                input.AddThemeColorOverride("font_color",p.Ink);
+                input.AddThemeColorOverride("font_uneditable_color",p.Muted);
+                input.AddThemeColorOverride("font_placeholder_color",p.InputPlaceholder);
+                input.AddThemeColorOverride("caret_color",p.AccentText);
             }
             Speaker.AddThemeColorOverride("font_color",p.SpeakerInk);
             Passage.AddThemeFontSizeOverride("normal_font_size",_type);

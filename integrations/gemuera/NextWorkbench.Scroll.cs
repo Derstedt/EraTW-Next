@@ -40,7 +40,7 @@ public partial class NextWorkbench
         private TouhouLocale _locale = TouhouLocale.Shrine;
         private TouhouEmblem _emblem = TouhouEmblem.YinYang;
         private bool _night, _still;
-        private int _type = 29;
+        private int _type = 22;
         private float _alpha = 1f;
 
         private readonly record struct Palette(
@@ -312,7 +312,7 @@ public partial class NextWorkbench
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
             }, x, y, w, h);
             l.AddThemeFontOverride("font", latin ? _roman : _song);
-            l.AddThemeFontSizeOverride("font_size", size);
+            l.AddThemeFontSizeOverride("font_size", Math.Max(15, size - 2));
             group.Add(l);
             return l;
         }
@@ -328,7 +328,7 @@ public partial class NextWorkbench
                 TooltipText = tooltip ?? ""
             }, x, y, w, h);
             b.AddThemeFontOverride("font", _song);
-            b.AddThemeFontSizeOverride("font_size", size);
+            b.AddThemeFontSizeOverride("font_size", Math.Max(15, size - 2));
             b.Pressed += action;
             return b;
         }
@@ -353,7 +353,7 @@ public partial class NextWorkbench
         }
         private void ChangeSize(int change)
         {
-            _type = Math.Clamp(_type + change, 21, 43);
+            _type = Math.Clamp(_type + change, 16, 42);
             Refresh();
         }
 

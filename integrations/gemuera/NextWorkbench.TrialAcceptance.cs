@@ -34,6 +34,8 @@ public partial class NextWorkbench
         }
         Button? Key(string text) => _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
             .FirstOrDefault(b => Visible(b) && !b.Disabled && b.Text == text);
+        var dialogue = _scroll?.FindChild("DialogueInput", true, false) as LineEdit;
+        var mapArt = _scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
                 notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
@@ -47,7 +49,10 @@ public partial class NextWorkbench
                 markup = Visible(_scroll?.Passage) && _scroll!.Passage.Text.Contains("<img", StringComparison.OrdinalIgnoreCase),
                 page = _worldPage.ToString(), mode = _surfaceMode.ToString(), purpose = _worldStatus?.Text,
                 scroll = Visible(_scroll), atlas = Visible(_scroll?.AtlasPanel),
-                atlasArt = Texture(_scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect),
+                atlasArt = Texture(mapArt), mapSource = Texture(mapArt) ? mapArt!.GetMeta("map_source").AsString() : "",
+                dialogueInput = Visible(dialogue), size = _scroll?.Passage.GetThemeFontSize("normal_font_size"),
+                noticeHeight = _scroll?.FindChild("NoticeGrip", true, false)?.GetParent<Control>().Size.Y,
+                actionWindow = Visible(_scroll?.WindowPanel),
                 paper = Visible(_scroll?.Paper), speaker = Visible(_scroll?.Speaker) ? _scroll!.Speaker.Text : "",
                 mediaScene = MediaSceneKey, mediaActor = MediaActorKey,
                 background = _scroll?.HasBackdrop == true || Texture(_mediaBackground) || Texture(_inlinePlaceArtwork),
@@ -72,7 +77,11 @@ public partial class NextWorkbench
                 string? folder = System.Environment.GetEnvironmentVariable("ERATW_TRIAL_FRAMES");
                 if (string.IsNullOrEmpty(folder) || !System.IO.Path.IsPathFullyQualified(folder))
                     return new { ok = false, reason = "capture not enabled" };
-                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                // A minimized window may never send FramePostDraw. Request a fresh frame
+                // on the render owner instead of stranding the loopback control task.
+                if (GetWindow().Mode == Window.ModeEnum.Minimized)
+                    return new { ok = false, reason = "window minimized" };
+                RenderingServer.ForceDraw();
                 if (_shown != frame || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision))
                     return new { ok = false, reason = "frame changed while drawing" };
                 using (var pixels = GetViewport().GetTexture().GetImage())
@@ -80,6 +89,24 @@ public partial class NextWorkbench
                     string file = $"{frame.RequestId}-{Time.GetTicksUsec()}.png";
                     return new { ok = pixels.SavePng(System.IO.Path.Combine(folder, file)) == Error.Ok, file };
                 }
+            case "compose" when ScrollReady() && Visible(dialogue):
+                dialogue!.GrabFocus();
+                dialogue.Text = command.GetProperty("text").GetString() ?? "";
+                dialogue.EmitSignal(LineEdit.SignalName.TextSubmitted, dialogue.Text);
+                return new { ok = _submittedRevision != frame.Revision && NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) };
+            case "resize_notice" when ScrollReady() && _scroll!.NoticeVisible:
+                if (_scroll!.FindChild("NoticeGrip", true, false) is not Control grip) return new { ok = false };
+                var at = grip.GetGlobalRect().GetCenter();
+                var to = at + new Vector2(42, 80);
+                using (var down = new InputEventMouseButton { ButtonIndex = MouseButton.Left, GlobalPosition = at, Pressed = true })
+                using (var drag = new InputEventMouseMotion { GlobalPosition = to, ButtonMask = MouseButtonMask.Left })
+                using (var up = new InputEventMouseButton { ButtonIndex = MouseButton.Left, GlobalPosition = to })
+                {
+                    grip.EmitSignal(Control.SignalName.GuiInput, down);
+                    grip.EmitSignal(Control.SignalName.GuiInput, drag);
+                    grip.EmitSignal(Control.SignalName.GuiInput, up);
+                }
+                return new { ok = grip.GetGlobalRect().GetCenter().DistanceTo(to) < 1 };
             case "key" when ScrollReady():
                 return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
             case "dismiss":

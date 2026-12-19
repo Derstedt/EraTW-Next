@@ -56,8 +56,9 @@ public partial class NextWorkbench
             _atlasHeadline=AddLabel(_atlasTitle,"",12,1,416,52,25,_accentLabels);
             _atlasNote=AddLabel(_atlas,"",28,65,960,34,18,_inkLabels);
             _chart=At(_atlas,new Control { ClipContents=true, MouseForcePassScrollEvents=false },20,108,1024,572);
-            // #183 illustrated paper layer. Only native coordinates inform the overlay, never the pixels.
-            string? path=folder is null ? null : Path.Combine(folder,"scroll","river-scroll.png");
+            // Local artwork is visual only. Positions and exits always come from the live region.
+            string? path=folder is null ? null : Path.Combine(folder,"scroll","gensokyo_map.png");
+            if (folder is not null && !File.Exists(path)) path=Path.Combine(folder,"scroll","river-scroll.png");
             if (path is not null && MediaLocalPath(path) && File.Exists(path))
             {
                 using var image=Image.LoadFromFile(path);
@@ -66,6 +67,7 @@ public partial class NextWorkbench
                     var paper=new TextureRect { Name="AtlasIllustratedPaper",Texture=ImageTexture.CreateFromImage(image),
                         MouseFilter=MouseFilterEnum.Ignore, ExpandMode=TextureRect.ExpandModeEnum.IgnoreSize,
                         StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
+                    paper.SetMeta("map_source", Path.GetFileName(path));
                     _chart.AddChild(paper); paper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
                 }
             }

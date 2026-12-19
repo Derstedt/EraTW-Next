@@ -70,7 +70,7 @@ def main() -> int:
     game = checked(root, root / "mount/tables")
     media = checked(root, root / "mount/media")
     watch = checked(root, media / "watch.json")
-    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json"):
+    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
         if not checked(root, media / index).is_file():
             raise ValueError(f"Missing mounted playtest artwork index: {index}")
     handoff = json.loads(receipt.read_text(encoding="utf-8"))
