@@ -257,24 +257,24 @@ namespace MinorShift.Emuera.GameProc
                     if (bank is "TCVAR" or "ABL")
                     {
                         Require(!shared && !parameter && !textDestination && position == 1 && !privateNames.Contains(bank)
-                                && (write ? bank == "TCVAR" && plainSet
+                                && (write ? plainSet && (bank == "TCVAR" || orderedWriters != null)
                                     // Native AddConst resolves the dynamic column once. Do not extend this to
                                     // assignments whose RHS can change the actor or private keyword.
                                     || bank == "ABL" && ablKeywordAdd && indices[0].ValueEquals("ARG")
                                     && !privateNames.Contains("ARG") && !sharedNames.Contains("ARG")
                                     : orderedWriters != null), "keyword slot");
-                        if (bank == "TCVAR")
+                        if (bank == "TCVAR" || write)
                         {
                             J actor = indices[0];
                             if (actor.ValueKind == JsonValueKind.String)
                                 Require(actor.ValueEquals("ARG") && !privateNames.Contains("ARG") && !sharedNames.Contains("ARG"),
-                                        "TCVAR ARG");
+                                        "keyword slot ARG");
                             else
                             {
                                 Typed(actor, "Index", "value");
                                 J row = actor.GetProperty("value");
                                 Typed(row, "Slot", "bank", "indices");
-                                Require(privateNames.Contains(Id(row.GetProperty("bank"))), "TCVAR private actor");
+                                Require(privateNames.Contains(Id(row.GetProperty("bank"))), "keyword slot private actor");
                                 Number(Items(row.GetProperty("indices"), 1, 1)[0], 0);
                             }
                         }
