@@ -809,9 +809,8 @@ class Symbols:
         key = canonical_key(name)
         if key in self.private or key in self.private_text:
             return None
-        if not self.engine_ordered:
-            return self.shared.get(name)
-        if self._shared_folded is None:
+        # Callers may append shared declarations between lookups.
+        if self._shared_folded is None or (key not in self._shared_folded and name in self.shared):
             self._shared_folded = {}
             for spelling, decl in self.shared.items():
                 folded = canonical_key(spelling)

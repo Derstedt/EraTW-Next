@@ -410,7 +410,7 @@ def _varsize_const_length(args, symbols: Symbols) -> int | None:
     if (not symbols.headers_known or symbols.macro_names is None or key in symbols.macro_names
             or bank in symbols.constants or bank.casefold() in symbols.methods):
         return None
-    shared = symbols.shared_decl(bank)
+    shared = symbols.shared_decl(bank) if symbols.engine_ordered else symbols.shared.get(bank)
     if (shared is not None and shared.kind == 'int' and not shared.chara and shared.second is None
             and shared.third is None and shared.const_values is not None and len(shared.const_values) == shared.size
             and key not in symbols.private):
@@ -1227,6 +1227,8 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             return BareTextSlot(token, (0,))  # Mixed REF: never an implicit scalar read.
         return SharedTextSlot(token, tuple(indices))
     if symbols and (shared := symbols.shared_decl(token)) is not None:
+        if not ordered and shared.name != token:
+            raise Unsupported('symbol')
         if string != (shared.kind == 'str'):
             raise Invalid('shared-type')
         if not indices:
@@ -2372,16 +2374,22 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
                 return line
             return line[:token.start()] + symbols.numeric_renames[token[1]] + line[token.end():]
         call = _NUMERIC_CALL.match(code)
+        prefix = None
         if call:
             start = call.end()
         elif condition := _NUMERIC_CONDITION.match(code):
             start = condition.end()
         elif store := _NUMERIC_STORE.match(code):
-            # The unordered profile only rewrites RHS operands. Character
-            # destinations with verified column syntax were handled above.
-            if '[[' in store[1]:
-                return line
-            dest = slot(store[1], symbols)
+            target = store[1]
+            if '[[' in target:
+                # A shared character bank has an actor axis before its column.
+                bank, _, axes = target.partition(':')
+                decl = symbols.shared.get(bank)
+                if not decl or not decl.chara or not _CONDITIONAL_NUMBER.fullmatch(axes.partition(':')[0]) or axes.count(':') != 1:
+                    return line
+                target = _rename_operands(target, symbols)
+                prefix = target + code[store.end(1):store.end()]
+            dest = slot(target, symbols)
             if is_text(dest) or dest.bank in READONLY:
                 return line
             start = store.end()
@@ -2399,7 +2407,7 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
             for old, new in zip(before, after):
                 if old != new and is_text(expression(new, symbols, actual=True)):
                     return line
-        return line[:start] + resolved + line[len(code):]
+        return (prefix if prefix is not None else line[:start]) + resolved + line[len(code):]
     except (Invalid, Unsupported):
         return line
 
