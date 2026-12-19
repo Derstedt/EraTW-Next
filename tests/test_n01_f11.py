@@ -125,7 +125,10 @@ class OrderedExpressions(unittest.TestCase):
                                  ['', 'KeEp'] if target == 'Prizes' else ['TOSTR', 'TOSTR'])
 
     def test_refusals(self):
-        for src in ['LOCAL =', 'LOCAL = RAND(4, 4)', 'SETBIT FLAG, 64', 'SETBIT FLAG, RAND:65',
+        ops, wire = self.packet('LOCAL =', **{'a.erh': '#DIMS Prizes, 7, 7\n'})
+        self.assertEqual((ops[0].kind, ops[0].at.line), ('throw', 2))
+        self.assertEqual((wire[0]['kind'], wire[0]['value']), ('throw', '代入文の右辺の読み取りに失敗しました'))
+        for src in ['LOCAL:1 =', 'LOCAL = RAND(4, 4)', 'SETBIT FLAG, 64', 'SETBIT FLAG, RAND:65',
                     'SIF ARG,,\nWAIT', 'IF LOCAL:3++ == 0 extra\nWAIT\nENDIF', 'IF LOCAL & 1p70\nWAIT\nENDIF',
                     'LOCAL = 0xFF extra', '#DIM SmallVec, 2\nSmallVec = 1,2,3', 'RESULT = 1,,2',
                     "Prizes:1:6 '= \"a\", \"b\"", 'TIMES LOCAL, 2 extra']:

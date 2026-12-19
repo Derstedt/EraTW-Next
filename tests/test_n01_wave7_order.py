@@ -37,8 +37,21 @@ class NativeOrderTests(unittest.TestCase):
                 check_engine_order(wrong, {0, 1})
 
     def test_events_propagate_all(self):
-        _, build = self.build(b'@SYSTEM_TITLE\nBEGIN FIRST\n@EVENTFIRST\nCALL Missing\n',
-                              b'@EVENTFIRST\nWAIT\n')
+        source = b'@SYSTEM_TITLE\nBEGIN FIRST\n@EVENTFIRST\nCALL Missing\n'
+        peer = b'@EVENTFIRST\nWAIT\n'
+        _, build = self.build(source, peer)
+        entry, event, other = json.loads(_pack(build))['units']
+        begin = entry['ops'][0]
+        self.assertEqual((begin['kind'], begin['value']), ('begin', 'FIRST'))
+        self.assertEqual((event['name'], other['name']), ('EVENTFIRST', 'EVENTFIRST'))
+        self.assertEqual(other['ops'][0]['kind'], 'wait')
+        call = event['ops'][0]
+        self.assertEqual((call['kind'], call['at'][0]), ('call', 4))
+        self.assertEqual(call['value'], {'type': 'Call', 'name': 'missing', 'target': None, 'args': []})
+
+        _, build = self.build(source.replace(b'CALL Missing', b'CALL Missing(1)'), peer)
+        self.assertFalse(build.files['z/b.erb'][0].issues)
+        self.assertEqual(build.files['a.erb'][1].issues[0].code, 'unresolved-call')
         issue = build.files['a.erb'][0].issues[0]
         self.assertEqual((issue.code, issue.via), ('callee', ('a.erb', 1)))
 

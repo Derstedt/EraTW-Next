@@ -31,7 +31,7 @@ from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
-from .symbols import BUILTINS, HOST_FUNCTIONS, PackageNames, Shared, Symbols, builtin_conflicts
+from .symbols import BUILTINS, HOST_FUNCTIONS, INSTRUCTION_METHODS, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
 from .terms import (BareActuals, BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
@@ -2340,7 +2340,7 @@ class Session:
             # Process disables macro expansion in ERH. Only a conflict-checked
             # integer CONST can restructure into a size; a bare vector reads [0].
             for name, extent, path, source, line, kind in symbols.saved_text_rows:
-                size = symbols.constant(extent)
+                size = symbols.constant(extent) if active_order or extent in symbols.constants else None
                 vector = symbols.shared.get(extent)
                 if vector is not None and vector.const_values:
                     size = vector.const_values[0]
@@ -2355,7 +2355,10 @@ class Session:
                 symbols.shared[name] = Shared(name, kind, size, True, source, line, chara=True)
             symbols.saved_text_rows.clear()
             symbols._shared_folded = None
-            symbols.methods = package.methods(symbols.reserved | PRIVATE_RESERVED | SYSTEM_VARIABLES,
+            # Ordered output commands also occur in the draft reservation table.
+            # For legacy method lookup, retain the package's unique-label proof.
+            method_reserved = PRIVATE_RESERVED if active_order else PRIVATE_RESERVED - INSTRUCTION_METHODS
+            symbols.methods = package.methods(symbols.reserved | method_reserved | SYSTEM_VARIABLES,
                                               macro_names=symbols.macro_names if symbols.headers_known else None)
             # Parsing permission only. link() must see every declaration, all
             # with one exact spelling and a by-value string method signature.

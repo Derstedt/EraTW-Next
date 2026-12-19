@@ -25,8 +25,19 @@ class NativeTryTests(unittest.TestCase):
         self.assertIn('ARGS:2', build.draft('a.erb'))
 
     def test_compatible_target_failure_is_not_a_miss(self):
-        build = self.build(b'@SYSTEM_TITLE\nTRYCALLFORM Probe{LOCAL}(ARGS:2,ARG:3,ARG:4)\nRETURN\n'
-                           b'@Probe1(ARGS,ARG)\nCALL Absent\n')
+        source = (b'@SYSTEM_TITLE\nTRYCALLFORM Probe{LOCAL}(ARGS:2,ARG:3,ARG:4)\nRETURN\n'
+                  b'@Probe1(ARGS,ARG)\nCALL Absent\n')
+        entry, probe = json.loads(_pack(self.build(source)))['units']
+        site = entry['ops'][0]
+        self.assertEqual((site['kind'], probe['name']), ('try-form-args', 'Probe1'))
+        self.assertEqual(site['value']['routes'], [{'target': 1, 'steps': ['pass', 'pass', 'drop']}])
+        call = probe['ops'][0]
+        self.assertEqual((call['kind'], call['at'][0]), ('call', 5))
+        self.assertEqual(call['value'], {'type': 'Call', 'name': 'absent', 'target': None, 'args': []})
+
+        # Only an argument-free missing CALL can defer its error to execution.
+        build = self.build(source.replace(b'CALL Absent', b'CALL Absent(1)'))
+        self.assertEqual(build.files['a.erb'][1].issues[0].code, 'unresolved-call')
         issue = build.files['a.erb'][0].issues[0]
         self.assertEqual((issue.code, issue.via), ('callee', ('a.erb', 1)))
 

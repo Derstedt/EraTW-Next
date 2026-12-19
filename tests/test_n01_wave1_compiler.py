@@ -167,8 +167,15 @@ class Wave1CompilerTests(unittest.TestCase):
                               '$LOOP\nSELECTCASE POS\nCASE 1\nFOR POS, 0, 2\nPOS = 1\nNEXT\n'
                               'CASEELSE\nGOTO LOOP\nENDSELECT\nRETURN\n')
         self.assertFalse(looped.issues, looped.issues)
-        self.assertIn('local-retry-point', [op.kind for op in looped.ops])
-        self.assertIn('local-retry-edge', [op.kind for op in looped.ops])
+        # SKIP exits its one-shot DO inside FOR; only CASEELSE retries the SELECT.
+        self.assertEqual([op.kind for op in looped.ops], [
+            'for', 'do', 'if', 'break', 'end', 'loop', 'next',
+            'do', 'select', 'case', 'for', 'store', 'next', 'default', 'continue',
+            'end-select', 'break', 'loop', 'return'])
+        self.assertEqual([(op.kind, op.value) for op in looped.ops
+                          if op.kind in ('break', 'continue', 'loop')],
+                         [('break', 'do'), ('loop', 0), ('continue', 'do'),
+                          ('break', 'do'), ('loop', 1)])
 
     def test_event_later_ablup(self):
         unit = compile_unit('@EVENTEND\n#LATER\n#DIM LATEVAL\nLATEVAL = 1\nRETURN\n')

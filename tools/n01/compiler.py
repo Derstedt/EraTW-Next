@@ -635,6 +635,12 @@ def _case_comparison(item: str, symbols: Symbols, *, author: bool) -> Expr | Non
         value = expression(item, symbols, author_condition=author)
     except (Invalid, Unsupported):
         return None
+    # Legacy cell-to-cell CASE comparisons require two fixed addresses.
+    # Reject here rather than retrying the same expression as a normal value.
+    if (not symbols.engine_ordered and isinstance(value, Expr) and value.op in ('==', '!=', '<', '>', '<=', '>=')
+            and all(isinstance(arg, Slot) for arg in value.args)
+            and any(type(axis) is not int for arg in value.args for axis in arg.indices)):
+        raise Unsupported('case-value')
     return value if isinstance(value, Expr) and _case_condition(value) else None
 
 
@@ -678,6 +684,7 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
             except (Invalid, Unsupported):
                 expression_value = None
             if (type(expression_value) is Slot and not is_text(expression_value)
+                    and (ordered or expression_value.bank not in symbols.shared)
                     and stable_index(expression_value)):
                 values.append(expression_value)
                 continue
@@ -1835,6 +1842,12 @@ def _local_regions(ops: list[Op], symbols: Symbols) -> list[Op] | None:
                 result.append(Op('do', None, op.at))
         kind = op.kind
         if kind in LOOPS:
+            # Legacy forward joins may skip a closed FOR under a guard, not
+            # jump unconditionally across loops or bypass a REPEAT counter.
+            if not symbols.engine_ordered and any(
+                    stop == label and (kind != 'for' or ops[exits[label]].kind == 'local-goto')
+                    for stop, label, _ in active):
+                return None
             loop_stack.append(kind)
         elif kind.upper() in LOOP_END:
             if not loop_stack or loop_stack.pop() != LOOP_END[kind.upper()]:
@@ -3520,6 +3533,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         bound.append(Parameter(Slot(shared.name, (0,)), 0 if default is None else default))
                         continue
                     ordinary_dynamic = (returns is None and method is None
+                                        and (symbols.engine_ordered or type(default) is int)
                                         and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
                                         and name not in EVENTS
                                         and not any(isinstance(d, PrivateRef) for d in private)
@@ -5704,9 +5718,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                    or symbols.engine_ordered and symbols.has_shared(arg))):
             dest, _ = _clear_array_target(arg, symbols)
             op = Op('clear-array', dest, at)
-        elif symbols.native and not symbols.engine_ordered and key == 'VARSET' and arg in TEXT_BANKS - {'CSTR'}:
-            # SP_VAR_SET supplies an empty string for a bare string vector.
-            bank, kind = _writable_vector(arg, symbols)
+        elif (symbols.native and not symbols.engine_ordered and key == 'VARSET'
+              and (arg.removesuffix(', ""') if author else arg) in TEXT_BANKS - {'CSTR'}):
+            # The author writes the empty value supplied by SP_VAR_SET explicitly.
+            bank, kind = _writable_vector(arg.partition(',')[0], symbols)
             if kind != 'str':
                 raise Invalid('fill-type')
             op = Op('fill', Fill(bank, Literal('')), at)

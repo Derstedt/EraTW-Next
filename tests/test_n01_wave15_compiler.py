@@ -174,7 +174,12 @@ class Wave15CompilerTests(unittest.TestCase):
             self.assertIn(expected, {i.code for i in unit.issues}, (body, unit.issues))
         units = compile_units('@SYSTEM_TITLE\nNAME:0 = North\nRETURN\n')
         top = next(u for u in units if u.source_name == 'SYSTEM_TITLE')
-        self.assertTrue(top.issues)
+        self.assertFalse(top.issues, top.issues)
+        store = top.ops[0]
+        self.assertEqual((store.kind, store.value.dest.bank, store.value.dest.indices, store.value.value),
+                         ('text-store', 'NAME', (0,), 'North'))
+        bad, = compile_units('@SYSTEM_TITLE\nNAME:0:0 = North\nRETURN\n')
+        self.assertIn('dimension', {i.code for i in bad.issues})
 
 
 if __name__ == '__main__':

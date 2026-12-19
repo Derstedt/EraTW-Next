@@ -102,7 +102,10 @@ class OrderedForms(unittest.TestCase):
                 self.assertEqual(root.ops[1].value.fragments[0], CsvText(59, expected))
 
     def test_refuse(self):
-        for text in ['%ARGS', '%{CFLAG:99:1001}%', '%LOCAL,2%', '{ARGS,5}', '{LOCAL,4097}',
+        root, _ = self.compile('PRINTFORM %{CFLAG:99:1001}%')
+        self.assertEqual(root.ops[0].kind, 'format')
+        self.assertEqual(root.ops[0].value, Format((Slot('CFLAG', (99, 1001)),)))
+        for text in ['%ARGS', '%{CFLAG:ARG:1001}%', '%LOCAL,2%', '{ARGS,5}', '{LOCAL,4097}',
                      '%ARGS,4,center%', '%CSVCSTR(1,LOCAL,1)%', '%UnknownCaption(LOCAL),4%']:
             with self.subTest(text=text):
                 self.assertTrue(unit(build({'a.erb': '@SYSTEM_TITLE\nPRINTFORM ' + text + '\nRETURN\n'})).issues)

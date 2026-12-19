@@ -809,6 +809,8 @@ class Symbols:
         key = canonical_key(name)
         if key in self.private or key in self.private_text:
             return None
+        if not self.engine_ordered:
+            return self.shared.get(name)
         if self._shared_folded is None:
             self._shared_folded = {}
             for spelling, decl in self.shared.items():

@@ -1828,8 +1828,13 @@ RETURNF 星×海 + ARG''', encoding='utf-8')
         for a, b in zip(packet['units'], other['units'], strict=True):
             self.assertEqual([(v['kind'], v['value']) for v in a['ops']], [(v['kind'], v['value']) for v in b['ops']])
         self.assertTrue(Session().build(source).files[entry.name][0].issues)
+        # With implicit targeting enabled, a single index is the column, not the owner.
+        entry.write_bytes(b'@SYSTEM_TITLE\nRETURN Dew:0')
+        read, = json.loads(compile_pack(source, profile=profile))['units'][0]['ops']
+        self.assertEqual((read['kind'], read['value']), ('return', dict(type='Slot', bank='Dew', indices=[
+            dict(type='Index', value=dict(type='Slot', bank='TARGET', indices=[0])), 0])))
         for bad in ('VARSET Dew', 'VARSET Petal, ""', 'ARRAYCOPY "Dew", "Plain"', 'SPLIT ARGS, ",", Petal',
-                    'ARRAYREMOVE Dew, 0, 1', 'RETURN Dew:0', 'RETURN Dew:0:0:1', 'RETURN Dew:1:2',
+                    'ARRAYREMOVE Dew, 0, 1', 'RETURN Dew', 'RETURN Dew:2', 'RETURN Dew:0:0:1', 'RETURN Dew:1:2',
                     'RETURN Petal:0:0', 'PRINTFORML %Petal:0%', 'PRINTFORML %petal:0:1%',
                     'Petal:(RAND:2):1 = bad', 'FOR LOCAL, 0, 2, Dew:0:0\nNEXT',
                     'RETURN 星×海岸', 'RETURN 星 × 海', 'RETURN 星×海(1)'):

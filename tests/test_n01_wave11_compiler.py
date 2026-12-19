@@ -93,10 +93,19 @@ class Wave11CompilerTests(unittest.TestCase):
         self.assertIn('ref-signature', {issue.code for issue in unordered.issues})
         dynamic = compile_unit(source.replace('#DIM ARRAY_SIZE\n',
                                               '#DIM ARRAY_SIZE\n#DIM DYNAMIC ELE\n'))
-        self.assertIn('ref-signature', {issue.code for issue in dynamic.issues})
         const = compile_unit(source.replace('#DIM ARRAY_SIZE\n',
                                             '#DIM ARRAY_SIZE\n#DIM CONST ELE = 1\n'))
-        self.assertIn('ref-signature', {issue.code for issue in const.issues})
+        # General ordered REF methods admit both locals, not the static vector specialization.
+        for unit, is_dynamic, initial in ((dynamic, True, ()), (const, False, (1,))):
+            with self.subTest(dynamic=is_dynamic):
+                self.assertFalse(unit.issues, unit.issues)
+                self.assertEqual(unit.params, (Parameter(Slot('ARRAY', (0,)), None),
+                                               Parameter(Slot('ARRAY_SIZE', (0,)), 0)))
+                local = unit.private[-1]
+                self.assertEqual(local, Private('ELE', 1, is_dynamic, local.at, initial, not is_dynamic))
+                self.assertFalse(_integer_vector_method(unit.params, unit.private, 'int'))
+                fill, = [op.value for op in unit.ops if op.kind == 'fill']
+                self.assertEqual((fill.bank, fill.value), ('ARRAY', Expr('-', (1,))))
 
     def test_integer_vector_live_read_loop_and_return(self):
         unit = compile_unit(

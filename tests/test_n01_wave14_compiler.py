@@ -168,7 +168,12 @@ class Wave14CompilerTests(unittest.TestCase):
         }
         two = compile_unit('@Work\n#DIM ROWX\nGrid:ROWX:0 = 1, 2\nRETURN\n',
                            shared=matrix_shared)
-        self.assertTrue(two.issues)
+        self.assertFalse(two.issues, two.issues)
+        row, = [op.value for op in two.ops if op.kind == 'integer-list-store']
+        self.assertEqual(row, (Slot('Grid', (Index(Slot('ROWX', (0,))), 0)), (1, 2)))
+        overflow = compile_unit('@Work\n#DIM ROWX\nGrid:ROWX:0 = 1, 2, 3\nRETURN\n',
+                                shared=matrix_shared)
+        self.assertIn('integer-list', {i.code for i in overflow.issues})
 
     def test_ordered_writer_signature_and_second_ref_writes(self):
         good = compile_unit(
@@ -184,10 +189,18 @@ class Wave14CompilerTests(unittest.TestCase):
         self.assertEqual(writes[0].operator, '=')
         self.assertEqual(writes[1].operator, '+=')
 
+        dynamic = compile_unit('@Bad(VECA, NUMX)\n#DIM REF VECA\n#DIM DYNAMIC NUMX\nRETURN\n')
+        self.assertFalse(dynamic.issues, dynamic.issues)
+        self.assertEqual([(p.dest, p.default) for p in dynamic.params],
+                         [(Slot('VECA', (0,)), None), (Slot('NUMX', (0,)), 0)])
+        ref, scalar = dynamic.private
+        self.assertEqual(ref, PrivateRef('VECA', False, ref.at))
+        self.assertEqual((scalar.name, scalar.size, scalar.dynamic), ('NUMX', 1, True))
+
         for source in (
             '@Bad(VECA, VECB)\n#DIM REF VECA\nVECB = 1\nRETURN\n',
             '@Bad(REFV = 1)\n#DIM REF REFV\nRETURN\n',
-            '@Bad(VECA, NUMX)\n#DIM REF VECA\n#DIM DYNAMIC NUMX\nRETURN\n',
+            '@Bad(VECA, NUMX)\n#DIM REF VECA\n#DIM CONST NUMX = 1\nRETURN\n',
             '@Bad(VECA, MATX)\n#DIM REF VECA\n#DIM MATX, 2, 2\nRETURN\n',
         ):
             bad = compile_unit(source)

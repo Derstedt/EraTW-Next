@@ -539,7 +539,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             and bank not in symbols.macros and key not in symbols.macro_names
             and key not in symbols.constant_keys and bank.casefold() not in symbols.methods)
         private_live = (
-            known and symbols.native and key in symbols.private
+            known and ordered and key in symbols.private
             and (symbols.private[key] is None or type(symbols.private[key]) is int)
             and key not in symbols.const_int
             and (key not in symbols.private_text or symbols.private_text[key] == bank))
@@ -1443,6 +1443,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 elif (pos + 1 < len(tokens) and NAME.fullmatch(tokens[pos])
                       and tokens[pos + 1] == '(' and symbols and symbols.native
                       and tokens[pos].casefold() in symbols.methods):
+                    if not ordered and key == 'CALLNAME' and tokens[pos + 2] != ')':
+                        raise Unsupported('index')
                     method = tokens[pos]
                     method_key = canonical_key(method) if ordered else method.upper()
                     if (method.casefold() in symbols.text_methods
@@ -2370,19 +2372,18 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
                 return line
             return line[:token.start()] + symbols.numeric_renames[token[1]] + line[token.end():]
         call = _NUMERIC_CALL.match(code)
-        store = None
-        renamed_dest = None
         if call:
             start = call.end()
         elif condition := _NUMERIC_CONDITION.match(code):
             start = condition.end()
         elif store := _NUMERIC_STORE.match(code):
-            dest_text = _rename_operands(store[1], symbols) if '[[' in store[1] else store[1]
-            dest = slot(dest_text, symbols)
+            # The unordered profile only rewrites RHS operands. Character
+            # destinations with verified column syntax were handled above.
+            if '[[' in store[1]:
+                return line
+            dest = slot(store[1], symbols)
             if is_text(dest) or dest.bank in READONLY:
                 return line
-            if dest_text != store[1]:
-                renamed_dest = dest_text
             start = store.end()
         else:
             return line
@@ -2398,9 +2399,6 @@ def resolve_conditional_renames(line: str, symbols: Symbols) -> str:
             for old, new in zip(before, after):
                 if old != new and is_text(expression(new, symbols, actual=True)):
                     return line
-        if renamed_dest is not None:
-            return (line[:store.start(1)] + renamed_dest + line[store.end(1):start]
-                    + resolved + line[len(code):])
         return line[:start] + resolved + line[len(code):]
     except (Invalid, Unsupported):
         return line

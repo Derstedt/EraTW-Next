@@ -38,7 +38,11 @@ class Wave9BindingTests(unittest.TestCase):
             Op('local-edge', 'TargetName', at),
             *unit.ops,
         ))
-        draft = replace(build, files={**build.files, 'a.erb': (changed,)}).draft('a.erb')
+        with self.assertRaisesRegex(ValueError, 'cannot round-trip draft'):
+            replace(build, files={**build.files, 'a.erb': (changed,)}).draft('a.erb')
+        point, edge, *tail = changed.ops
+        waiting = replace(unit, ops=(point, Op('wait', None, at), edge, *tail))
+        draft = replace(build, files={**build.files, 'a.erb': (waiting,)}).draft('a.erb')
         self.assertIn('原生定点 TargetName', draft)
         self.assertIn('原生转往 TargetName', draft)
         old_root = self.make_root({'a.erb': '@SYSTEM_TITLE\nWAIT\n'})
