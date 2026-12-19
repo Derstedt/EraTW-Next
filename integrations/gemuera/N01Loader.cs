@@ -1234,7 +1234,12 @@ namespace MinorShift.Emuera.GameProc
                     }
                 }
                 Require(useCallForm == hasDynamicCall, "unexpected dynamic link");
-                Require(noError && !ParserMediator.HasWarning, "native validation");
+                if (!noError || ParserMediator.HasWarning)
+                {
+                    Console.Error.WriteLine($"N01 validation flags: noError={noError}; warning={ParserMediator.HasWarning}");
+                    foreach (var warning in ParserMediator.N01Warnings()) Console.Error.WriteLine($"N01 parser: {warning}");
+                    throw Reject("native validation");
+                }
                 labelDic.Initialized = true;
                 Console.WriteLine("N01: verified native package");
                 return true;

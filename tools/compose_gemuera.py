@@ -318,6 +318,7 @@ def digest(data: bytes) -> str:
 
 
 N01_PATHS = tuple("Scripts/Emuera/" + path for path in (
+    "GameData/ParserMediator.cs",
     "Program.cs", "Config/Config.cs", "Sub/Preload.cs", "GameProc/Process.cs",
     "GameProc/ErbLoader.cs", "GameProc/Process.LazyLoading.cs", "GameData/StrForm.cs",
     "GameView/EmueraConsole.cs"))
@@ -350,6 +351,15 @@ def patch_n01(path: str, text: str) -> str:
         guard("public async Task ReloadPartialErbAsync(List<string> path)", "return;")
         text = replace_once(text, "string extents = position.Filename.Substring(",
                             'if (ErbLoader.N01Selected) return string.Empty;\n            string extents = position.Filename.Substring(')
+    elif path.endswith("/ParserMediator.cs"):
+        text = replace_once(text, "private class ParserWarning",
+                            "internal static string[] N01Warnings()\n"
+                            "        {\n"
+                            "            var result = new string[System.Math.Min(8, warningList.Count)];\n"
+                            "            for (int i = 0; i < result.Length; ++i) result[i] = FormatWarning(warningList[i]);\n"
+                            "            return result;\n"
+                            "        }\n\n"
+                            "        private class ParserWarning")
     elif path.endswith("/ErbLoader.cs"):
         text = replace_once(text, "string FunctionNotFoundName = null;",
                             "if (LinkN01DeferredMissing(func)) continue;\n\t\t\t\t\tstring FunctionNotFoundName = null;")
