@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using MinorShift.Emuera.Content;
+using MinorShift.Emuera.GameProc;
 using uEmuera.Drawing;
 
 namespace MinorShift.Emuera.GameView;
@@ -36,9 +37,10 @@ internal sealed record NextConsolePart(string? Value, string? Alt, int X, int Wi
     }
 }
 
-internal sealed record NextInlineImage(NextConsolePart Part, NextSpriteRef Image, NextSpriteRef? Focus,
+internal sealed record NextInlineImage(NextConsolePart Part, NextSpriteRef? Image, NextSpriteRef? Focus,
     NextSpriteRef? Hit, DisplayMode Display, int PositionX, int Top, int Bottom,
-    int X, int Y, int W, int H, bool FlipX, bool FlipY, string Log, string? MatrixName, float[][]? Matrix);
+    int X, int Y, int W, int H, bool FlipX, bool FlipY, string Log, string? MatrixName, float[][]? Matrix,
+    string? Resource = null, string? FocusResource = null, string? HitResource = null);
 
 partial class ConsoleImagePart
 {
@@ -47,27 +49,35 @@ partial class ConsoleImagePart
         var image = NextSpriteRef.Capture(cImage);
         var focus = NextSpriteRef.Capture(cImageB);
         var hit = NextSpriteRef.Capture(cImageM);
-        if (Error || image is null || cImageB is not null && focus is null || cImageM is not null && hit is null) return null;
+        // Upstream keeps a real image part even when the native sprite is absent:
+        // its geometry, HTML fallback, and render source are still observable.
+        // A present but unsnapshotable sprite is not the same as an absent one.
+        if (Error || image is null && (cImage is not null || !ErbLoader.N01Selected) ||
+            cImageB is not null && focus is null || cImageM is not null && hit is null) return null;
         return new(NextConsolePart.Capture(this), image, focus, hit, Display, PositionX, top, bottom,
             destRect.X, destRect.Y, destRect.Width, destRect.Height, FlipX, FlipY, LogText,
-            ColorMatrixVariableName, ColorMatrix?.Select(row => row.ToArray()).ToArray());
+            ColorMatrixVariableName, ColorMatrix?.Select(row => row.ToArray()).ToArray(),
+            ResourceName, ButtonResourceName, MappingGraphName);
     }
 
     internal static ConsoleImagePart? NextRestoreImage(NextInlineImage saved)
     {
-        var main = saved.Image.Resolve();
+        if (saved.Image is null && (!ErbLoader.N01Selected || saved.Resource is null || saved.Focus is not null))
+            return null;
+        var main = saved.Image?.Resolve();
         var focus = saved.Focus?.Resolve();
         var hit = saved.Hit?.Resolve();
-        return main is null || saved.Focus is not null && focus is null || saved.Hit is not null && hit is null
+        return saved.Image is not null && main is null ||
+            saved.Focus is not null && focus is null || saved.Hit is not null && hit is null
             ? null : new(saved, main, focus, hit);
     }
 
-    private ConsoleImagePart(NextInlineImage saved, ASprite main, ASprite? focus, ASprite? hit)
+    private ConsoleImagePart(NextInlineImage saved, ASprite? main, ASprite? focus, ASprite? hit)
     {
-        cImage = main; cImageB = focus; cImageM = hit;
-        ResourceName = main.Name;
-        ButtonResourceName = focus?.Name!;
-        MappingGraphName = hit?.Name!;
+        cImage = main!; cImageB = focus!; cImageM = hit!;
+        ResourceName = (saved.Resource ?? main?.Name)!;
+        ButtonResourceName = (saved.Resource is null ? focus?.Name : saved.FocusResource)!;
+        MappingGraphName = (saved.Resource is null ? hit?.Name : saved.HitResource)!;
         Display = saved.Display;
         PositionX = saved.PositionX;
         top = saved.Top; bottom = saved.Bottom;
