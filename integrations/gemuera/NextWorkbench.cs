@@ -365,6 +365,12 @@ public partial class NextWorkbench : Control
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
+                // Typed text belongs to the exact native prompt, not merely
+                // the visible field or a later request that looks the same.
+                if (_input.Text.Length > 0 && (_shown is not { Ended: false } previous ||
+                    frame.Ended || previous.SessionId != frame.SessionId || previous.RequestId != frame.RequestId ||
+                    previous.InputType != frame.InputType || previous.ContentEpoch != frame.ContentEpoch))
+                    _input.Text = "";
                 if (!SameVisibleDecision(_shown, frame))
                 {
                     if (_worldPage == WorldPage.Atlas && !_originalWorld) ClearExitInspection();
@@ -391,7 +397,7 @@ public partial class NextWorkbench : Control
                 RenderChoices();
                 RenderInput();
                 if (frame.RequiresLegacy && _surfaceMode == SurfaceMode.Reading)
-                    SetSurfaceMode(SurfaceMode.InlineNative);
+                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;

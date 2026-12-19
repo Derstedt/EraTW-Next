@@ -123,28 +123,40 @@ public partial class NextWorkbench
             _seenBackdropArrival = stamp;
         }
         if (_backdropSession == session && _backdropEpoch == epoch && _backdropValue == value) return;
-        _backdropArrival = session == _backdropSession && epoch == _backdropEpoch && _backdropValue is not null && newArrival;
+        string? file = value is not null ? profile.Scenes.GetValueOrDefault(value) : null;
+        bool sameContent = session == _backdropSession && epoch == _backdropEpoch;
+        // Different scene keys can intentionally share one file. Keep that
+        // image during verification, but never across a LOAD or new session.
+        bool sameImage = sameContent && file is not null && _localBackdrop.Texture is not null &&
+            _backdropValue is { } prior && profile.Scenes.GetValueOrDefault(prior) == file;
+        _backdropArrival = sameContent && !sameImage && _backdropValue is not null && newArrival;
         _backdropSession = session;
         _backdropEpoch = epoch;
         _backdropValue = value;
         _backdropGeneration++;
         _backdropWorkingSet.Invalidate();
-        _localBackdrop.Texture = null;
-        FinishBackdropReveal();
-        ComposeBackdrop();
-        _backdropWorkingSet.ReleaseCurrent();
+        if (sameImage) FinishBackdropReveal();
+        else ClearBackdropImage();
         string? predicted = _backdropPrediction.Observe(session,
             epoch > 0 && value is not null && profile.Scenes.ContainsKey(value) ? value : null, epoch);
-        if (value is not null && profile.Scenes.TryGetValue(value, out string? file))
+        if (file is not null)
         {
             _backdropWorkingSet.Request(new(_backdropGeneration, Path.Combine(profile.Folder, file)));
             if (predicted is not null && profile.Scenes.TryGetValue(predicted, out string? nextFile))
                 _backdropWorkingSet.Prefetch(_backdropGeneration, Path.Combine(profile.Folder, nextFile));
-            SetBackdropNotice("载入背景中", "正在读取场景背景，暂用默认背景。");
+            if (!sameImage) SetBackdropNotice("载入背景中", "正在读取场景背景，暂用默认背景。");
         }
         else SetBackdropNotice("默认背景", value is null
             ? "无法取得当前场景信息，正在使用默认背景。"
             : "未配置此场景背景，正在使用默认背景。");
+    }
+
+    private void ClearBackdropImage()
+    {
+        _localBackdrop.Texture = null;
+        FinishBackdropReveal();
+        ComposeBackdrop();
+        _backdropWorkingSet.ReleaseCurrent();
     }
 
     private void PumpBackdrop()
@@ -275,6 +287,7 @@ public partial class NextWorkbench
             SetBackdropNotice(null);
             return;
         }
+        if (_localBackdrop.Texture is not null) ClearBackdropImage();
         SetBackdropNotice("背景载入失败", "背景图片缺失或格式不受支持，正在使用默认背景。");
     }
 }

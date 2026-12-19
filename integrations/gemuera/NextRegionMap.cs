@@ -33,7 +33,7 @@ public partial class NextRegionMap : VBoxContainer
     private HBoxContainer _peopleEntries = null!;
     private readonly Dictionary<string, Button> _peopleButtons = new(StringComparer.Ordinal);
     private NativeAtlasPlot? _plot;
-    private Button? _focusView, _emptyRouteMenu;
+    private Button? _focusView, _originalRouteMenu;
     private Label? _atlasLegend, _selectedLandmark;
     private PanelContainer? _landmarkPaper;
     private bool _nearby;
@@ -49,7 +49,7 @@ public partial class NextRegionMap : VBoxContainer
         _focusTint = next;
         if (_chartInk is null) return;
         if (_focusView is not null) PaintMapStates(_focusView);
-        if (_emptyRouteMenu is not null) PaintMapStates(_emptyRouteMenu);
+        if (_originalRouteMenu is not null) PaintMapStates(_originalRouteMenu);
         foreach (var button in _markers.Values) PaintMapStates(button);
         foreach (var button in _candidateRows.Values) PaintMapStates(button);
         foreach (var button in _peopleButtons.Values) PaintMapStates(button);
@@ -155,6 +155,13 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
+        // Action identity is independent of geometry. Rows for missing or
+        // repeated IDs remain visible, but they cannot be selected as actions.
+        var unique = view.Exits.Where(exit => !string.IsNullOrWhiteSpace(exit.CandidateId))
+            .GroupBy(exit => exit.CandidateId!, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        bool unresolved = view.NativeGeometry &&
+            view.Exits.Any(exit => exit.CandidateId is not { } id || !unique.Contains(id));
         if (NoObservedExitOptions)
         {
             _scroll.Hide();
@@ -162,21 +169,21 @@ public partial class NextRegionMap : VBoxContainer
             explanation.Name = "AtlasNoObservedExits";
             explanation.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             rail.AddChild(explanation);
-            var entry = _emptyRouteMenu = new Button
+        }
+        if (NoObservedExitOptions || unresolved)
+        {
+            var entry = _originalRouteMenu = new Button
             {
-                Name = "AtlasOpenOriginalMenu", Text = "打开原生菜单",
+                Name = unresolved ? "AtlasResolveOriginalMenu" : "AtlasOpenOriginalMenu",
+                Text = unresolved ? "去原生菜单选择未区分的出口" : "打开原生菜单",
                 SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
                 TooltipText = "仅打开同一原生菜单，不提交游戏选项。"
             };
             PaintMapStates(entry);
             entry.Pressed += () => OriginalExitMenuRequested?.Invoke(entry);
             rail.AddChild(entry);
+            if (unresolved) rail.MoveChild(entry, _scroll.GetIndex());
         }
-        // Action identity is independent of geometry. Rows for missing or
-        // repeated IDs remain visible, but they cannot be selected as actions.
-        var unique = view.Exits.Where(exit => !string.IsNullOrWhiteSpace(exit.CandidateId))
-            .GroupBy(exit => exit.CandidateId!, StringComparer.Ordinal)
-            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
         for (int i = 0; i < view.Exits.Count; i++)
         {
             var exit = view.Exits[i];

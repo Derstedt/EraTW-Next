@@ -156,7 +156,8 @@ public partial class NextWorkbench
         ]));
         if (_worldRoster is null)
         {
-            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", PortraitAssets = _originalPortraitAssets,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = false };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();

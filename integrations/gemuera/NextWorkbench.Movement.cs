@@ -279,10 +279,9 @@ public partial class NextWorkbench
             atlas.OriginalExitMenuRequested += entry =>
             {
                 if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
-                    !entry.IsVisibleInTree() || NativeSurfaceActive ||
+                    !entry.IsVisibleInTree() || entry.Disabled || NativeSurfaceActive ||
                     _shown is not { Ended: false, RequestId: >= 0,
-                        Region: { Status: "observed", Current: not null } region } shown ||
-                    region.Candidates.Any(c => c.Kind == "exit") ||
+                        Region: { Status: "observed", Current: not null } } shown ||
                     NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
                     live.RequestId != shown.RequestId || live.Revision != shown.Revision)
                     return;
@@ -299,7 +298,8 @@ public partial class NextWorkbench
         _lastObservedMap = view;
         if (_worldRoster is null)
         {
-            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", PortraitAssets = _originalPortraitAssets,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.People };
             WorldPages.AddChild(_worldRoster);
             _worldRoster.Build();

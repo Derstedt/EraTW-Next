@@ -21,6 +21,10 @@ from unittest.mock import patch
 
 from tools.release.pro05 import stage as s
 
+# Independently fixed admission expectations; never inferred from s.BASELINE.
+ADMITTED = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
+ADMITTED_TREE = "71273d6bb78cdbc67d0ffbe7f0791b139a7c810f"
+
 
 def pe(machine: int = 0x8664) -> bytes:
     data = bytearray(128)
@@ -45,6 +49,8 @@ class StageTests(unittest.TestCase):
         for path in self.sources.values():
             path.mkdir()
         self.target = self.home / "中文 trial"
+        self.data = self.home / "独立 测试档"
+        self.options = {"data_root": self.data, "build_commit": ADMITTED, "build_tree": ADMITTED_TREE}
         self.review = self.home / "local-review.json"
         self.exe = "Godot Console.exe"
         project = self.sources["project"]
@@ -89,7 +95,14 @@ class StageTests(unittest.TestCase):
         return path
 
     def approve(self):
-        report, _ = s.preflight(self.sources, self.target, self.exe, reserve=0)
+        # Synthetic producer receipt, not a real-build attestation. Re-approval
+        # represents deliberately rebuilding these NON-RUNNABLE test inputs.
+        files, _ = s.inventory("project", self.sources["project"])
+        receipt = {"baseline": ADMITTED, "upstream": "ff3ce7e090f33c8f935878765e345e9cf1b8904c",
+                   "source_commit": ADMITTED, "source_tree": ADMITTED_TREE,
+                   "project_sha256": s.tree_digest({k: v for k, v in files.items() if k != s.BUILD_RECORD})}
+        self.put("project", s.BUILD_RECORD, s.encoded(receipt))
+        report, _ = s.preflight(self.sources, self.target, self.exe, reserve=0, **self.options)
         review = report["review_template"]
         for item in review["components"].values():
             item.update(decision="approved-local-use",
@@ -97,8 +110,9 @@ class StageTests(unittest.TestCase):
         self.review.write_bytes(s.encoded(review))
 
     def run_stage(self, **kwargs):
+        options = {key: kwargs.pop(key, value) for key, value in self.options.items()}
         return s.stage(self.sources, kwargs.pop("target", self.target), self.exe,
-                       kwargs.pop("review", self.review), reserve=0, **kwargs)
+                       kwargs.pop("review", self.review), reserve=0, **options, **kwargs)
 
     def assert_code(self, report: dict, code: int, error: str | None = None):
         self.assertEqual(code, report["exit_code"], report["errors"])
@@ -112,6 +126,36 @@ class StageTests(unittest.TestCase):
         self.assertEqual("ready-for-local-copy", report["status"])
         self.assertEqual("not-run", report["runtime_execution"])
         self.assertFalse(report["distribution_allowed"])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, snapshot(self.home))
+
+    def test_alpha1_copy_records_use_the_admitted_baseline(self):
+        # #158 comment7680191649 admits this exact development snapshot. Keep
+        # the expectation independent of stage.BASELINE: deriving it from the
+        # implementation would hide stale locks after an integration change.
+        admitted = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 0)
+        ready = s.read_json(self.target / s.READY)
+        launcher = (self.target / s.LAUNCHER).read_text(encoding="utf-8-sig")
+        for label, recorded in (("module", s.BASELINE), ("report", report["baseline"]),
+                                ("ready", ready["baseline"])):
+            with self.subTest(record=label):
+                self.assertEqual(admitted, recorded)
+        with self.subTest(record="launcher"):
+            locks = [line for line in launcher.splitlines() if line.startswith("$baseline = ")]
+            self.assertEqual(["$baseline = '" + admitted + "'"], locks)
+
+    def test_alpha1_rejects_review_labelled_with_previous_baseline(self):
+        # Only synthetic local-use review data is changed; no real binary runs.
+        # Its inventory is the CURRENT checkout's original overlay, so an old
+        # code label must not authorize it just because the inventory matches.
+        review = s.read_json(self.review)
+        review["baseline"] = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
+        self.review.write_bytes(s.encoded(review))
+        before = snapshot(self.home)
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 2, "review-required")
         self.assertFalse(self.target.exists())
         self.assertEqual(before, snapshot(self.home))
 
@@ -287,7 +331,7 @@ class StageTests(unittest.TestCase):
             (target / s.READY).write_bytes(s.encoded(ready))
             launcher = str(target / s.LAUNCHER).replace("'", "''")
             script = """
-$names = 'DOTNET_ROOT','DOTNET_ROOT_X64','DOTNET_MULTILEVEL_LOOKUP','APPDATA','LOCALAPPDATA'
+$names = 'DOTNET_ROOT','DOTNET_ROOT_X64','DOTNET_MULTILEVEL_LOOKUP','DOTNET_CLI_HOME','APPDATA','LOCALAPPDATA'
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $PSNativeCommandUseErrorActionPreference = $true
@@ -303,7 +347,8 @@ exit $code
                                      "-EncodedCommand", encoded], capture_output=True,
                                     encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-            self.assertTrue((target / "userdata/roaming").is_dir())
+            self.assertTrue((self.data / "userdata/roaming").is_dir())
+            self.assertFalse((target / "userdata").exists())
         print("PRO05_LAUNCHER_EXIT:PASS shells=5.1,7 exit=1 restored=true control=whoami nativeGame=false")
 
     def test_fixed_original_fixture_cannot_be_replaced(self):
@@ -469,7 +514,7 @@ exit $code
     def test_invalid_portable_names_and_traversal(self):
         for name in ["../x.exe", "/x.exe", "C:/x.exe", "con.exe", "a/../x", "a\\x", "a./x", "a//x"]:
             with self.subTest(name=name):
-                report = s.stage(self.sources, self.target, name, self.review, apply=True)
+                report = s.stage(self.sources, self.target, name, self.review, apply=True, **self.options)
                 self.assert_code(report, 2, "invalid-input")
                 self.assertFalse(self.target.exists())
 
@@ -574,7 +619,8 @@ exit $code
     def test_cli_actual_dry_run_and_missing_inputs_exit_codes(self):
         base = [sys.executable, "-m", "tools.release.pro05.stage"]
         args = sum(([f"--{name}", str(path)] for name, path in self.sources.items()), [])
-        args += ["--target", str(self.target), "--godot-exe", self.exe, "--review", str(self.review)]
+        args += ["--target", str(self.target), "--godot-exe", self.exe, "--review", str(self.review),
+                 "--data-root", str(self.data), "--build-commit", ADMITTED, "--build-tree", ADMITTED_TREE]
         proc = subprocess.run(base + args, cwd=s.ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual("ready-for-local-copy", json.loads(proc.stdout)["status"])
@@ -584,6 +630,226 @@ exit $code
         self.assertEqual(2, proc.returncode, proc.stderr)
         self.assertTrue(json.loads(proc.stdout)["errors"])
         self.assertFalse(self.target.exists())
+
+    def test_build_review_ready_and_external_expectation_are_bound(self):
+        review = s.read_json(self.review)
+        self.assertEqual(ADMITTED, review["baseline"])
+        self.assertEqual(ADMITTED, review["build"]["baseline"])
+        self.assertEqual(ADMITTED, review["build"]["source_commit"])
+        self.assertEqual(ADMITTED_TREE, review["build"]["source_tree"])
+        original = snapshot(self.home)
+        for options in ({"build_commit": "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"},
+                        {"build_tree": "9c6ca5a91811881b8592a07f337518c3d3333e48"},
+                        {"build_commit": None}):
+            self.assert_code(self.run_stage(apply=True, **options), 2, "build-mismatch")
+            self.assertEqual(original, snapshot(self.home))
+        record = self.sources["project"] / s.BUILD_RECORD
+        contents = record.read_bytes()
+        for replacement in (None, contents.replace(ADMITTED.encode(), b"7d5ed067f6b590c5b9757f23d3bfe88395bb96f6")):
+            if replacement is None:
+                record.unlink()
+            else:
+                record.write_bytes(replacement)
+            before = snapshot(self.home)
+            self.assert_code(self.run_stage(apply=True), 2, "build-mismatch")
+            self.assertEqual(before, snapshot(self.home))
+        record.write_bytes(contents)
+        retired = json.loads(contents)
+        retired["source_commit"] = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
+        retired["source_tree"] = "9c6ca5a91811881b8592a07f337518c3d3333e48"
+        record.write_bytes(s.encoded(retired))
+        self.assert_code(self.run_stage(apply=True, build_commit=retired["source_commit"],
+                                       build_tree=retired["source_tree"]), 2, "build-mismatch")
+        record.write_bytes(contents)
+        # Even re-approving a component digest without a fresh matching build
+        # receipt must not silently certify a changed managed assembly.
+        assembly = self.sources["project"] / s.BUILD / (s.ASSEMBLY + ".dll")
+        previous = assembly.read_bytes()
+        assembly.write_bytes(b"changed after build")
+        changed = s.read_json(self.review)
+        changed["components"]["project"]["sha256"] = s.tree_digest(s.inventory("project", self.sources["project"])[0])
+        self.review.write_bytes(s.encoded(changed))
+        self.assert_code(self.run_stage(apply=True), 2, "build-mismatch")
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.data.exists())
+        assembly.write_bytes(previous)
+        self.review.write_bytes(s.encoded(review))
+        report = self.run_stage(apply=True)
+        self.assert_code(report, 0)
+        ready = s.read_json(self.target / s.READY)
+        actual = s.read_json(self.target / "project" / s.BUILD_RECORD)
+        self.assertEqual(review["build"], actual)
+        self.assertEqual(actual, ready["build"])
+        self.assertEqual(actual, report["build"])
+
+    def test_independent_data_survives_parallel_program_and_withdrawal(self):
+        self.assert_code(self.run_stage(apply=True), 0)
+        marker = self.data / "game/sav/save00.sav"
+        marker.parent.mkdir()
+        marker.write_bytes(b"ORIGINAL FILE-RETENTION CANARY, NOT A VM SAVE\0v1")
+        (self.data / "game/save00.sav").write_bytes(b"ORIGINAL root-path CANARY, NOT VM SAVE")
+        saved = snapshot(self.data)
+        program = snapshot(self.target)
+        second = self.home / "中文 B 版本"
+        self.assert_code(self.run_stage(target=second), 0)
+        self.assertFalse(second.exists())
+        self.assertEqual(saved, snapshot(self.data))
+        self.assert_code(self.run_stage(target=second, apply=True), 0)
+        self.assertEqual(saved, snapshot(self.data))
+        self.assertEqual(program, snapshot(second))
+        self.assertFalse((second / "userdata").exists())
+        # Remove only our synthetic program A in this TemporaryDirectory; no
+        # production delete/cleanup entry point exists or touches test data.
+        shutil.rmtree(self.target)
+        s.check_data(self.data, s.read_json(second / s.READY)["fixture"], allow_new=False)
+        self.assertEqual(saved, snapshot(self.data))
+        marker.write_bytes(b"ORIGINAL FILE-RETENTION CANARY, NOT A VM SAVE\0v2")
+        s.check_data(self.data, s.read_json(second / s.READY)["fixture"], allow_new=False)
+        self.assertEqual(program, snapshot(second))  # Mutable bytes are not program checksums.
+
+    def test_restart_accepts_only_known_outputs_and_default_settings(self):
+        self.assert_code(self.run_stage(apply=True), 0)
+        game = self.data / "game"
+        (game / "DEBUG").mkdir()
+        (game / "DEBUG/load_times.log").write_bytes(b"timing")
+        (game / "emuera_startup_errors.log").write_bytes(b"diagnostic")
+        (game / "save00.sav").write_bytes(b"synthetic canary")
+        settings = json.dumps({"UseButtonFocusBackgroundColor": False, "UseNewRandom": False,
+                               "UseScopedVariableInstruction": True, "RenderingBackend": "Auto"}, indent=2)
+        (game / "setting.json").write_bytes(settings.replace("\n", "\r\n").encode("utf-8-sig"))
+        second = self.home / "B"
+
+        def check(code):
+            before = snapshot(self.data)
+            self.assert_code(self.run_stage(target=second), code, "invalid-data-root" if code else None)
+            if os.name == "nt":
+                result = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+                                         "-File", str(self.target / s.LAUNCHER), "-CheckOnly"],
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertEqual(before, snapshot(self.data))
+
+        check(0)
+        for name in ("DEBUG/other.log", "other.log", "emuera.config"):
+            with self.subTest(name=name):
+                extra = game / name
+                extra.write_bytes(b"USE SAV FOLDER:YES\r\n")
+                check(2)
+                extra.unlink()
+        config = game / "setting.json"
+        config.write_bytes(config.read_bytes().replace(b"Auto", b"auto"))
+        check(2)
+
+    def test_data_path_ownership_static_identity_and_redirects_refuse(self):
+        for path in (None, self.target, self.target / "data", self.home,
+                     self.sources["project"], self.home / "missing-parent/data"):
+            with self.subTest(path=str(path)):
+                before = snapshot(self.home)
+                self.assert_code(self.run_stage(data_root=path, apply=True), 2)
+                self.assertEqual(before, snapshot(self.home))
+        self.data.mkdir()
+        self.assert_code(self.run_stage(apply=True), 2, "invalid-data-root")
+        self.data.rmdir()  # This test's own empty directory only.
+        self.assert_code(self.run_stage(apply=True), 0)
+        second = self.home / "B"
+        original = self.data / "game/ERB/MAIN.ERB"
+        text = original.read_bytes()
+        original.write_bytes(text + b"; changed static file")
+        before = snapshot(self.home)
+        self.assert_code(self.run_stage(target=second, apply=True), 2, "invalid-data-root")
+        self.assertEqual(before, snapshot(self.home))
+        original.write_bytes(text)
+        unknown = self.data / "game/ERB/unreviewed.ERB"
+        unknown.write_bytes(b"; not part of the original fixture")
+        self.assert_code(self.run_stage(target=second, apply=True), 2, "invalid-data-root")
+        unknown.unlink()
+        unknown = self.data / "game/unreviewed.sav"
+        unknown.write_bytes(b"not an allowed native slot name")
+        self.assert_code(self.run_stage(target=second, apply=True), 2, "invalid-data-root")
+        unknown.unlink()
+        link = self.data / "userdata/canary.bin"
+        os.link(original, link)
+        before = snapshot(self.home)
+        self.assert_code(self.run_stage(target=second, apply=True), 2, "invalid-data-root")
+        self.assertEqual(before, snapshot(self.home))
+        link.unlink()
+        self.assert_code(self.run_stage(target=second), 0)
+
+    def test_data_creation_race_and_interruption_never_adopt_or_erase(self):
+        real = s.preflight
+        def race(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.data.mkdir()
+            (self.data / "other.txt").write_bytes(b"not ours")
+            return result
+        with patch.object(s, "preflight", side_effect=race):
+            self.assert_code(self.run_stage(apply=True), 5, "copy-failed")
+        self.assertEqual({"other.txt": b"not ours"}, snapshot(self.data))
+        self.assertFalse(self.target.exists())
+        # Use a different explicit root; never clean/repair the raced directory.
+        fresh = self.home / "fresh original data"
+        real_copy = s.shutil.copyfileobj
+        def fail(src, dst):
+            if Path(dst.name).is_relative_to(fresh):
+                dst.write(b"partial original fixture")
+                raise OSError(errno.ENOSPC, "synthetic data-copy interruption")
+            return real_copy(src, dst)
+        with patch.object(s.shutil, "copyfileobj", side_effect=fail):
+            self.assert_code(self.run_stage(data_root=fresh, apply=True), 5, "copy-failed")
+        self.assertTrue((fresh / s.DATA_INCOMPLETE).is_file())
+        self.assertTrue((self.target / s.INCOMPLETE).is_file())
+        self.assertFalse((self.target / s.READY).exists())
+        self.assertEqual({"other.txt": b"not ours"}, snapshot(self.data))
+        before = snapshot(self.home)
+        self.assert_code(self.run_stage(target=self.home / "next", data_root=fresh, apply=True), 2, "invalid-data-root")
+        self.assertEqual(before, snapshot(self.home))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell retention checks require Windows")
+    def test_powershell_sibling_data_reuse_and_damage_are_readonly(self):
+        self.assert_code(self.run_stage(apply=True), 0)
+        second = self.home / "中文 B 试装"
+        self.assert_code(self.run_stage(target=second, apply=True), 0)
+        save = self.data / "game/sav/save00.sav"
+        save.parent.mkdir()
+        save.write_bytes(b"ORIGINAL FILE CANARY; NOT VM SAVE")
+        (self.data / "game/save00.sav").write_bytes(b"ORIGINAL ROOT CANARY; NOT VM SAVE")
+        saved = snapshot(self.data)
+        shutil.rmtree(self.target)  # Solely the original structural A created above.
+        for shell_name in ("powershell.exe", "pwsh.exe"):
+            shell = shutil.which(shell_name)
+            self.assertIsNotNone(shell)
+            def invoke(expected):
+                result = subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                    str(second / s.LAUNCHER), "-CheckOnly"], capture_output=True,
+                    encoding="utf-8", errors="replace", timeout=30)
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+            invoke(0)
+            self.assertEqual(saved, snapshot(self.data))
+            ready_path = second / s.READY
+            ready_bytes = ready_path.read_bytes()
+            for key, value in (("data_name", second.name), ("data_name", "../outside"),
+                               ("baseline", "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6")):
+                ready = json.loads(ready_bytes)
+                ready[key] = value
+                ready_path.write_bytes(s.encoded(ready))
+                invoke(2)
+                self.assertEqual(saved, snapshot(self.data))
+            ready_path.write_bytes(ready_bytes)
+            victim = second / "dotnet/dotnet.exe"
+            intact = victim.read_bytes()
+            victim.write_bytes(b"corrupt original structural bytes")
+            invoke(2)
+            self.assertEqual(saved, snapshot(self.data))
+            victim.write_bytes(intact)
+            fixed = self.data / "game/ERB/MAIN.ERB"
+            original = fixed.read_bytes()
+            fixed.write_bytes(b"changed original fixture")
+            damaged = snapshot(self.data)
+            invoke(2)
+            self.assertEqual(damaged, snapshot(self.data))
+            fixed.write_bytes(original)
+            invoke(0)
+        print("PRO05_DATA_INTEGRITY:PASS shells=5.1,7 A_removed=true canaryOnly=true noVmSaveClaim=true")
 
 
 class NativeTrialTests(unittest.TestCase):

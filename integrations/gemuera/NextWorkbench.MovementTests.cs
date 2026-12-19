@@ -520,6 +520,10 @@ public partial class NextWorkbench
             _transcript.Size.Y >= 100 && _native.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
             !portrait!.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
             portrait.MouseFilter == MouseFilterEnum.Ignore, "The verified original speaker did not receive a safe, unobstructed stage.");
+        AssertNative(_worldRoster?.FindChild("PortraitStage", true, false) is NextPortraitStage dossier &&
+            portrait!.SharesLoadedOriginalWith(dossier) && NextBridge.Latest?.RequestId == second.RequestId,
+            "W1_PORTRAIT_DUPLICATE_PACKAGE: dossier and speaking stage did not reuse verified frames.");
+        GD.Print("ERATW_W1_PORTRAIT_SHARED:PASS onePackage=true sameWait=true");
         AssertNative(portrait!.Size.Y >= 164 && portrait.Size.X >= 160 && _transcript.Size.Y >= 150 &&
             _native.GetGlobalRect().IsEqualApprox(originalNativeRect) &&
             band.GetGlobalRect().Grow(1).Encloses(portrait.GetGlobalRect()) &&
@@ -760,6 +764,42 @@ public partial class NextWorkbench
                 await TestW1WithdrawnAtlasFocusAsync(first.SessionId);
                 await TestW1ExpiredExitAsync(first.SessionId);
             }
+            var handoffSize = GetWindow().Size;
+            foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+            {
+                await ResizeReadingFixtureAsync(size);
+                EmueraThread.instance.Input("400", true);
+                var mixed = await WaitFor(f => f.SessionId == first.SessionId &&
+                    f.FunctionName == "COM400" && f.TimeoutMs > 0 &&
+                    f.Region?.Candidates.Count(c => c.Kind == "exit" && !c.Unambiguous) == 2);
+                await WaitForPresentationAsync(mixed);
+                PressW1Button(W1Button("WorldOpen"));
+                var handoff = FindChild("AtlasResolveOriginalMenu", true, false) as Button;
+                var safe = mixed.Region!.Candidates.Single(c => c.Value == "22");
+                AssertNative(handoff is { } && handoff.IsVisibleInTree() && !handoff.Disabled &&
+                    W1Button($"List_native_{safe.ChoiceIndex}").IsVisibleInTree() && !_depart.IsVisibleInTree(),
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: unresolved original routes have no nearby native menu while the safe route remains available.");
+                var before = NextBridge.Latest!;
+                PressW1Button(handoff!);
+                var after = NextBridge.Latest!;
+                AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
+                    _inlineToggle.Disabled && after.SessionId == before.SessionId &&
+                    after.DecisionId == before.DecisionId && after.Receipt == before.Receipt &&
+                    after.Region?.Current?.Room == before.Region?.Current?.Room,
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff consumed the timed route or bypassed native ownership.");
+                await WaitForFreshW1TimedMapAsync(mixed);
+                EmueraThread.instance.Input("100", true); // Explicit original Back, never auto-selected.
+                var back = await WaitFor(f => f.SessionId == mixed.SessionId && f.RequestId > mixed.RequestId &&
+                    f.FunctionName == "MENU" && f.Receipt is { Value: "100", Outcome: "handled" });
+                await WaitForPresentationAsync(back);
+                PressW1Button(_inlineToggle);
+                AssertNative(_worldPage == WorldPage.Atlas && _worldHeading.HasFocus() && !_depart.IsVisibleInTree() &&
+                    NextBridge.Latest?.Receipt == back.Receipt && back.Region?.Current?.Room == before.Region?.Current?.Room,
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: explicit native Back did not restore a safe atlas without selecting a route.");
+                PressW1Button(_worldBack);
+            }
+            await ResizeReadingFixtureAsync(handoffSize);
+            GD.Print("ERATW_W1_AMBIGUOUS_EXIT_HANDOFF:PASS nativeOwner=true noAutomaticInput=true explicitBack=true twoSizes=true");
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
@@ -920,6 +960,26 @@ public partial class NextWorkbench
             AssertNative(FindChild("ConfirmObservedConversation", true, false) is not Button { Visible: true },
                 "An inspected but unconfirmed actor exposed a conversation.");
             var targetConfirm = W1Button("ConfirmWorldTarget");
+            // An ambiguous candidate must disappear without losing the keyboard.
+            // Exercise only the view observation, not the live VM or its input guard.
+            var shownTarget = _shown!;
+            var liveTargetBefore = NextBridge.Latest!;
+            var targetRegion = shownTarget.Region!;
+            var targetChoice = _shownTargetIntent!.Choice;
+            targetConfirm.GrabFocus();
+            try
+            {
+                _shown = shownTarget with { Region = targetRegion with {
+                    Candidates = targetRegion.Candidates.Replace(targetChoice, targetChoice with { Unambiguous = false })
+                } };
+                UpdateTargetAction();
+                AssertNative(!targetConfirm.Visible && _worldHeading.HasFocus() &&
+                    _worldOriginalMenu.IsVisibleInTree() && NextBridge.Latest is { } focusedWait &&
+                    focusedWait.SessionId == liveTargetBefore.SessionId && focusedWait.RequestId == liveTargetBefore.RequestId &&
+                    focusedWait.Receipt == liveTargetBefore.Receipt,
+                    "W1_AMBIGUOUS_TARGET_FOCUS: lost target focus, native wait or the original menu.");
+            }
+            finally { _shown = shownTarget; UpdateTargetAction(); }
             var submittedFrom = NextBridge.Latest!;
             Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(targetConfirm));
             var failedTarget = await WaitFor(f => f.Receipt?.IntentId == forcedRefusal);
@@ -1002,6 +1062,23 @@ public partial class NextWorkbench
                 "The native interaction observation did not start empty.");
             var talkBefore = NextBridge.Latest!;
             var talkButton = W1Button("ConfirmObservedConversation");
+            // Exercise the presentation boundary without publishing a fake VM wait.
+            var shownTalk = _shown!;
+            var observedRegion = shownTalk.Region!;
+            var observedTalkChoice = _shownConversation!.Choice;
+            talkButton.GrabFocus();
+            try
+            {
+                _shown = shownTalk with { Region = observedRegion with {
+                    Candidates = observedRegion.Candidates.Remove(observedTalkChoice)
+                } };
+                UpdateConversationAction();
+                AssertNative(!talkButton.Visible && _worldHeading.HasFocus() &&
+                    NextBridge.Latest is { } still && still.SessionId == talkBefore.SessionId &&
+                    still.RequestId == talkBefore.RequestId && still.Receipt == talkBefore.Receipt,
+                    "W1_WITHDRAWN_CONVERSATION_FOCUS: a removed action must leave focus on the people page.");
+            }
+            finally { _shown = shownTalk; UpdateConversationAction(); }
             var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(talkButton));
             var refusedTalk = await WaitFor(f => f.Receipt?.IntentId == refusedTalkId);
             await WaitForPresentationAsync(refusedTalk);
@@ -1169,6 +1246,33 @@ public partial class NextWorkbench
                     "Toggling role presentation changed the raw record or consumed input.");
                 GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedOrdered=true partialPlain=true rawRestored=true sameWait=true");
             }
+            long destination = _historyOffset;
+            int backCount = 0;
+            while (!_historyPrevious.Disabled && backCount < 24)
+            {
+                PressW1Button(_historyPrevious);
+                deadline.Restart();
+                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                backCount++;
+            }
+            AssertNative(destination > 0 && destination % HistoryPageSize != 0 && backCount > 0 &&
+                _historyOffset == 0 && _historyPrevious.Disabled, $"History bookmark fixture not useful: destination={destination}, current={_historyOffset}, back={backCount}.");
+            string firstHistoryRange = _historyLocation.Text;
+            for (int forward = 0; forward < backCount && !_historyNext.Disabled; forward++)
+            {
+                PressW1Button(_historyNext);
+                deadline.Restart();
+                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            AssertNative(_historyOffset == destination &&
+                _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal) &&
+                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                $"W1_BOOKMARK_ROUNDTRIP: forward did not return to saved dialogue page {destination}, landed on {_historyOffset}.");
+            AssertNative(firstHistoryRange.StartsWith($"记录 1–{destination % HistoryPageSize} /", StringComparison.Ordinal),
+                $"The first bookmark page overlapped its successor: {firstHistoryRange}.");
+            GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS firstPagePartition=true exactPage=true sameVM=true");
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");

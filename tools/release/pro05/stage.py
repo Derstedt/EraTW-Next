@@ -19,7 +19,11 @@ import sys
 
 from tools.compose_gemuera import PIN, fixture_image
 
-BASELINE = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
+# Development admission, NOT the identity of a later integrated executable.
+BASELINE = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
+BUILD_RECORD = ".pro05-build.json"
+DATA_RECORD = ".pro05-data.json"
+DATA_INCOMPLETE = ".pro05-data-incomplete"
 ROOT = Path(__file__).resolve().parents[3]
 SCOPE = "local-development-only"
 COMPONENTS = ("project", "godot", "dotnet")
@@ -147,6 +151,139 @@ def inventory(component: str, source: Path) -> tuple[dict, list[str]]:
 
 def tree_digest(files: dict) -> str:
     return hashlib.sha256(encoded(files)).hexdigest()
+
+
+def build_record(source: Path, files: dict, commit: str, tree: str) -> dict:
+    """Check a producer receipt against independently selected source identity.
+
+    The receipt binds post-build bytes, not a signature or a proof that arbitrary
+    binaries were compiled from that source. Only approved local builds qualify.
+    verify_native records observed clean Git identity before and after building.
+    """
+    if not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{40}", x) for x in (commit, tree)):
+        raise ValueError("select the actual build commit AND tree independently")
+    record = read_json(source / BUILD_RECORD)
+    if (not isinstance(record, dict) or record.get("baseline") != BASELINE
+            or record.get("upstream") != PIN
+            or commit == "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
+            or tree == "9c6ca5a91811881b8592a07f337518c3d3333e48"
+            or record.get("source_commit") != commit
+            or record.get("source_tree") != tree
+            or record.get("project_sha256") != tree_digest(
+                {name: meta for name, meta in files.items() if name != BUILD_RECORD})):
+        raise ValueError("build receipt does not match the frozen source and post-build inventory")
+    return record
+
+
+def data_path(target: Path, data: Path | None, sources: dict) -> Path:
+    if data is None or ".." in data.parts:
+        raise ValueError("select an explicit independent sibling test-data root")
+    no_links(data)
+    data = Path(os.path.abspath(data))
+    no_links(data)
+    safe_relative(data.name)
+    if data.parent != target.parent or data.name.casefold() == target.name.casefold():
+        raise ValueError("program and data must be distinct siblings, never nested")
+    for source in sources.values():
+        if data == source or data.is_relative_to(source) or source.is_relative_to(data):
+            raise ValueError("data must not overlap a build input")
+    return data
+
+
+def fixture_files(project_files: dict) -> dict:
+    prefix = "Next/fixture/"
+    return {"game/" + name[len(prefix):]: meta for name, meta in project_files.items()
+            if name.startswith(prefix)}
+
+
+def data_record(fixture: dict) -> dict:
+    return {"scope": SCOPE, "kind": "original-test-data", "fixture_sha256": tree_digest(fixture)}
+
+
+def check_data(data: Path, fixture: dict, *, allow_new: bool = True) -> None:
+    """Read only. Never hash/parse, overwrite, migrate or delete mutable saves."""
+    no_links(data)
+    if not os.path.lexists(data) and allow_new:
+        return
+    if not data.is_dir() or os.path.lexists(data / DATA_INCOMPLETE):
+        raise ValueError("missing or incomplete test-data root; retain it for inspection")
+    marker = data / DATA_RECORD
+    no_links(marker)
+    if not marker.is_file() or read_json(marker) != data_record(fixture):
+        raise ValueError("unowned data root or a different original fixture; do not migrate it")
+    allowed_dirs = {str(parent) for name in fixture for parent in PurePosixPath(name).parents}
+    allowed_dirs |= {"userdata", "game/sav", "game/dat", "game/DEBUG"}
+    # Unlike logs, these are reloaded inputs (including UseSaveFolder and
+    # TextEditor). Pin the Windows UTF-8 BOM/CRLF defaults from the fixed
+    # ConfigData.SaveConfig and JSONConfig.SaveDefault, as in Assert-Data.
+    defaults = {
+        "game/emuera.config": (3445, "417e2d0e01bdcb3e4ebc1b527b4b90ab8cdb4fee2957316cbde5dd43dfaca92a"),
+        "game/setting.json": (147, "1bc575dc6db713a0cd289a57760ff83737fcab5800a3e87d3a1e19ff21bc6af7"),
+    }
+    seen, present = set(), set()
+    for directory, dirs, names in os.walk(data, followlinks=False,
+                                          onerror=lambda error: (_ for _ in ()).throw(error)):
+        for name in [*dirs, *names]:
+            path = Path(directory) / name
+            no_links(path)
+            rel = safe_relative(path.relative_to(data).as_posix())
+            if rel.casefold() in seen:
+                raise ValueError("case-colliding test-data paths")
+            seen.add(rel.casefold())
+            info = path.lstat()
+            mutable = any(rel.startswith(prefix) for prefix in ("userdata/", "game/sav/", "game/dat/"))
+            if stat.S_ISDIR(info.st_mode):
+                if rel not in allowed_dirs and not mutable:
+                    raise ValueError("unexpected directory in original fixture")
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("redirected, hard-linked or non-regular test data")
+            present.add(rel)
+            # Fixed upstream Config.SavDir is game/sav/ OR the game root.
+            # Permit only its save filenames here, not an extension-wide bypass.
+            mutable = mutable or re.fullmatch(
+                r"game/(?:save[0-9]{2,}|global)\.sav(?:\.bak|\.lock|\.tmp\.[0-9a-f]{32})?", rel) is not None
+            if rel in fixture:
+                if info.st_size != fixture[rel]["bytes"] or digest(path) != fixture[rel]["sha256"]:
+                    raise ValueError("changed static original fixture")
+            elif rel in defaults:
+                size, sha256 = defaults[rel]
+                if info.st_size != size or digest(path) != sha256:
+                    raise ValueError("non-default original configuration: " + rel)
+            elif not mutable and rel not in {DATA_RECORD, "game/DEBUG/load_times.log",
+                                             "game/emuera_startup_errors.log"}:
+                raise ValueError("unexpected file in original fixture")
+            # Mutable directories are not an escape hatch for additional scripts.
+            elif mutable and Path(rel).suffix.casefold() in {".erb", ".erh", ".csv", ".cs", ".gd", ".exe", ".dll"}:
+                raise ValueError("unexpected executable content in mutable test data")
+    if not set(fixture).issubset(present):
+        raise ValueError("missing static original fixture")
+
+
+def copy_checked(source: Path, dest: Path, expected: dict) -> None:
+    no_links(source)
+    no_links(dest.parent)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    no_links(dest)
+    with source.open("rb") as src, dest.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    if dest.stat().st_size != expected["bytes"] or digest(dest) != expected["sha256"]:
+        raise ValueError("input changed during copy")
+
+
+def initialize_data(data: Path, target: Path, fixture: dict) -> None:
+    # Exclusive creation also protects empty directories owned by someone else.
+    # Failures keep the new incomplete root; there is deliberately no cleanup API.
+    no_links(data)
+    data.mkdir()
+    (data / DATA_INCOMPLETE).write_bytes(b"Incomplete original test-data initialization.\n")
+    for name, meta in fixture.items():
+        copy_checked(target / "project/Next/fixture" / name[len("game/"):], data / name, meta)
+    for child in ("userdata/roaming", "userdata/local"):
+        (data / child).mkdir(parents=True)
+    (data / DATA_RECORD).write_bytes(encoded(data_record(fixture)))
+    (data / DATA_INCOMPLETE).unlink()
+    check_data(data, fixture, allow_new=False)
 
 
 def require(files: dict, names: list[str], prefix: str, errors: list[dict]) -> None:
@@ -376,7 +513,9 @@ def volume_allocation(parent: Path) -> tuple[str, int]:
 
 
 def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | None = None,
-              reserve: int = DEFAULT_RESERVE, distribution: bool = False) -> tuple[dict, dict]:
+              reserve: int = DEFAULT_RESERVE, distribution: bool = False, *,
+              data_root: Path | None = None, build_commit: str | None = None,
+              build_tree: str | None = None) -> tuple[dict, dict]:
     target = Path(os.path.abspath(target))
     sources = {key: Path(os.path.abspath(value)) for key, value in sources.items()}
     errors, inventories, components = [], {}, {}
@@ -410,9 +549,26 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
         if "project" in inventories:
             check_project(sources["project"], inventories["project"], errors, report["build_notes"])
         check_runtime(sources, inventories, exe, errors)
+        data = data_path(target, data_root, sources)
+        report["data_name"] = data.name
+        receipt = {}
+        try:
+            receipt = build_record(sources["project"], inventories.get("project", {}), build_commit, build_tree)
+        except (OSError, ValueError, TypeError) as error:
+            errors.append({"code": "build-mismatch", "detail": str(error)})
+        report["build"] = receipt
+        fixture = fixture_files(inventories.get("project", {}))
+        if not fixture:
+            errors.append({"code": "missing-fixture"})
+        try:
+            check_data(data, fixture)
+        except (OSError, ValueError) as error:
+            errors.append({"code": "invalid-data-root", "detail": str(error)})
+        new_data = not os.path.lexists(data)
         approval = read_json(review) if review is not None else {}
         if (not isinstance(approval, dict) or approval.get("scope") != SCOPE
-                or approval.get("baseline") != BASELINE or approval.get("upstream") != PIN):
+                or approval.get("baseline") != BASELINE or approval.get("upstream") != PIN
+                or approval.get("build") != receipt or not receipt):
             errors.append({"code": "review-required", "detail": "A digest-bound local-use review is required."})
             approval = {}
         for component in COMPONENTS:
@@ -426,7 +582,9 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
         launcher = Path(__file__).with_name(LAUNCHER).read_bytes()
         payload[LAUNCHER] = {"bytes": len(launcher), "sha256": hashlib.sha256(launcher).hexdigest()}
         ready = encoded({"scope": SCOPE, "baseline": BASELINE, "upstream": PIN,
-                         "godot_exe": exe, "files": payload,
+                         "godot_exe": exe, "files": payload, "build": receipt,
+                         "data_name": data.name, "fixture": fixture,
+                         "fixture_sha256": tree_digest(fixture),
                          "note": "Copy integrity only; runtime and distribution are not certified."})
         if target.parent.is_dir():
             # One target volume only: inputs are existing read-only files.
@@ -436,6 +594,13 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
             dirs = {str(PurePosixPath(name).parent) for name in payload}
             dirs |= {str(p) for name in payload for p in PurePosixPath(name).parents}
             peak = allocated + ((len(ready) + unit - 1) // unit) * unit + (len(dirs) + 2) * unit
+            # Both roots must be siblings, therefore share the observed volume.
+            # Existing data is not copied or overwritten. Account for new static
+            # data plus its marker and directories before any creation.
+            if new_data:
+                peak += sum(((m["bytes"] + unit - 1) // unit) * unit for m in fixture.values())
+                peak += (len({str(p) for n in fixture for p in PurePosixPath(n).parents}) + 8) * unit
+                peak += ((len(encoded(data_record(fixture))) + unit - 1) // unit) * unit
             free = shutil.disk_usage(target.parent).free
             report["space_by_volume"].append({"volume": volume, "copy_peak_estimate": peak,
                 "reserve_bytes": reserve, "required_bytes": peak + reserve, "free_bytes": free,
@@ -444,24 +609,29 @@ def preflight(sources: dict[str, Path], target: Path, exe: str, review: Path | N
                 "excludes": "future gameplay save/cache growth; no SDK or download stage"})
             if free < peak + reserve:
                 errors.append({"code": "insufficient-space"})
-        report["review_template"] = {"scope": SCOPE, "baseline": BASELINE, "upstream": PIN,
+        report["review_template"] = {"scope": SCOPE, "baseline": BASELINE, "upstream": PIN, "build": receipt,
             "components": {name: {"sha256": value["sha256"], "decision": "unknown", "evidence": ""}
                            for name, value in components.items()}}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         errors.append({"code": "invalid-input", "detail": str(error)})
         payload, ready, launcher = {}, b"", b""
+        data, fixture, new_data = None, {}, False
     codes = {e["code"] for e in errors}
     report["exit_code"] = 3 if "target-exists" in codes else (
         2 if codes - {"insufficient-space"} else 4 if codes else 0)
     if not errors:
         report["status"] = "ready-for-local-copy"
     return report, {"sources": sources, "target": target, "inventories": inventories,
-                    "payload": payload, "ready": ready, "launcher": launcher}
+                    "payload": payload, "ready": ready, "launcher": launcher,
+                    "data": data, "fixture": fixture, "new_data": new_data}
 
 
 def stage(sources: dict[str, Path], target: Path, exe: str, review: Path | None = None,
-          reserve: int = DEFAULT_RESERVE, distribution: bool = False, apply: bool = False) -> dict:
-    report, plan = preflight(sources, target, exe, review, reserve, distribution)
+          reserve: int = DEFAULT_RESERVE, distribution: bool = False, apply: bool = False, *,
+          data_root: Path | None = None, build_commit: str | None = None,
+          build_tree: str | None = None) -> dict:
+    report, plan = preflight(sources, target, exe, review, reserve, distribution,
+                            data_root=data_root, build_commit=build_commit, build_tree=build_tree)
     if report["exit_code"] or not apply:
         report["operation"] = "dry-run" if not apply else "refused"
         return report
@@ -471,25 +641,25 @@ def stage(sources: dict[str, Path], target: Path, exe: str, review: Path | None 
         # Exclusive creation, not rename-over-existing (which can replace an empty
         # directory on POSIX). No old installation or global setting is touched.
         no_links(target)
+        check_data(plan["data"], plan["fixture"], allow_new=plan["new_data"])
+        if plan["new_data"] and os.path.lexists(plan["data"]):
+            raise ValueError("test-data root appeared after preflight; do not adopt it")
         target.mkdir()
         created = True
         (target / INCOMPLETE).write_text("Incomplete local PRO05 experiment. Do not launch.\n", encoding="utf-8")
         for component, files in plan["inventories"].items():
             for name, expected in files.items():
                 source = plan["sources"][component] / name
-                no_links(source)
-                dest = target / component / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                no_links(dest)
-                with source.open("rb") as src, dest.open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-                if dest.stat().st_size != expected["bytes"] or digest(dest) != expected["sha256"]:
-                    raise ValueError("input changed during copy")
+                copy_checked(source, target / component / name, expected)
         # Additions, deletions and changes since preview all invalidate approval.
         for component in COMPONENTS:
             current, _ = inventory(component, plan["sources"][component])
             if current != plan["inventories"][component]:
                 raise ValueError("input inventory changed during copy")
+        if plan["new_data"]:
+            initialize_data(plan["data"], target, plan["fixture"])
+        else:
+            check_data(plan["data"], plan["fixture"], allow_new=False)
         (target / LAUNCHER).write_bytes(plan["launcher"])
         (target / READY).write_bytes(plan["ready"])
         (target / INCOMPLETE).unlink()
@@ -501,7 +671,7 @@ def stage(sources: dict[str, Path], target: Path, exe: str, review: Path | None 
         report["errors"].append({"code": "copy-failed", "detail": str(error)})
         report.update(status="incomplete" if created else "refused", operation="copy",
                       exit_code=3 if not created and isinstance(error, FileExistsError) else 5,
-                      cleanup="Inspect and remove only the explicitly selected new target.")
+                      cleanup="Retain all test data. Inspect only the new incomplete program; never delete a data root.")
     return report
 
 
@@ -511,6 +681,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--" + name, type=Path, required=True, help="Caller-prepared trusted local " + name)
     parser.add_argument("--godot-exe", required=True, help="Relative Windows x64 Mono executable in --godot.")
     parser.add_argument("--target", type=Path, required=True, help="New directory; parent must already exist.")
+    parser.add_argument("--data-root", type=Path, required=True, help="Explicit sibling original-test-data root; never deleted.")
+    parser.add_argument("--build-commit", required=True, help="Independently frozen actual source commit, not the admission baseline.")
+    parser.add_argument("--build-tree", required=True, help="Independently frozen actual source tree.")
     parser.add_argument("--review", type=Path, help="Private local-use review bound to the displayed component digests.")
     parser.add_argument("--reserve-mib", type=int, default=64)
     parser.add_argument("--apply", action="store_true", help="Explicitly create the new local experiment directory.")
@@ -518,7 +691,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result = stage({name: getattr(args, name) for name in COMPONENTS}, args.target,
                    args.godot_exe, args.review, args.reserve_mib * 1024 * 1024,
-                   args.distribution, args.apply)
+                   args.distribution, args.apply, data_root=args.data_root,
+                   build_commit=args.build_commit, build_tree=args.build_tree)
     print(encoded(result).decode("utf-8"), end="")
     return result["exit_code"]
 

@@ -56,10 +56,12 @@ internal static partial class NativeRegion
         return new(Number("MAIN_MAP", 0), room, room is null ? null : Text("STR", 8000 + room.Value),
             Number("DAY", 0), Number("TIME", 0));
     }
-    private static RegionSample Sample()
+    private static RegionSample Sample(string phase, RegionSource source)
     {
         long master = GlobalStatic.VEvaluator?.MASTER ?? -1;
-        return new(Position(), Number("BASE", master, 0), Number("BASE", master, 1));
+        return new(Position(), Number("BASE", master, 0), Number("BASE", master, 1)) {
+            Observation = ObserveFields(phase, source)
+        };
     }
     private static RegionField Field(string variable, long[] indices, string unit, RegionSource source)
     {
@@ -67,6 +69,37 @@ internal static partial class NativeRegion
         return new(variable, indices.ToImmutableArray(), value, unit, source,
             value is null ? "not-readable-at-this-safe-point" : null);
     }
+    private static RegionObservation? ObserveFields(string phase, RegionSource? source)
+    {
+        if (_bindings.Length == 0) return null; // absent means unknown, never zero
+        var fields = ImmutableArray.CreateBuilder<RegionField>();
+        var unavailable = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+        foreach (var item in _bindings)
+        {
+            string? unknown = !item.Phases.Contains(phase) ? "phase-not-approved" :
+                source is null || source.File != item.File || !item.Functions.Contains(source.Function)
+                    ? "source-not-active-at-this-boundary" : null;
+            if (unknown is not null || source is null)
+            {
+                unavailable[item.Key] = unknown ?? "source-not-active-at-this-boundary";
+                continue; // Do not invent an executed Source for an inactive mapping.
+            }
+            long? value = null;
+            try
+            {
+                var token = GlobalStatic.IdentifierDictionary?.GetVariableToken(item.Variable, null, false);
+                // Read rejects computed/local/private/reference variables and
+                // checks exact rank and bounds. No getters of other types.
+                if (token?.IsInteger == true) value = Read(token, item.Indices) as long?;
+            }
+            catch (CodeEE) { /* Unknown names stay unknown, not fabricated zeros. */ }
+            if (value is null) unknown = "not-readable-at-this-safe-point";
+            fields.Add(new(item.Variable, item.Indices.ToImmutableArray(), value, item.Unit,
+                source, unknown) { Key = item.Key });
+        }
+        return new(phase, _generation, fields.ToImmutable(), unavailable.ToImmutable());
+    }
+
     private static string PersonId(long index) =>
         $"{_session:N}/character/{index}/no/{Number("NO", index)?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}";
 
@@ -80,9 +113,14 @@ internal static partial class NativeRegion
         // Record the first authoritative training input after those stages, not
         // an intermediate WAIT or a guessed "success" inferred from return code.
         if (_action is { After: not null, FollowingTrainWait: null } action &&
+            ReferenceEquals(action, _trainReturned) &&
             GlobalStatic.Process.State.SystemState == SystemStateCode.Train_WaitInput &&
-            frame.RequestId >= 0)
-            _action = action with { FollowingTrainWait = Sample(), FollowingRequestId = frame.RequestId };
+            frame.RequestId >= 0 && frame.RequestId > action.RequestId)
+        {
+            _action = action with { FollowingTrainWait = Sample("following-train-wait", action.Source),
+                FollowingRequestId = frame.RequestId };
+            _trainReturned = null;
+        }
         var candidates = ImmutableArray.CreateBuilder<RegionCandidate>();
         var visible = new HashSet<long>();
         var targetMenu = new Dictionary<long, RegionSource>();
@@ -149,6 +187,12 @@ internal static partial class NativeRegion
                 index == target, fields.ToImmutable()));
         }
         bool sameMap = _mapArea == current.Area && _mapFrom == current.Room;
+        var waitingSource = Resolve(new(frame.SourceFile, frame.SourceLine, frame.FunctionName));
+        // The engine's training wait has no CurrentLine after SHOW_USERCOM
+        // returns. Retain that actual call's source, not a guessed menu label.
+        if (waitingSource is null && frame.SourceFile.Length == 0 && frame.FunctionName.Length == 0 &&
+            GlobalStatic.Process.State.SystemState == SystemStateCode.Train_WaitInput)
+            waitingSource = _trainMenuSource;
         return new("observed", _profile, null, current, sameMap ? _layout : [],
             sameMap ? Tiles.ToImmutableArray() : [],
             Gates.Values.Where(g => g.Area == current.Area && g.From == current.Room &&
@@ -157,6 +201,8 @@ internal static partial class NativeRegion
             candidates.ToImmutable(), people.ToImmutable(),
             Presentations.Values.Where(p => p.PersonId is null || people.Any(c => c.Id == p.PersonId)).ToImmutableArray(),
             _movement, _action) {
+                Observation = frame.RequestId < 0 || frame.Ended || frame.Error is not null ? null :
+                    ObserveFields("waiting", waitingSource),
                 MapPage = sameMap ? Number("TFLAG", 232) : null,
                 MapTitle = sameMap && Number("TFLAG", 232) is { } page ? Text("MAPNAME", page) : null,
                 MapMode = sameMap ? _mapMode : null
