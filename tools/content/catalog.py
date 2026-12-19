@@ -274,6 +274,32 @@ class Catalog:
             raise AuthoringError("conflict", "Source changed after indexing; rebuild instead of using stale offsets.")
         return SourceDocument.load(data, row["encoding"])
 
+    def locate_native(self, *, path: str, revision: str, function: str,
+                      definition_line: int, line: int) -> dict:
+        """Join a VM-observed location to this exact K01 snapshot, never infer execution."""
+        if (not isinstance(path, str) or not isinstance(revision, str) or
+                not isinstance(function, str) or not function or
+                type(definition_line) is not int or definition_line < 1 or
+                type(line) is not int or line < definition_line):
+            raise AuthoringError("request", "Use an exact function definition and statement location.")
+        doc = self.document(path, revision.lower())
+        matches = self.db.execute(
+            "SELECT id,name,start,end,line,data FROM entries "
+            "WHERE path=? AND name_key=? AND line=? AND kind IN ('function','kojo','interaction','map')",
+            (path, function.upper(), definition_line)).fetchall()
+        if len(matches) != 1:
+            raise AuthoringError("ambiguous", "No unique definition in this snapshot; do not select by name alone.")
+        row = matches[0]
+        span = next(((a, b) for n, (a, b, _) in enumerate(doc.lines(), 1) if n == line), None)
+        if span is None or not row["start"] <= span[0] < span[1] <= row["end"]:
+            raise AuthoringError("range", "Statement is outside the observed definition.")
+        return {"fingerprint": self.meta["fingerprint"], "id": row["id"], "path": path,
+                "revision": doc.revision, "encoding": doc.encoding, "function": row["name"],
+                "occurrence": json.loads(row["data"]).get("occurrence"),
+                "definition_line": row["line"], "definition_start": row["start"], "definition_end": row["end"],
+                "line": line, "start": span[0], "end": span[1], "offset_unit": "byte",
+                "semantics": "exact source location only; execution evidence is the native journal"}
+
     def read(self, *, id: int, revision: str, start: int | None = None, byte_limit: int = 8192) -> dict:
         if type(id) is not int or not 1 <= id <= 9223372036854775807 or type(byte_limit) is not int or not 4 <= byte_limit <= 1024 * 1024:
             raise AuthoringError("request", "Invalid entry ID or byte_limit (4..1048576).")

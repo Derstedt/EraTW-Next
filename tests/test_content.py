@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 
 from tools.authoring.document import AuthoringError
@@ -80,6 +81,34 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(3, len(rows))
         self.assertEqual(2, len({r["path"] for r in rows}))
         self.assertEqual({0, 1}, {r["data"]["occurrence"] for r in rows})
+
+    def test_native_locator_preserves_current_source_identity(self):
+        row = self.catalog.search(kind="kojo", character="1", event="300")["items"][0]
+        path, revision, function = row["path"], row["revision"], row["name"]
+        line = row["line"]
+        source = self.game / path
+        original = source.read_bytes()
+        expect = self.files[path].splitlines(keepends=True)[line]
+        located = self.catalog.locate_native(path=path, revision=revision.upper(), function=function,
+                                             definition_line=line, line=line + 1)
+        self.assertEqual(original[located["start"]:located["end"]].decode("utf-8"), expect)
+        self.assertEqual(located["offset_unit"], "byte")
+        source.write_bytes(b"; moved definition by one line\n" + original)
+        with self.assertRaises(AuthoringError) as old:
+            self.catalog.locate_native(path=path, revision=revision, function=function,
+                                       definition_line=line, line=line + 1)
+        self.assertEqual(old.exception.code, "conflict")
+        moved_index = self.root / "moved.sqlite"
+        build(self.game, moved_index)
+        with closing(Catalog(moved_index)) as current:
+            changed = current.document(path, hashlib.sha256(source.read_bytes()).hexdigest())
+            with self.assertRaises(AuthoringError) as stale_line:
+                current.locate_native(path=path, revision=changed.revision, function=function,
+                                      definition_line=line, line=line + 1)
+            self.assertEqual(stale_line.exception.code, "ambiguous")
+            moved = current.locate_native(path=path, revision=changed.revision, function=function,
+                                          definition_line=line + 1, line=line + 2)
+            self.assertEqual(changed.data[moved["start"]:moved["end"]].decode("utf-8"), expect)
 
     def test_keyset_pagination_is_complete(self):
         all_rows = self.catalog.search(limit=500)["items"]
