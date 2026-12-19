@@ -1,0 +1,2 @@
+# Optional image-audit decoder; not required for content/MCP navigation.
+Pillow==12.3.0

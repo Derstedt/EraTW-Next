@@ -1,0 +1,5 @@
+# Bound the reading measure on wide screens
+
+- Draft #28 only, base `e052739`. Both [Xbox XAG 101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101) and [W3C visual presentation guidance](https://www.w3.org/WAI/WCAG22/Understanding/visual-presentation) give shorter line length as a design reference for CJK. Use rendered width of representative Han glyphs, not a literal character counter, and don't claim conformance.
+- RED: the current reading column at 2560×720 is wider than the rendered measure of roughly 40 Han glyphs for the player's selected 18/23 px font. Measure actual font/column geometry and keep readable alignment, all actions/entry within their rail, the original waiting VM, and unchanged 1280/720 behavior.
+- Prefer keeping scenery and outer rail geometry stable while centering a bounded **reading column** on very wide surfaces. Keep text left-aligned and avoid fixed font-size assumptions. Reflow after preferences change. Validate both themes/size and original keyboard paths where useful, then run repository and five actual native lanes. Not physical screen acceptance.

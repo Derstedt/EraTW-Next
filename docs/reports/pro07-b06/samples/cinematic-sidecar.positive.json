@@ -1,0 +1,46 @@
+{
+  "review_only": true,
+  "literal_text": "灯还亮着。",
+  "literal_utf8_sha256": "0fb057176ded15133777ba899c331f1564f0eab1f44a8df2f782d37d2ebd72c2",
+  "source_candidates": [
+    {
+      "File": "ERB/review-branch.erb",
+      "Line": 3,
+      "Function": "REVIEW_LINE",
+      "DefinitionLine": 1,
+      "Revision": "f9f1aa85909a5c33751841c25f83d76ae577ff23f1c352caa16094600c99f27c"
+    },
+    {
+      "File": "ERB/review-branch.erb",
+      "Line": 5,
+      "Function": "REVIEW_LINE",
+      "DefinitionLine": 1,
+      "Revision": "f9f1aa85909a5c33751841c25f83d76ae577ff23f1c352caa16094600c99f27c"
+    }
+  ],
+  "executed_control_excerpt": {
+    "Phase": "control",
+    "Instruction": "IF",
+    "Source": {
+      "File": "ERB/review-branch.erb",
+      "Line": 2,
+      "Function": "REVIEW_LINE",
+      "DefinitionLine": 1,
+      "Revision": "f9f1aa85909a5c33751841c25f83d76ae577ff23f1c352caa16094600c99f27c"
+    },
+    "Selected": {
+      "File": "ERB/review-branch.erb",
+      "Line": 3,
+      "Function": "REVIEW_LINE",
+      "DefinitionLine": 1,
+      "Revision": "f9f1aa85909a5c33751841c25f83d76ae577ff23f1c352caa16094600c99f27c"
+    }
+  },
+  "output_source_excerpt": {
+    "File": "ERB/review-branch.erb",
+    "Line": 3,
+    "Function": "REVIEW_LINE",
+    "DefinitionLine": 1,
+    "Revision": "f9f1aa85909a5c33751841c25f83d76ae577ff23f1c352caa16094600c99f27c"
+  }
+}

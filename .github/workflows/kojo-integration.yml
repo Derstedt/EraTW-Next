@@ -1,0 +1,52 @@
+name: Real kojo interoperability
+on:
+  push:
+    branches: [feat/foundation-integration]
+    paths: ['integrations/kojo/**', 'tools/authoring/**', 'integrations/gemuera/fixture/**', '.github/workflows/kojo-integration.yml']
+  pull_request:
+    paths: ['integrations/kojo/**', 'tools/authoring/**', 'integrations/gemuera/fixture/**', '.github/workflows/kojo-integration.yml']
+permissions:
+  contents: read
+jobs:
+  authoring-kojo:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Poboking/kojo-editor
+          ref: c05f563c640c898f8db07a15d36d52934668fddb
+          path: .local/kojo
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install exact upstream dependencies
+        working-directory: .local/kojo
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          if (Test-Path .npmrc) { Remove-Item .npmrc }
+          npm install --global pnpm@11.22.0 --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Compose original interoperability test
+        shell: pwsh
+        run: |
+          Copy-Item integrations/kojo/next-authoring.test.ts .local/kojo/packages/erb-syntax-tree/tests/
+          "ERATW_NEXT_ROOT=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Use real kojo parser with our public authoring protocol
+        working-directory: .local/kojo
+        run: pnpm exec vitest run packages/erb-syntax-tree/tests/next-authoring.test.ts

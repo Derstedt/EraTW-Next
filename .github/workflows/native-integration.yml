@@ -1,0 +1,120 @@
+name: Real gEmuera integration
+on:
+  push:
+    branches: [feat/foundation-integration, feat/T13-native-presentation]
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+  pull_request:
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+permissions:
+  contents: read
+jobs:
+  presentation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.x'
+      - name: Select tested SDK
+        working-directory: tests/presentation
+        run: dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+      - name: Journal conformance and serial measurements
+        working-directory: tests/presentation
+        run: dotnet run --project EraTW.Next.Presentation.Checks.csproj -c Release -- --benchmark
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: wwwXiaoHan17/gEmuera
+          ref: ff3ce7e090f33c8f935878765e345e9cf1b8904c
+          path: .local/gemuera
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: Compose exact source and verify repeatability
+        run: |
+          python tools/compose_gemuera.py .local/gemuera
+          python tools/compose_gemuera.py .local/gemuera
+      - name: Pin native SDK
+        working-directory: .local/gemuera
+        run: dotnet new globaljson --sdk-version 9.0.100 --roll-forward latestFeature
+      - name: Build actual linked native interpreter and modern host
+        working-directory: .local/gemuera
+        run: dotnet build 'gemuera-c#.csproj' -c Debug
+      - name: Install verified Godot 4.7 Mono
+        run: python tools/ci/godot.py install
+      - name: Execute real ERB, history, resource working set, save/load and authoring preview
+        env:
+          ERATW_RESOURCE_REPORT: ${{ github.workspace }}/.local/resource-working-set.jsonl
+        run: python tools/ci/native.py .local/gemuera
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: resource-working-set-${{ github.run_id }}
+          path: .local/resource-working-set.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Require both resource reports on success
+        run: |
+          $reports = Get-Content -LiteralPath .local/resource-working-set.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($kind in 'ERATW_RESOURCE_NATIVE', 'ERATW_RESOURCE_WORKING_SET') {
+            if ($reports.kind -notcontains $kind) { throw "Missing resource evidence: $kind" }
+          }
+      - name: Verify W2 native day settlement and cold-save isolation
+        run: python tools/ci/w2_day.py .local/gemuera
+      - name: Execute actual MCP, guarded choice, timed redisplay and native restart
+        run: python tools/ci/native_control.py .local/gemuera
+      - name: Execute native AI decisions and author/play shared last allowance
+        run: python -c "import json; from pathlib import Path; from tools.ci.hybrid_ai import run; Path('.local/a03-shared-budget.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
+      - name: Execute original region, interrupted travel, visible people and native settlement
+        run: python tools/ci/region_projection.py .local/gemuera
+
+      - name: Exercise the W1 atlas confirmation and native encounter
+        run: python tools/ci/world_movement.py .local/gemuera
+      - name: Verify the verified speaking portrait, backdrop, live/history and unassigned buffered text
+        run: python tools/ci/world_movement.py .local/gemuera --kojo-history-preview --kojo-live-preview --observed-backdrops --original-portrait --buffered-person-output --speaker-portrait --dense-atlas --author-title
+      - name: Execute actual kojo dispatch, source spans and on-off rule parity
+        run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/h07-original.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: h07-original-${{ github.run_id }}
+          path: .local/h07-original.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Execute evidence-bound narration, shared budget, offline reuse and late LOAD rejection
+        run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/a01-original.json').write_text(json.dumps(run(Path('.local/gemuera'), exercise_ai=True), ensure_ascii=False), encoding='utf-8')"
+      - name: Require nonempty A01 and A03 evidence before upload
+        run: |
+          foreach ($path in '.local/a01-original.json', '.local/a03-shared-budget.json') {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+              throw "Missing or empty evidence: $path"
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a01-original-${{ github.run_id }}
+          path: |
+            .local/a01-original.json
+            .local/a03-shared-budget.json
+          if-no-files-found: error
+          retention-days: 7

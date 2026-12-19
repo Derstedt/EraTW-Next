@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Pinned candidates for source builds and probes; not a production dependency or redistribution authorization.",
+  "repositories": {
+    "gemuera": {
+      "repository": "wwwXiaoHan17/gEmuera",
+      "commit": "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
+    },
+    "eracore": {
+      "repository": "LaoBro/era-core",
+      "commit": "38a0ec9cebc083e26be1c36b8226675bd73bad4a"
+    },
+    "kojo": {
+      "repository": "Poboking/kojo-editor",
+      "commit": "c05f563c640c898f8db07a15d36d52934668fddb"
+    }
+  }
+}
