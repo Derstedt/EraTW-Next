@@ -19,9 +19,57 @@ public partial class NextWorkbench
     private Control? _inlinePlaceStrip;
     private TextureRect _inlinePlaceArtwork = null!;
     private Label _inlinePlaceTitle = null!;
+    private PanelContainer _dialoguePaper = null!, _speakerSeal = null!;
+    private TextureRect _dialogueImprint = null!;
+    private ColorRect _dialogueVellum = null!;
+    private Label _speakerSealText = null!;
     private NextPortraitStage? _inlineSpeakingPortrait;
     private (System.Guid Session, long Request, long Line)? _speakingWait;
     private long _speakingThrough;
+
+    private void BuildDialoguePaper(VBoxContainer column)
+    {
+        _dialoguePaper = new PanelContainer
+        {
+            Name = "DialoguePaper", SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        _dialogueImprint = new TextureRect
+        {
+            Name = "DialogueSceneImprint", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered
+        };
+        _dialogueVellum = new ColorRect { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _dialoguePaper.AddChild(_dialogueImprint);
+        _dialoguePaper.AddChild(_dialogueVellum);
+        _dialoguePaper.AddChild(_transcript);
+        column.AddChild(_dialoguePaper);
+    }
+
+    private void PaintDialoguePaper()
+    {
+        if (_dialoguePaper is null) return;
+        var palette = CurrentPalette;
+        bool darkPaper = WorkbenchSurface.Contrast(palette.Text, Colors.White) < 4.5;
+        var paperColor = darkPaper ? palette.Rail.Darkened(.08f) : palette.Rail.Lerp(new Color("#fff3db"), .65f);
+        var edge = paperColor.Lerp(palette.Accent, darkPaper ? .38f : .44f);
+        int xPad = _sceneLayout.Vertical ? 9 : 12;
+        int yPad = ShortModernReading ? 2 : _sceneLayout.Vertical ? 5 : 9;
+        var glaze = paperColor;
+        glaze.A = .95f; // The scene is a faint imprint, never the text's contrast surface.
+        _dialogueVellum.Color = glaze;
+        if (_dialoguePaper.GetThemeStylebox("panel") is StyleBoxFlat current &&
+            current.BgColor == paperColor && current.BorderColor == edge && current.ContentMarginTop == yPad &&
+            current.ContentMarginLeft == xPad)
+            return;
+        var paper = Surface(paperColor, xPad, yPad);
+        paper.BorderColor = edge;
+        paper.SetBorderWidthAll(1);
+        paper.BorderWidthLeft = 2;
+        paper.SetCornerRadiusAll(ShortModernReading ? 6 : 11);
+        _dialoguePaper.AddThemeStyleboxOverride("panel", paper);
+    }
 
     private void BuildInlinePlaceStrip(VBoxContainer column)
     {
@@ -73,6 +121,27 @@ public partial class NextWorkbench
         _inlinePlaceTitle.AddThemeFontSizeOverride("font_size", 17);
         _frameTextLabels.Add(_inlinePlaceTitle);
         caption.AddChild(_inlinePlaceTitle);
+
+        _speakerSeal = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        var sealPaper = Surface(new Color("#7c362d"), 8, 3);
+        sealPaper.SetCornerRadiusAll(6);
+        sealPaper.SetBorderWidthAll(1);
+        sealPaper.BorderColor = new Color("#c59e69");
+        _speakerSeal.AddThemeStyleboxOverride("panel", sealPaper);
+        _inlinePlaceStrip.AddChild(_speakerSeal);
+        _speakerSeal.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
+        _speakerSeal.OffsetLeft = 8;
+        _speakerSeal.OffsetRight = 189;
+        _speakerSeal.OffsetTop = -66;
+        _speakerSeal.OffsetBottom = -39;
+        _speakerSealText = new Label
+        {
+            Name = "DialogueSpeakerSeal", Visible = false, ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, MouseFilter = MouseFilterEnum.Ignore
+        };
+        _speakerSealText.AddThemeColorOverride("font_color", new Color("#fff4da"));
+        _speakerSealText.AddThemeFontSizeOverride("font_size", 15);
+        _speakerSeal.AddChild(_speakerSealText);
     }
 
     private void ObserveSpeakingWait(NativeFrame frame)
@@ -129,6 +198,7 @@ public partial class NextWorkbench
     private void SyncInlinePlaceStrip()
     {
         if (_inlinePlaceStrip is null) return;
+        PresentArtFirstSpeaker();
         var shown = _shown;
         var latest = EraTW.Next.GEmuera.NextBridge.Latest;
         var title = shown?.Region?.Current?.Name?.Trim();
@@ -153,6 +223,12 @@ public partial class NextWorkbench
         _inlinePlaceArtwork.Texture = hasArt ? _localBackdrop.Texture : null;
         _inlinePlaceTitle.Text = hasArt ? title! : "";
         _inlinePlaceStrip.Visible = hasArt;
+        if (_dialogueImprint is not null)
+        {
+            var ink = hasArt && !compact && !ReadingHistory && !EditingPalette ? _localBackdrop.Texture : null;
+            if (!ReferenceEquals(_dialogueImprint.Texture, ink)) _dialogueImprint.Texture = ink;
+            _dialogueImprint.Visible = _dialogueVellum.Visible = ink is not null;
+        }
         float stageHeight = compact ? CompactLandscapeHeight : InlineLandscapeHeight;
         if (_inlineSpeakingPortrait is { } portrait)
         {
@@ -174,6 +250,10 @@ public partial class NextWorkbench
                 portrait.OffsetLeft = -InlinePortraitRightInset - portraitWidth;
             }
         }
+        string? name = hasArt && !compact && _showLiveRoles && stageHeight >= 128 &&
+            _screen.Last?.Value is { } latestLine ? LiveSpeakerName(latestLine) : null;
+        _speakerSeal.Visible = _speakerSealText.Visible = name is not null;
+        _speakerSealText.Text = name ?? "";
         var size = new Vector2(0, stageHeight);
         if (_inlinePlaceStrip.CustomMinimumSize != size) _inlinePlaceStrip.CustomMinimumSize = size;
     }

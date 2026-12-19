@@ -142,7 +142,7 @@ public partial class NextWorkbench
 
     private void ReflowHistory()
     {
-        var size = GetWindow().Size;
+        var size = GetViewportRect().Size;
         _historyPanel.CustomMinimumSize = new Vector2(
             Math.Clamp(size.X - 24, 1, 900), Math.Clamp(size.Y - 32, 1, 600));
         _historyPanel.ResetSize();

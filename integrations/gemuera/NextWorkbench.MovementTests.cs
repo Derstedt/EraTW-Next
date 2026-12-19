@@ -497,6 +497,12 @@ public partial class NextWorkbench
         GetWindow().Size = new Vector2I(1280, 720);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait?.IsVisibleInTree() != true, "The selected NO1 portrait stood in for a different speaker.");
+        var paper = FindChild("DialoguePaper", true, false) as PanelContainer;
+        var speakerSeal = FindChild("DialogueSpeakerSeal", true, false) as Label;
+        AssertNative(paper is not null && paper.IsAncestorOf(_transcript) &&
+            paper.GetThemeStylebox("panel") is StyleBoxFlat { BorderWidthTop: > 0, CornerRadiusTopLeft: > 0 } &&
+            speakerSeal is { Visible: false },
+            "W1_DIALOGUE_PAPER: visible dialogue needs a framed paper surface but no unproven speaker seal.");
         var originalNativeRect = _native.GetGlobalRect();
         var location = (Label)FindChild("InlinePlaceTitle", true, false)!;
         var caption = (Control)location.GetParent();
@@ -519,6 +525,12 @@ public partial class NextWorkbench
             band.GetGlobalRect().Grow(1).Encloses(portrait.GetGlobalRect()) &&
             !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()),
             $"Wide speaker composition must prioritize the portrait without using the native hit area or transcript budget: {portrait.Size}, {_transcript.Size}.");
+        AssertNative(speakerSeal!.IsVisibleInTree() && speakerSeal.Text == "Gardener" &&
+            speakerSeal.MouseFilter == MouseFilterEnum.Ignore &&
+            band.GetGlobalRect().Encloses(speakerSeal.GetGlobalRect()) &&
+            !speakerSeal.GetGlobalRect().Intersects(portrait.GetGlobalRect()) &&
+            !speakerSeal.GetGlobalRect().Intersects(caption.GetGlobalRect()),
+            "W1_DIALOGUE_PAPER: verified name must appear independently of portrait, place and native region.");
         float widePortraitHeight = portrait.Size.Y;
         GetWindow().Size = new Vector2I(1440, 900);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -541,13 +553,13 @@ public partial class NextWorkbench
             "A previous line acquired the current speaker name or the latest speaker was not named.");
         var roles = W1Button("LiveRoleToggle");
         PressW1Button(roles);
-        AssertNative(!portrait!.IsVisibleInTree() && !_transcript.Text.Contains("〔角色发言 · ") && NextBridge.Latest?.RequestId == second.RequestId,
+        AssertNative(!portrait!.IsVisibleInTree() && !speakerSeal.IsVisibleInTree() && !_transcript.Text.Contains("〔角色发言 · ") && NextBridge.Latest?.RequestId == second.RequestId,
             "Raw view retained the authored-stage portrait or changed the native wait.");
         PressW1Button(roles);
         AssertNative(portrait.IsVisibleInTree(), "Restoring the role view did not restore the exact portrait.");
         GetWindow().Size = new Vector2I(720, 600);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(!portrait.IsVisibleInTree() && _transcript.Text.Contains(namedLine), "Compact view did not keep the exact name without the portrait.");
+        AssertNative(!portrait.IsVisibleInTree() && !speakerSeal.IsVisibleInTree() && _transcript.Text.Contains(namedLine), "Compact view did not keep the exact name without the portrait.");
         GetWindow().Size = old;
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GD.Print("ERATW_W1_SPEAKER_STAGE:PASS unmatchedHidden=true exactSpeaker=true compactFallback=true sameWait=true portraitBudget=true largeTypeSpace=true");
@@ -1024,6 +1036,12 @@ public partial class NextWorkbench
                     f.RequestId != chosen.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
                 await WaitForPresentationAsync(pause);
                 AssertNative(!summary!.Visible, "An authored WAIT was mistaken for an observed result.");
+                if (OS.GetCmdlineUserArgs().Contains("--next-art-review-test"))
+                {
+                    await TestArtReviewAsync(pause);
+                    GetTree().Quit(0);
+                    return;
+                }
                 await TestW1LiveSceneRailAsync(pause, riverArt);
                 AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
                     _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
